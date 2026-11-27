@@ -1,8 +1,8 @@
 <template>
   <!-- OpenViking 跨设备记忆(Phase2 spec §7.7)。范式照 PeerMCPSettings 两段式:
        ①emit 让父页持久化 customer.openviking;②apply 端点立即对齐三面(不等
-       下个 boot)。三态=托管/BYO/关;状态灯=拨测态(§7.5)。数据删除按钮挂起:
-       卸载数据语义是 §13.2 未决拍板项,不开挖。 -->
+       下个 boot)。三态=托管/BYO/关;状态灯=拨测态(§7.5)。删除云端记忆按钮
+       =数据与隐私批 §6.3(BYO 激活态隐藏;两击确认;全量删除不可恢复)。 -->
   <div class="flex h-full flex-col rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-background-dark">
     <div class="flex items-start gap-3">
       <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -85,6 +85,26 @@
       <span v-if="statusError" class="w-full break-words text-amber-600 dark:text-amber-400">{{ statusError }}</span>
     </div>
 
+    <!-- 云端记忆全量删除(spec 2026-11-27 §6.3):BYO 激活态隐藏;两击确认 -->
+    <div v-if="openVikingPurgeAvailable(form.mode)" class="mt-3" data-testid="openviking-purge">
+      <button v-if="!purgeConfirming" type="button" class="text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400" data-testid="openviking-purge-start" @click="purgeConfirming = true">
+        {{ t('openViking_purge') }}
+      </button>
+      <template v-else>
+        <span class="mr-2 text-[11px] text-slate-500 dark:text-slate-400">{{ t('openViking_purgeHint') }}</span>
+        <button type="button" class="mr-2 rounded bg-red-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-red-500" data-testid="openviking-purge-confirm" @click="purge">
+          {{ t('openViking_purgeConfirm') }}
+        </button>
+        <button type="button" class="text-[11px] text-slate-400 hover:text-slate-600" data-testid="openviking-purge-cancel" @click="purgeConfirming = false">
+          {{ t('sys_cancel') }}
+        </button>
+      </template>
+      <span v-if="purgeOk" class="mt-1 block text-[11px] text-emerald-600" data-testid="openviking-purge-ok">{{ t('openViking_purgeSuccess') }}</span>
+    </div>
+    <span v-else class="mt-3 block text-[11px] text-slate-400 dark:text-slate-500" data-testid="openviking-purge-byo-hint">
+      {{ t('openViking_purgeByoHint') }}
+    </span>
+
     <button
       type="button"
       data-testid="openviking-save"
@@ -100,13 +120,18 @@
 <script>
 import { useI18n } from '../../../i18n';
 import { showErrorDialog } from '../../../composables/useErrorDialog';
-import { getOpenVikingStatus, applyOpenVikingNow } from '../../../services/agentApi';
+import { getOpenVikingStatus, applyOpenVikingNow, purgeOpenViking } from '../../../services/agentApi';
 
 const MODE_OPTIONS = [
   { value: 'managed', labelKey: 'openViking_modeManaged', descKey: 'openViking_modeManagedDesc' },
   { value: 'byo', labelKey: 'openViking_modeByo', descKey: 'openViking_modeByoDesc' },
   { value: 'off', labelKey: 'openViking_modeOff', descKey: 'openViking_modeOffDesc' },
 ];
+
+// spec §6.3:仅 BYO 激活态隐藏删除按钮;关闭态/托管态一律可用。
+export function openVikingPurgeAvailable(mode) {
+  return mode !== 'byo';
+}
 
 export default {
   name: 'OpenVikingSettings',
@@ -128,7 +153,10 @@ export default {
       // off 态下记住最近的非 off 模式:回开不丢 BYO 输入
       lastOnMode: this.formFromConfig(this.config).mode === 'off' ? 'managed' : this.formFromConfig(this.config).mode,
       status: { registered: false, probe_healthy: false, probe_fails: 0, byo_detected: false },
-      statusError: ''
+      statusError: '',
+      purgeConfirming: false,
+      purging: false,
+      purgeOk: false
     };
   },
   computed: {
@@ -172,6 +200,8 @@ export default {
     this.loadStatus();
   },
   methods: {
+    // 模板可见性:裸 <script> 导出模板解析不到,必须经 methods 暴露
+    openVikingPurgeAvailable,
     formFromConfig(cfg) {
       const ov = cfg?.openviking || {};
       // 显式 false 才视为关(后端契约默认开,2026-11-26 与 types.go 翻转同步);
@@ -221,6 +251,23 @@ export default {
       } catch (e) {
         // 持久化成功但 apply 失败要红显(runtime 三面可能仍是旧状态)
         showErrorDialog(`${this.t('openViking_applyFailed')}:${(e instanceof Error && e.message) || String(e || '')}`);
+      }
+    },
+    // 云端记忆全量删除(唯一用户侧删除通道;关闭态仍可用——关闭只停上传,
+    // 云端已存数据靠本按钮清除)。成功走行内绿字,不弹窗。
+    async purge() {
+      if (this.purging) return;
+      this.purging = true;
+      try {
+        await purgeOpenViking();
+        this.purgeConfirming = false;
+        this.purgeOk = true;
+        setTimeout(() => { this.purgeOk = false; }, 3000);
+        await this.loadStatus();
+      } catch (e) {
+        showErrorDialog(`${this.t('openViking_purgeFailed')}:${(e instanceof Error && e.message) || String(e || '')}`);
+      } finally {
+        this.purging = false;
       }
     }
   }

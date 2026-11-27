@@ -6,6 +6,7 @@
 //    (缺键=不挂键,后端 nil=默认开;非布尔 enabled 不进 patch 不清用户配置)。
 import { describe, expect, it } from 'vitest';
 import { buildCustomerSavePatch } from '../../SettingsPage.vue';
+import { openVikingPurgeAvailable } from './OpenVikingSettings.vue';
 import { normalizeOpenVikingConfig } from '../../../utils/agentCoreSettings';
 
 describe('SettingsPage openviking 透传链(卡片载荷→提交 patch)', () => {
@@ -56,5 +57,17 @@ describe('SettingsPage openviking 透传链(卡片载荷→提交 patch)', () =>
     expect(normalizeOpenVikingConfig({ enabled: 'yes' })).toBeUndefined();
     expect(normalizeOpenVikingConfig(null)).toBeUndefined();
     expect(normalizeOpenVikingConfig({ mode: 'managed' })).toEqual({ mode: 'managed' });
+  });
+});
+
+describe('openVikingPurgeAvailable(spec §6.3 评审修:仅 BYO 激活态隐藏)', () => {
+  it('BYO 激活态隐藏', () => {
+    expect(openVikingPurgeAvailable('byo')).toBe(false);
+  });
+  it('关闭态可用(唯一删除通道)', () => {
+    expect(openVikingPurgeAvailable('off')).toBe(true);
+  });
+  it('托管态可用', () => {
+    expect(openVikingPurgeAvailable('managed')).toBe(true);
   });
 });
