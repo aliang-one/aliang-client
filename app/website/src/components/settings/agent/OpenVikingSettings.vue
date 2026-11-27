@@ -92,10 +92,11 @@
       </button>
       <template v-else>
         <span class="mr-2 text-[11px] text-slate-500 dark:text-slate-400">{{ t('openViking_purgeHint') }}</span>
-        <button type="button" class="mr-2 rounded bg-red-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-red-500" data-testid="openviking-purge-confirm" @click="purge">
+        <!-- in-flight 双禁用:确认防连点;取消防请求途中把确认 UI 藏掉(请求仍继续) -->
+        <button type="button" class="mr-2 rounded bg-red-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-red-500 disabled:opacity-50 disabled:hover:bg-red-600" data-testid="openviking-purge-confirm" :disabled="purging" @click="purge">
           {{ t('openViking_purgeConfirm') }}
         </button>
-        <button type="button" class="text-[11px] text-slate-400 hover:text-slate-600" data-testid="openviking-purge-cancel" @click="purgeConfirming = false">
+        <button type="button" class="text-[11px] text-slate-400 hover:text-slate-600 disabled:opacity-50 disabled:hover:text-slate-400" data-testid="openviking-purge-cancel" :disabled="purging" @click="purgeConfirming = false">
           {{ t('sys_cancel') }}
         </button>
       </template>
@@ -156,7 +157,8 @@ export default {
       statusError: '',
       purgeConfirming: false,
       purging: false,
-      purgeOk: false
+      purgeOk: false,
+      purgeOkTimer: null
     };
   },
   computed: {
@@ -262,7 +264,10 @@ export default {
         await purgeOpenViking();
         this.purgeConfirming = false;
         this.purgeOk = true;
-        setTimeout(() => { this.purgeOk = false; }, 3000);
+        // 先掐旧定时器再挂新的:3 秒窗内连续两次 purge,旧句柄不会提前掐掉
+        // 第二次的成功提示
+        if (this.purgeOkTimer) clearTimeout(this.purgeOkTimer);
+        this.purgeOkTimer = setTimeout(() => { this.purgeOk = false; }, 3000);
         await this.loadStatus();
       } catch (e) {
         showErrorDialog(`${this.t('openViking_purgeFailed')}:${(e instanceof Error && e.message) || String(e || '')}`);
