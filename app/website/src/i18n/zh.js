@@ -823,6 +823,16 @@ export default {
   settings_docs: '文档',
   settings_privacy: '隐私',
   settings_github: 'Github',
+  // -- DataPrivacyDialog(数据与隐私常驻知情弹层,spec 2026-11-27 §6.1/§6.5) --
+  dataPrivacy_title: '数据与隐私',
+  dataPrivacy_memory_title: '对话记忆（OpenViking）',
+  dataPrivacy_memory_body: '默认开启（托管模式）：每轮对话的用户消息与助手回复，在回合成功后自动上传至运营方云端记忆库（openviking.aliang.xin），用于跨设备记忆检索；记忆提取处理会经过运营方配置的模型服务（含第三方大模型供应商）。工具调用记录与模型内部推理不在上传范围。关闭本功能即停止上传，已存数据保留至你主动删除（关闭不会删除）；若运营方终止本服务，将按届时公布的迁移/删除政策处理。',
+  dataPrivacy_devices_title: '设备互访 / 文件传输',
+  dataPrivacy_devices_body: '默认开启，用于你的设备之间互访与传输；数据仅在你自己的设备之间流转，不经第三方。开关位于对应功能设置页。',
+  dataPrivacy_delete_title: '删除',
+  dataPrivacy_delete_body: '你可在「设置 → OpenViking 卡 → 删除云端记忆」一键清除全部云端记忆，该操作不可恢复且作用于你账户的所有设备（BYO 模式请在你的部署中自行管理）。',
+  dataPrivacy_policy_title: '隐私说明（简版）',
+  dataPrivacy_policy_body: '本平台默认开启以下功能，数据流向如实描述如上；你随时可以在设置中关闭。正式法律文本以官网发布为准。',
 
   // -- CertManagementModal --
   cert_title: '证书管理',

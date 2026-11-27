@@ -823,6 +823,16 @@ export default {
   settings_docs: 'Docs',
   settings_privacy: 'Privacy',
   settings_github: 'Github',
+  // -- DataPrivacyDialog (standing data & privacy disclosure, spec 2026-11-27 §6.1/§6.5) --
+  dataPrivacy_title: 'Data & Privacy',
+  dataPrivacy_memory_title: 'Conversation Memory (OpenViking)',
+  dataPrivacy_memory_body: 'On by default (managed mode): for each conversation turn, your user message and the assistant reply are automatically uploaded to the operator\'s cloud memory store (openviking.aliang.xin) after the turn succeeds, for cross-device memory retrieval; memory extraction is processed through model services configured by the operator (including third-party LLM providers). Tool call records and internal model reasoning are not uploaded. Turning this off stops future uploads; already stored data is kept until you delete it (turning off does not delete). If the operator discontinues the service, it will be handled under the migration/deletion policy published at that time.',
+  dataPrivacy_devices_title: 'Device Peer Access / File Transfer',
+  dataPrivacy_devices_body: 'On by default, so your devices can access each other and transfer files; data flows only between your own devices, with no third party involved. The switches live on each feature\'s settings page.',
+  dataPrivacy_delete_title: 'Delete',
+  dataPrivacy_delete_body: 'You can clear all cloud memory with one click under Settings → OpenViking card → Delete cloud memory. This action is irreversible and applies to every device on your account (in BYO mode, manage this yourself in your own deployment).',
+  dataPrivacy_policy_title: 'Privacy Notes (Summary)',
+  dataPrivacy_policy_body: 'The features above are on by default; the data flows are described as stated. You can turn any of them off in Settings at any time. The formal legal text is published on the official website.',
 
   // -- CertManagementModal --
   cert_title: 'Certificate Management',
