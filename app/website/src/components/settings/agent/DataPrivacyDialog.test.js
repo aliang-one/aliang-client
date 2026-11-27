@@ -29,4 +29,11 @@ describe('dataPrivacy i18n 完备性', () => {
     expect(body).toContain('不会删除');
     expect(body).toContain('删除云端记忆');
   });
+  it('en 政策文本覆盖四要点(上传时机/第三方模型/关闭保留/删除通道)', () => {
+    const body = en.dataPrivacy_memory_body + en.dataPrivacy_delete_body + en.dataPrivacy_policy_body;
+    expect(body).toContain('automatically uploaded');
+    expect(body).toContain('third-party LLM providers');
+    expect(body).toContain('kept until you delete');
+    expect(body).toContain('Delete cloud memory');
+  });
 });

@@ -1,18 +1,29 @@
 <template>
-  <div v-if="open" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" data-testid="data-privacy-dialog" @click.self="$emit('close')">
-    <div class="max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-background-dark">
-      <div class="mb-4 flex items-center justify-between">
+  <div v-if="open" class="fixed inset-0 z-50 flex items-center justify-center p-4" data-testid="data-privacy-dialog">
+    <!-- 独立背板:面板为兄弟节点,面板内拖选文本松手不会误触 @click.self 关闭。 -->
+    <div class="absolute inset-0 bg-black/40" @click.self="$emit('close')"></div>
+    <div class="relative flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-background-dark">
+      <!-- 头部钉在滚动区外:长文案滚动时 ✕ 始终可见(对齐 TutorialDocsModal/CertManagementModal)。 -->
+      <div class="flex items-center justify-between border-b border-slate-100 px-6 py-4 dark:border-slate-800">
         <h2 class="text-base font-bold text-slate-900 dark:text-white">{{ t('dataPrivacy_title') }}</h2>
-        <button type="button" class="text-slate-400 hover:text-slate-600" data-testid="data-privacy-close" @click="$emit('close')">✕</button>
+        <button
+          type="button"
+          class="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-slate-400 hover:text-slate-600 focus-visible:ring-2 focus-visible:ring-primary"
+          :aria-label="t('guide_close')"
+          data-testid="data-privacy-close"
+          @click="$emit('close')"
+        >✕</button>
       </div>
-      <section v-for="sec in sections" :key="sec.titleKey" class="mb-4">
-        <h3 class="text-sm font-bold text-slate-800 dark:text-slate-100">{{ t(sec.titleKey) }}</h3>
-        <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ t(sec.bodyKey) }}</p>
-      </section>
-      <section class="mt-6 border-t border-slate-100 pt-4 dark:border-slate-800">
-        <h3 class="text-sm font-bold text-slate-800 dark:text-slate-100">{{ t('dataPrivacy_policy_title') }}</h3>
-        <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ t('dataPrivacy_policy_body') }}</p>
-      </section>
+      <div class="overflow-y-auto p-6">
+        <section v-for="sec in sections" :key="sec.titleKey" class="mb-4">
+          <h3 class="text-sm font-bold text-slate-800 dark:text-slate-100">{{ t(sec.titleKey) }}</h3>
+          <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ t(sec.bodyKey) }}</p>
+        </section>
+        <section class="mt-6 border-t border-slate-100 pt-4 dark:border-slate-800">
+          <h3 class="text-sm font-bold text-slate-800 dark:text-slate-100">{{ t('dataPrivacy_policy_title') }}</h3>
+          <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ t('dataPrivacy_policy_body') }}</p>
+        </section>
+      </div>
     </div>
   </div>
 </template>
