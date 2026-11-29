@@ -121,9 +121,15 @@ func loginAs(t *testing.T, id int64, email string) {
 }
 
 // syncAs 以当前登录身份(id:<n>)发起 sync,返回错误与 Status 快照。
+// 显式带上 JWT:登录后的真实路径(前端登录 → 带凭据 sync)是 hasExplicitAuth=true,
+// 不带的话登出后的 sticky-disabled 分支会先 return nil,根本走不到换绑闸。
 func syncAs(t *testing.T, s *AgentService) (error, models.AgentStatusResponse) {
 	t.Helper()
-	err := s.SyncNowWithUserContext("", "")
+	token := ""
+	if cur := auth.GetCurrentUserInfoOrLoad(); cur != nil && cur.AccessToken != "" {
+		token = "Bearer " + cur.AccessToken
+	}
+	err := s.SyncNowWithUserContext(token, "")
 	return err, s.Status()
 }
 
@@ -425,5 +431,117 @@ func TestRebindGate_SentinelIsDistinct(t *testing.T) {
 	}
 	if isRebindPendingError(errors.New("device_id_already_bound")) {
 		t.Fatal("unrelated error must not classify as rebind pending")
+	}
+}
+
+// --- 债1/债3 修复(2026-11-29) ---
+
+// 债3(logout 后首注册语义):登出 = 属主主动放弃绑定(disableWithReasonMessage
+// 会向服务端发 devices/release)。登出后登录另一账号按**新绑定**放行——闸不
+// 以 LastBoundUser 为参照,否则 release 已成功、属主却已登出无法确认,死锁。
+// LastBoundUser 只服务展示:Status() 必须带出它,让前端能显示「本机上次绑定 X」。
+func TestRebindGate_LogoutThenDifferentAccountIsFreshBinding(t *testing.T) {
+	s, registerCalls := seedBoundAgent(t, "id:1")
+
+	// 属主登出(服务端 release 已由 dispatchDeviceRelease 异步发出)。
+	s.DisableWithReason("logout")
+	s.mu.Lock()
+	lastBound, regUser := s.state.LastBoundUser, s.state.RegisteredUser
+	s.mu.Unlock()
+	if lastBound != "id:1" {
+		t.Fatalf("LastBoundUser after logout = %q, want id:1 (display value must survive logout)", lastBound)
+	}
+	if regUser != "" {
+		t.Fatalf("RegisteredUser after logout = %q, want empty", regUser)
+	}
+	st := s.Status()
+	if st.LastBoundUser != "id:1" {
+		t.Fatalf("Status().LastBoundUser after logout = %q, want id:1", st.LastBoundUser)
+	}
+
+	// 另一账号登录:登出已解绑,这是新绑定,必须放行并发 register。
+	loginAs(t, 2, "next@example.com")
+	before := registerCalls.Load()
+	err, _ := syncAs(t, s)
+	if err != nil {
+		t.Fatalf("after logout, fresh binding sync error = %v, want nil (logout released the device)", err)
+	}
+	if n := registerCalls.Load(); n != before+1 {
+		t.Fatalf("register endpoint called %d times (before=%d); fresh binding must register exactly once", n, before)
+	}
+	s.mu.Lock()
+	lastBound, regUser = s.state.LastBoundUser, s.state.RegisteredUser
+	s.mu.Unlock()
+	if regUser != "id:2" || lastBound != "id:2" {
+		t.Fatalf("after fresh binding RegisteredUser=%q LastBoundUser=%q, want both id:2", regUser, lastBound)
+	}
+}
+
+// 对照:属主**没**登出时,跨账号必须仍被拦。这条和上一条一起钉死「登出放行、
+// 未登出拦截」的分界,防止后人把 LastBoundUser 又接回闸里。
+func TestRebindGate_WithoutLogoutCrossAccountStillPends(t *testing.T) {
+	s, registerCalls := seedBoundAgent(t, "id:1")
+	loginAs(t, 2, "attacker@example.com")
+	if err, _ := syncAs(t, s); !isRebindPendingError(err) {
+		t.Fatalf("cross-account without logout error = %v, want errRebindPending", err)
+	}
+	if n := registerCalls.Load(); n != 0 {
+		t.Fatalf("register endpoint called %d times; gate must block before register", n)
+	}
+}
+
+// 债1:登出清掉待换绑标记。pending 是「等属主对一个具体账号表态」,会话没了
+// 这个表态就失去了对象;留着会让下次登录撞上陈旧的 pending。
+func TestRebindGate_LogoutClearsStalePending(t *testing.T) {
+	s, _ := seedBoundAgent(t, "id:1")
+	loginAs(t, 2, "attacker@example.com")
+	if err, _ := syncAs(t, s); !isRebindPendingError(err) {
+		t.Fatalf("precondition: expected errRebindPending, got %v", err)
+	}
+
+	s.DisableWithReason("logout")
+	s.mu.Lock()
+	pending, approved := s.state.PendingRebindUser, s.state.PendingRebindApproved
+	s.mu.Unlock()
+	if pending != "" || approved {
+		t.Fatalf("logout must clear stale pending: pending=%q approved=%t", pending, approved)
+	}
+}
+
+// LastBoundUser 在换绑完成后指向新账号——后续再登录第三个账号,闸以它为参照。
+func TestRebindGate_LastBoundUserAdvancesAfterSwitch(t *testing.T) {
+	s, _ := seedBoundAgent(t, "id:1")
+	loginAs(t, 2, "next@example.com")
+	if err, _ := syncAs(t, s); !isRebindPendingError(err) {
+		t.Fatalf("precondition: expected errRebindPending, got %v", err)
+	}
+	// 属主批准(本机回环)。
+	if _, err := s.ConfirmRebind(true); err != nil {
+		t.Fatalf("ConfirmRebind: %v", err)
+	}
+	// pending 账号本人再次 sync → 消费批准。
+	if err, _ := syncAs(t, s); err != nil {
+		t.Fatalf("sync after approval: %v", err)
+	}
+	s.mu.Lock()
+	lastBound := s.state.LastBoundUser
+	s.mu.Unlock()
+	if lastBound != "id:2" {
+		t.Fatalf("LastBoundUser after switch = %q, want id:2", lastBound)
+	}
+	// 再登录第三个账号:仍应被拦。
+	loginAs(t, 3, "third@example.com")
+	if err, _ := syncAs(t, s); !isRebindPendingError(err) {
+		t.Fatalf("third account after switch error = %v, want errRebindPending", err)
+	}
+}
+
+// Status() 要带出 LastBoundUser——前端提示区显示「本机绑定 X」的来源。
+func TestRebindGate_StatusCarriesLastBoundUser(t *testing.T) {
+	s, _ := seedBoundAgent(t, "id:1")
+	s.DisableWithReason("logout")
+	st := s.Status()
+	if st.LastBoundUser != "id:1" {
+		t.Fatalf("Status().LastBoundUser = %q, want id:1", st.LastBoundUser)
 	}
 }

@@ -155,6 +155,12 @@ type agentState struct {
 	// 时由 rebindGateLocked 消费批准完成(清标记→清注册→重注册)。
 	PendingRebindApproved bool `json:"pending_rebind_approved,omitempty"`
 
+	// LastBoundUser 是本机最后一次成功绑定的账号 key,登出时**不清空**
+	// (RegisteredUser 会被清)。登出会向服务端发 devices/release 解绑,属主
+	// 主动放弃了绑定,所以登出后登录另一账号按新绑定放行——闸不以它为参照。
+	// 它只服务展示(Status().LastBoundUser,「本机上次绑定 X」)和排障。
+	LastBoundUser string `json:"last_bound_user,omitempty"`
+
 	// ScanDirectories 限制上传到云端的扫描范围：开启后只有这些目录下的
 	// 项目和会话才会被扫描并上传。空或 ScanDirectoriesEnabled=false 表示不过滤。
 	ScanDirectories        []string `json:"scan_directories,omitempty"`
@@ -604,7 +610,7 @@ func (s *AgentService) ConfirmRebind(local bool) (models.AgentStatusResponse, er
 	s.state.PendingRebindApproved = true
 	s.state.LastSyncStatus = "rebind_approved"
 	s.state.LastSyncMessage = "Owner approved the rebind. It takes effect the next time the pending account syncs on this device."
-	_ = s.saveStateLocked()
+	s.saveStateLockedWarned("ConfirmRebind.approved")
 	status := s.statusLocked()
 	s.mu.Unlock()
 	return status, nil
@@ -623,7 +629,7 @@ func (s *AgentService) RejectRebind() {
 	s.state.PendingRebindApproved = false
 	s.state.LastSyncStatus = "rebind_rejected"
 	s.state.LastSyncMessage = "Rebind to a different account was rejected on this device."
-	_ = s.saveStateLocked()
+	s.saveStateLockedWarned("RejectRebind.rejected")
 }
 
 // SeedRebindPendingForTest 把服务置为「已绑定属主 registeredUser、待换绑到
@@ -640,7 +646,7 @@ func (s *AgentService) SeedRebindPendingForTest(registeredUser string, pendingUs
 	s.state.PendingRebindUser = pendingUser
 	s.state.PendingRebindApproved = false
 	s.state.LastSyncStatus = "rebind_pending"
-	_ = s.saveStateLocked()
+	s.saveStateLockedWarned("SeedRebindPendingForTest.seed")
 }
 
 func (s *AgentService) Enable() (models.AgentStatusResponse, error) {
@@ -666,7 +672,7 @@ func (s *AgentService) enableWithUserContext(authHeader string, userKey string) 
 		s.state.RemoteConnected = false
 		s.state.LastSyncStatus = "login_required"
 		s.state.LastSyncMessage = err.Error()
-		_ = s.saveStateLocked()
+		s.saveStateLockedWarned("enableWithUserContext.login_required")
 		status := s.statusLocked()
 		s.mu.Unlock()
 		return status, err
@@ -685,7 +691,7 @@ func (s *AgentService) enableWithUserContext(authHeader string, userKey string) 
 		if !isDeviceIDAlreadyBoundError(err) && !isChannelBackoff && !isRebindPendingError(err) {
 			s.state.LastSyncStatus = "enable_failed"
 			s.state.LastSyncMessage = err.Error()
-			_ = s.saveStateLocked()
+			s.saveStateLockedWarned("enableWithUserContext.enable_failed")
 		}
 		if isChannelBackoff {
 			logger.Warn(fmt.Sprintf("[AGENT-BOOT] enable skipped reason=channel_backoff message=退避窗口内未发请求，保留上次同步状态 state=%s device_id=%s",
@@ -745,7 +751,19 @@ func (s *AgentService) disableWithReasonMessage(reason string, message string) m
 	}
 	s.state.Enabled = false
 	s.state.Device = nil
+	// 登出/禁用保留上次绑定归属供展示:RegisteredUser 清空后,前端仍可显示
+	// 「本机上次绑定 X」。登出本身是属主主动放弃(下方 dispatchDeviceRelease
+	// 向服务端解绑),所以闸不以它为参照——登出后登录另一账号按新绑定放行。
+	if bound := strings.TrimSpace(s.state.RegisteredUser); bound != "" {
+		s.state.LastBoundUser = bound
+	}
 	s.state.RegisteredUser = ""
+	// 登出/禁用清掉待换绑标记(债1):pending 是「等属主对一个具体账号表态」,
+	// 会话都没了,这个表态就失去了对象。留着会让下次登录撞上陈旧的 pending。
+	if s.state.PendingRebindUser != "" || s.state.PendingRebindApproved {
+		s.state.PendingRebindUser = ""
+		s.state.PendingRebindApproved = false
+	}
 	s.operations.mu.Lock()
 	s.operations.scopeLocked("")
 	s.operations.mu.Unlock()
@@ -765,7 +783,7 @@ func (s *AgentService) disableWithReasonMessage(reason string, message string) m
 	} else {
 		s.state.LastSyncMessage = agentDisableMessage(reason)
 	}
-	_ = s.saveStateLocked()
+	s.saveStateLockedWarned("disableWithReasonMessage.disabled")
 	status := s.statusLocked()
 	// 锁内顺手回填快照(2026-11-22 评审 nit):logout/粘性禁用立即可被锁忙
 	// 降级读看到,不必等下一轮 ~5s 轮询自愈。
@@ -974,7 +992,7 @@ func (s *AgentService) SyncNowWithUserContext(authHeader string, userKey string)
 		if !isAuthRejectedErr && !isDeviceIDAlreadyBoundError(err) && !isChannelBackoff && !isRebindPendingError(err) {
 			s.state.LastSyncStatus = "server_unavailable"
 			s.state.LastSyncMessage = err.Error()
-			_ = s.saveStateLocked()
+			s.saveStateLockedWarned("SyncNow.server_unavailable")
 		}
 		if isChannelBackoff {
 			logger.Warn(fmt.Sprintf("[AGENT-BOOT] sync_now skipped reason=channel_backoff message=退避窗口内未发请求，保留上次同步状态 state=%s device_id=%s",
@@ -1435,6 +1453,7 @@ func (s *AgentService) statusLocked() models.AgentStatusResponse {
 		SyncStatus:            s.state.LastSyncStatus,
 		SyncMessage:           s.state.LastSyncMessage,
 		RegisteredUser:        s.state.RegisteredUser,
+		LastBoundUser:         s.state.LastBoundUser,
 		PendingRebindUser:     s.state.PendingRebindUser,
 		PendingRebindApproved: s.state.PendingRebindApproved,
 
@@ -1596,6 +1615,17 @@ func (s *AgentService) saveStateLocked() error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// saveStateLockedWarned 是 saveStateLocked 的「终态转换落盘」变体(债2):
+// 调用方已完成一次不可逆的状态转换(approved/rejected/logout/conflict/
+// auth_expired 等),内存态已是新值。落盘失败不能中断主流程(不引入重试、
+// 退避——那些属于调度策略,这里不动),但必须留痕:否则重启后状态回退,
+// 日志里却找不到任何线索。where 用点号分隔的调用点标签,便于 grep。
+func (s *AgentService) saveStateLockedWarned(where string) {
+	if err := s.saveStateLocked(); err != nil {
+		logger.Warn(fmt.Sprintf("[AGENT-STATE] persist_failed where=%s error=%v (in-memory state is authoritative until next successful save)", where, err))
+	}
 }
 
 // agentDeviceIdentity is the installation-permanent device_id. It is generated
@@ -1916,7 +1946,7 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 	// 换绑闸(NET-01 验收②,真实链路唯一入口):跨账号登录必须经属主两阶段
 	// 批准,闸返回哨兵即中止——不发 register。详见 rebindGateLocked。
 	if err := s.rebindGateLocked(currentUserKey); err != nil {
-		_ = s.saveStateLocked()
+		s.saveStateLockedWarned("registerAndSync.rebind_gate")
 		return err
 	}
 
@@ -1939,7 +1969,7 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 			s.state.LastSyncStatus = "device_id_conflict"
 			s.state.LastSyncMessage = "Device is bound to a different account. Updated servers transfer ownership automatically on the next register; on older servers, unbind this device from the original account (phone → device → delete) first."
 			logger.Warn(fmt.Sprintf("[AGENT-BOOT] register_sync device_id_conflict keeping_device_id device_id=%s", s.state.DeviceID))
-			_ = s.saveStateLocked()
+			s.saveStateLockedWarned("registerAndSync.device_id_conflict")
 			return err
 		}
 	}
@@ -1969,6 +1999,9 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 	device.ID = s.state.DeviceID
 	device.DeviceID = s.state.DeviceID
 	s.state.RegisteredUser = currentUserKey
+	// 绑定归属两份同步:RegisteredUser 是闸的参照,LastBoundUser 是登出后仍
+	// 保留的展示值。注册成功即视为一次完整绑定,两者同源。
+	s.state.LastBoundUser = currentUserKey
 	s.state.Device = device
 	s.state.Enabled = true
 	s.state.Registered = true
@@ -1999,8 +2032,9 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 // 在发起 register 前的唯一身份校验点。语义(按序):
 //   - 同账号(RegisteredUser==currentUserKey):若 pending/approved 残留则清掉
 //     (属主回到自己账号/同账号身份修正),return nil 继续正常 register;
-//   - 首次注册(currentUserKey=="" / !Registered / RegisteredUser==""):
-//     无换绑语义,return nil;
+//   - 首次注册(currentUserKey=="" / RegisteredUser==""):无换绑语义,return nil。
+//     登出后 RegisteredUser 为空——登出已向服务端 release,属主主动放弃绑定,
+//     此时登录另一账号按新绑定放行(不回退到 LastBoundUser);
 //   - 跨账号且 pending==currentUserKey 且 approved:属主已批准→消费批准
 //     (清 pending/approved,按旧语义清 Device/Registered/RemoteConnected),
 //     return nil,继续 register 完成切换;
@@ -2014,8 +2048,8 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 func (s *AgentService) rebindGateLocked(currentUserKey string) error {
 	currentUserKey = strings.TrimSpace(currentUserKey)
 	registeredUser := strings.TrimSpace(s.state.RegisteredUser)
-	if currentUserKey == "" || !s.state.Registered || registeredUser == "" {
-		// 首次注册 / 无已绑定属主:没有换绑语义。
+	if currentUserKey == "" || registeredUser == "" {
+		// 从未绑定 / 已登出(服务端已 release):没有换绑语义,首次注册放行。
 		return nil
 	}
 	if registeredUser == currentUserKey {
@@ -2039,6 +2073,9 @@ func (s *AgentService) rebindGateLocked(currentUserKey string) error {
 		s.state.Registered = false
 		s.state.RemoteConnected = false
 		s.state.RegisteredUser = ""
+		// 换绑被批准并消费:新账号即刻成为绑定归属。后续若再登录第三个账号,
+		// 闸以它为参照判定为跨账号。
+		s.state.LastBoundUser = currentUserKey
 		if err := s.saveStateLocked(); err != nil {
 			logger.Warn(fmt.Sprintf("[AGENT-BOOT] register_sync rebind_approved_consumed save_failed error=%v", err))
 		}
@@ -2700,7 +2737,7 @@ func (s *AgentService) syncAgentInventoryLocked(reason string) error {
 			s.state.RemoteConnected = false
 			s.state.LastSyncStatus = "auth_expired"
 			s.state.LastSyncMessage = err.Error()
-			_ = s.saveStateLocked()
+			s.saveStateLockedWarned("syncAgentInventory.auth_expired")
 		}
 		return err
 	}
@@ -3002,7 +3039,7 @@ func (s *AgentService) applyRemoteDeviceSettings(msg map[string]interface{}) {
 	s.state.LastSyncAt = time.Now().UTC().Format(time.RFC3339)
 	s.state.LastSyncStatus = "settings_updated"
 	s.state.LastSyncMessage = ""
-	_ = s.saveStateLocked()
+	s.saveStateLockedWarned("applyRemoteDeviceSettings.settings_updated")
 	s.mu.Unlock()
 
 	if terminalDisabled {

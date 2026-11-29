@@ -28,6 +28,9 @@ type AgentStatusResponse struct {
 	RegisteredUser string `json:"registered_user,omitempty"`
 	// PendingRebindUser 非空表示换绑待属主确认——前端据此显示确认/拒绝入口。
 	PendingRebindUser string `json:"pending_rebind_user,omitempty"`
+	// LastBoundUser 是最后一次成功绑定的账号,登出后仍保留。前端提示区用它
+	// 显示「本机绑定 X」(登出后 RegisteredUser 为空,只能靠它)。
+	LastBoundUser string `json:"last_bound_user,omitempty"`
 	// PendingRebindApproved 表示属主已放行 PendingRebindUser 这次换绑;切换在
 	// pending 账号下次 sync 时生效(两阶段批准,见 services.rebindGateLocked)。
 	PendingRebindApproved bool   `json:"pending_rebind_approved,omitempty"`
