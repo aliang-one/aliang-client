@@ -282,6 +282,23 @@ func newAnthropicEndpoint(t *testing.T, s *EndpointStore, id string) {
 	}
 }
 
+// 对抗检查坐实(store.Create 全行写缝):Create 带 EgressKernel=true 必须拒——
+// 「全表至多一行=1」的唯一写入口是 SetEgressKernel 事务,Create 是唯一漏守的
+// 全行写口(当前 REST 不可达,属纵深防御;任何未来导入/复制/QuickSetup 直调
+// 即坐实双出口行)。
+func TestEndpointStore_CreateRejectsEgressFlag(t *testing.T) {
+	s := newTestStore(t)
+	e := &config.LLMEndpoint{ID: "eg-direct", Name: "x", BaseURL: "https://eg-direct.example.com",
+		APIKey: "sk-1", ProtocolAnthropic: true, AutoGroup: true, Priority: 10,
+		Enabled: true, EgressKernel: true}
+	if err := s.Create(e); err == nil {
+		t.Fatal("Create with EgressKernel=true must be rejected: egress 只能经 SetEgressKernel 事务设置")
+	}
+	if n := egressCount(t, s); n != 0 {
+		t.Fatalf("rejected create must not leave egress rows, got %d", n)
+	}
+}
+
 // 换绑唯一性(spec §4):设 A→设 B,旧出口行必须熄灭,全表恒至多一行=1;
 // 取消后全表归零。
 func TestEndpointStore_SetEgressKernelRebindUniqueness(t *testing.T) {

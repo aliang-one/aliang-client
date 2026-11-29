@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 
 	"aliang.one/nursorgate/common/cache"
 	"aliang.one/nursorgate/common/logger"
@@ -220,8 +221,13 @@ func getAuthSessionDB() (*gorm.DB, error) {
 			return
 		}
 
-		// 与 usage/共享库一致，写锁等待防 SQLITE_BUSY。
-		db, err := gorm.Open(sqlite.Open(dbPath+"?_busy_timeout=5000"), &gorm.Config{})
+		// 与 usage/共享库一致，写锁等待防 SQLITE_BUSY。Logger 静默与 usage/
+		// 同款:gorm 默认 logger 在 SQL 出错时会连 bind 变量整条打出,而本库
+		// 的 Create/Update 变量里是 api_key/access_token 明文(对抗检查坐实
+		// 的泄露面)——错误已由调用方各自 Warn,这里不再重复打印。
+		db, err := gorm.Open(sqlite.Open(dbPath+"?_busy_timeout=5000"), &gorm.Config{
+			Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+		})
 		if err != nil {
 			authSessionDBErr = fmt.Errorf("failed to open sqlite database: %w", err)
 			return

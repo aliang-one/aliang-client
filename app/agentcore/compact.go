@@ -348,6 +348,10 @@ func compactSummarize(ctx context.Context, cfg *Config, prefix []Message, window
 			lastProgressChars = b.Len()
 			onProgress(estimateTextTokens(b.String()))
 		}
+		// 失败上报缝与回合主流(loop.go)同款:压缩摘要也是打在选中 endpoint
+		// 上的真实上游请求,漏挂=429/401/5xx 永不进健康链(rate_limited_until
+		// 不落/锁存不落/面板恒绿)。Hooks.OnRequestError 允许 nil(client 侧
+		// 空值安全,主流无钩子形态同款)。
 		err := cfg.Client.Stream(ctx, req, func(ev StreamEvent) error {
 			switch ev.Kind {
 			case EventText:
@@ -359,7 +363,7 @@ func compactSummarize(ctx context.Context, cfg *Config, prefix []Message, window
 				return ev.Err
 			}
 			return nil
-		})
+		}, WithRequestError(cfg.Hooks.OnRequestError))
 		if err != nil {
 			return "", fmt.Errorf("agentcore: 压缩摘要请求失败: %w", err)
 		}
