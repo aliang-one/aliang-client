@@ -657,3 +657,25 @@ D4 用户拍板「远程仪表盘只读」，④ 的出厂语义据此落地：�
   `registered=true remote_connected=true sync_status=online last_bound_user=id:1`。
   Windows 覆盖二进制要先 `sc config start= disabled` 再杀进程，否则服务自动
   重启抢回文件句柄。
+
+### 9.6 SYNC 数据面验收（2026-11-29）
+
+plan §3 的真机步骤需要手机与 TUI 配合，这部分留给用户。能从线上 PG 直接
+核实的，先核了一遍。结论：**11 条「已落地」里，数据面站得住的 8 条，验收口径
+要改的 2 条，一条数据不足**。
+
+| 条目 | 数据面证据 | 结论 |
+|---|---|---|
+| SYNC-01 分段耗时 | `ai_turn_timings` 只有 4 行，全是 `http` 渠道；11-28 后手机发起的 3 个回合都有记录 | **口径要改**。TUI 发起的回合不经过 turn pipeline（服务端是旁观者），`terminalTurnTiming` 拿不到 `currentTurn`，永远不记。验收写「TUI 各发起一次」本身超出时序能覆盖的范围 |
+| SYNC-15 TUI 到手机 | `ai_messages` 11-28 起 `origin=tui` 2822 条 | 通 |
+| SYNC-07 发送幂等 | `ai_message_receipts` 2 行 | 表在工作，样本太少，真机才能验 |
+| SYNC-02 上屏时序 | `ai_client_render_timings` **0 行** | 网页一半（`f61daaa8`）上了线，一条都没记——上报没触发或写入失败，**要查** |
+| SYNC-03/04/05/06/09/12/13/16 | 无可从 PG 单面核实的证据 | 真机验 |
+
+**顺带发现**
+
+- `ai_outbox` 928 行 delivered 从 7 月起从未清理，1 行 pending 僵尸（10-27，
+  试了 3689 次）。缺清理策略。
+- `dev-d3dd4bf2` linux 跑 **1.1.10**，还有一台设备没升。
+- 0.196 的二进制在 14:41 被并行会话换成 1.1.161-local（含三债修复，
+  `/api/agent/status` 带 `last_bound_user` 已核实）。
