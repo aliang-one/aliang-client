@@ -108,17 +108,36 @@ func TestAgentDeviceIdentityUnchangedByDisableAndUserSwitch(t *testing.T) {
 	svc.DisableWithReason("auth_expired")
 	svc.mu.Lock()
 	afterDisable := svc.resolveDeviceIDLocked()
-	// Drive the user-switch reset path directly: it must clear registration but
-	// leave the device_id untouched.
+	// Drive the user-switch rebind gate directly through BOTH transitions
+	// (pending → owner-approved consume): neither may touch the device_id.
+	// (NET-01 ②: cross-account login now pends instead of silently re-binding,
+	// so the "reset" is split into the pending transition and the approval
+	// consumption; the identity invariant must hold across both.)
 	svc.state.Registered = true
 	svc.state.RegisteredUser = "user-A"
-	svc.resetRegisteredDeviceIfUserChangedLocked("user-B")
+	if err := svc.rebindGateLocked("user-B"); !isRebindPendingError(err) {
+		svc.mu.Unlock()
+		t.Fatalf("cross-account gate error = %v, want errRebindPending", err)
+	}
+	afterPending := svc.state.DeviceID
+	registeredAfterPending := svc.state.Registered
+	svc.state.PendingRebindApproved = true
+	if err := svc.rebindGateLocked("user-B"); err != nil {
+		svc.mu.Unlock()
+		t.Fatalf("approved gate error = %v, want nil", err)
+	}
 	afterSwitch := svc.state.DeviceID
 	registeredAfter := svc.state.Registered
 	svc.mu.Unlock()
 
 	if afterDisable != id {
 		t.Fatalf("device_id changed after disable: %q -> %q", id, afterDisable)
+	}
+	if afterPending != id {
+		t.Fatalf("device_id changed on rebind pending: %q -> %q", id, afterPending)
+	}
+	if !registeredAfterPending {
+		t.Fatal("rebind pending must keep the existing registration (binding stays with the owner until approved)")
 	}
 	if afterSwitch != id {
 		t.Fatalf("device_id changed after user switch: %q -> %q", id, afterSwitch)

@@ -28,7 +28,10 @@ type AgentStatusResponse struct {
 	RegisteredUser string `json:"registered_user,omitempty"`
 	// PendingRebindUser 非空表示换绑待属主确认——前端据此显示确认/拒绝入口。
 	PendingRebindUser string `json:"pending_rebind_user,omitempty"`
-	Message           string `json:"message,omitempty"`
+	// PendingRebindApproved 表示属主已放行 PendingRebindUser 这次换绑;切换在
+	// pending 账号下次 sync 时生效(两阶段批准,见 services.rebindGateLocked)。
+	PendingRebindApproved bool   `json:"pending_rebind_approved,omitempty"`
+	Message               string `json:"message,omitempty"`
 	// Degraded 标记本次响应来自「锁忙降级」路径(2026-11-22 死锁善后):内部
 	// sync/register 长持锁期间以最近一次已知快照返回,非实时采集。正常路径
 	// 恒为 false(zero,JSON omitempty 不落字段)。

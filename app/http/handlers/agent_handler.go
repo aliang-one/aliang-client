@@ -544,7 +544,7 @@ func (h *AgentHandler) HandleConfirmRebind(w http.ResponseWriter, r *http.Reques
 	if h.proxyIfNeeded(w, r) {
 		return
 	}
-	resp, err := h.service.ConfirmRebind()
+	resp, err := h.service.ConfirmRebind(middleware.IsLoopbackRequest(r) && r.Header.Get(services.AgentForwardedAuthorizationHeader) == "")
 	if err != nil {
 		writeAgentServiceError(w, "Failed to confirm rebind", err)
 		return
@@ -1077,6 +1077,10 @@ func writeAgentServiceError(w http.ResponseWriter, message string, err error) {
 	case strings.Contains(errText, "returned 401") || strings.Contains(errText, "missing_bearer_token") || strings.Contains(errText, "log in before"):
 		common.Error(w, common.CodeUnauthorized, message, details)
 	case strings.Contains(errText, "returned 403"):
+		common.Error(w, common.CodeForbidden, message, details)
+	case strings.Contains(errText, "can only be confirmed by the device owner"):
+		// 换绑批准的属主闸(NET-01 ②):pending 账号本人/第三会话不得自批——是
+		// 授权边界而非服务器故障,按 403 回。
 		common.Error(w, common.CodeForbidden, message, details)
 	case strings.Contains(errText, "returned 404"):
 		common.Error(w, common.CodeNotFound, message, details)

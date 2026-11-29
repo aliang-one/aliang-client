@@ -149,6 +149,11 @@ type agentState struct {
 	// 被搁置等属主确认(NET-01 验收②:非本机属主的账号在仪表盘登录后不能把
 	// 设备换绑走)。值是「想换绑到的账号」的 user key。
 	PendingRebindUser string `json:"pending_rebind_user,omitempty"`
+	// PendingRebindApproved 非零表示属主已在 /api/agent/confirm-rebind 放行了
+	// PendingRebindUser 这次换绑。两阶段批准:批准只落标记、不改绑定——属主
+	// 没有 pending 账号的 JWT,不能代为注册;切换在 pending 账号本人下次 sync
+	// 时由 rebindGateLocked 消费批准完成(清标记→清注册→重注册)。
+	PendingRebindApproved bool `json:"pending_rebind_approved,omitempty"`
 
 	// ScanDirectories 限制上传到云端的扫描范围：开启后只有这些目录下的
 	// 项目和会话才会被扫描并上传。空或 ScanDirectoriesEnabled=false 表示不过滤。
@@ -541,41 +546,68 @@ func (s *AgentService) SetScanDirectoriesConfig(dirs []string, enabled bool) ([]
 	return cleaned, enabled, err
 }
 
-// ConfirmRebind 让本机属主显式放行「换绑到另一个账号」。
+// errRebindPending 是 rebindGateLocked 的哨兵错误:跨账号登录已被搁置等属主
+// 确认,本次 sync/enable 不得继续发起 register。调用方(enableWithUserContext /
+// SyncNowWithUserContext)把它列入「不覆盖 LastSyncStatus」名单——闸内已经把
+// 状态置为 rebind_pending,再被 enable_failed/server_unavailable 冲掉就是
+// 把「等你确认」改写成「启用失败」,前端横幅随之消失(NET-01 ⑤ 同一根因)。
+var errRebindPending = errors.New("agent rebind to a different account is pending owner confirmation")
+
+// isRebindPendingError 报告 err 是否为换绑搁置哨兵(含 wrap)。
+func isRebindPendingError(err error) bool {
+	return errors.Is(err, errRebindPending)
+}
+
+// ConfirmRebind 让本机属主显式放行「换绑到另一个账号」(两阶段批准)。
 //
-// NET-01 验收②:非本机属主的账号在这台仪表盘登录后不能把设备换绑走。此前
-// ReRegisterIfUserIdentityChanged 检测到身份不一致就无条件清空注册状态并用
-// 新身份重新注册。现在它只记 PendingRebindUser 并断开远端,等这个方法放行。
+// NET-01 验收②:非本机属主的账号在这台仪表盘登录后不能把设备换绑走。跨账号
+// 登录时 rebindGateLocked 只记 PendingRebindUser 并断开远端,等这个方法放行。
 //
-// 调用方(agent handler)负责鉴权:必须是本机回环请求或有效的仪表盘会话。
-func (s *AgentService) ConfirmRebind() (models.AgentStatusResponse, error) {
+// 两阶段(评审坐实:旧实现 confirm 即清注册重绑——属主没有 pending 账号的 JWT
+// 根本代为注册不了;更糟的是「pending 账号本人 confirm」能自批):
+//   - 阶段一(本方法):只置 PendingRebindApproved=true 并落盘,不动绑定;
+//   - 阶段二(rebindGateLocked):pending 账号本人下次 sync 消费批准完成切换。
+//
+// local=true 表示「本机回环且无仪表盘中转」——视为属主亲操作,无条件放行。
+// local=false 时必须转发身份==RegisteredUser(属主会话),否则拒绝:
+// pending 账号本人或任何第三会话都不得自批。
+//
+// 调用方(agent handler)负责传输层鉴权(回环或有效仪表盘会话)。
+func (s *AgentService) ConfirmRebind(local bool) (models.AgentStatusResponse, error) {
 	s.mu.Lock()
 	authHeader, userKey, _ := s.resolveForwardedUserContextLocked("", "")
-	if authHeader == "" {
-		s.mu.Unlock()
-		return models.AgentStatusResponse{}, errors.New("log in before confirming a rebind")
-	}
-	currentUserKey := agentRegistrationUserKey(userKey, authHeader)
 	pending := strings.TrimSpace(s.state.PendingRebindUser)
 	if pending == "" {
 		// 没有待换绑:幂等,按当前身份正常启用。
 		s.mu.Unlock()
+		if authHeader == "" {
+			return models.AgentStatusResponse{}, errors.New("log in before confirming a rebind")
+		}
 		return s.enableWithUserContext(authHeader, userKey)
 	}
-	if pending != currentUserKey {
-		s.mu.Unlock()
-		return models.AgentStatusResponse{}, fmt.Errorf("pending rebind targets %q but current login is %q", pending, currentUserKey)
+	if !local {
+		// 非本机:只有已绑定属主的会话才能批准。转发身份为空(未登录)同样拒绝。
+		currentUserKey := agentRegistrationUserKey(userKey, authHeader)
+		if currentUserKey == "" || currentUserKey != strings.TrimSpace(s.state.RegisteredUser) {
+			s.mu.Unlock()
+			return models.AgentStatusResponse{}, fmt.Errorf("rebind to %q can only be confirmed by the device owner on this device", pending)
+		}
 	}
-	logger.Info(fmt.Sprintf("[AGENT-BOOT] identity_changed rebind_confirmed registered_user=%s current_user=%s device_id=%s",
-		s.state.RegisteredUser, currentUserKey, s.state.DeviceID))
-	s.state.PendingRebindUser = ""
-	s.state.Device = nil
-	s.state.Registered = false
-	s.state.RemoteConnected = false
-	s.state.RegisteredUser = ""
+	if s.state.PendingRebindApproved {
+		// 已批准:幂等返回当前状态。
+		status := s.statusLocked()
+		s.mu.Unlock()
+		return status, nil
+	}
+	logger.Info(fmt.Sprintf("[AGENT-BOOT] identity_changed rebind_approved registered_user=%s pending_user=%s device_id=%s",
+		s.state.RegisteredUser, pending, s.state.DeviceID))
+	s.state.PendingRebindApproved = true
+	s.state.LastSyncStatus = "rebind_approved"
+	s.state.LastSyncMessage = "Owner approved the rebind. It takes effect the next time the pending account syncs on this device."
 	_ = s.saveStateLocked()
+	status := s.statusLocked()
 	s.mu.Unlock()
-	return s.enableWithUserContext(authHeader, userKey)
+	return status, nil
 }
 
 // RejectRebind 让属主拒绝换绑:清掉待换绑标记,保持原绑定。
@@ -588,8 +620,26 @@ func (s *AgentService) RejectRebind() {
 	logger.Info(fmt.Sprintf("[AGENT-BOOT] identity_changed rebind_rejected keeping registered_user=%s",
 		s.state.RegisteredUser))
 	s.state.PendingRebindUser = ""
+	s.state.PendingRebindApproved = false
 	s.state.LastSyncStatus = "rebind_rejected"
 	s.state.LastSyncMessage = "Rebind to a different account was rejected on this device."
+	_ = s.saveStateLocked()
+}
+
+// SeedRebindPendingForTest 把服务置为「已绑定属主 registeredUser、待换绑到
+// pendingUser」的状态,供 handlers 包的 HTTP 层测试使用(services 内部字段不
+// 可跨包写)。仅测试使用:生产代码不得调用。
+func (s *AgentService) SeedRebindPendingForTest(registeredUser string, pendingUser string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Enabled = false
+	s.state.Registered = true
+	s.state.RegisteredUser = registeredUser
+	s.state.Device = &models.AgentDevice{ID: "dev-rebind-test", DeviceID: "dev-rebind-test", Name: "owner-device"}
+	s.state.DeviceID = "dev-rebind-test"
+	s.state.PendingRebindUser = pendingUser
+	s.state.PendingRebindApproved = false
+	s.state.LastSyncStatus = "rebind_pending"
 	_ = s.saveStateLocked()
 }
 
@@ -630,7 +680,9 @@ func (s *AgentService) enableWithUserContext(authHeader string, userKey string) 
 		// 本次 enable 确实没成功：错误照常返回给调用方，用户看得到。
 		isChannelBackoff := isAgentChannelBackoffError(err)
 		// device_id_conflict 的专用标记不得被 enable_failed 覆盖（同 SyncNow）。
-		if !isDeviceIDAlreadyBoundError(err) && !isChannelBackoff {
+		// rebind_pending 同理(NET-01 ②):闸内已置状态,被 enable_failed 冲掉
+		// 前端横幅就消失;错误照常返回,用户看得到。
+		if !isDeviceIDAlreadyBoundError(err) && !isChannelBackoff && !isRebindPendingError(err) {
 			s.state.LastSyncStatus = "enable_failed"
 			s.state.LastSyncMessage = err.Error()
 			_ = s.saveStateLocked()
@@ -821,63 +873,6 @@ func (s *AgentService) RecoverIfAuthExpired() (models.AgentStatusResponse, error
 	return s.Enable()
 }
 
-// ReRegisterIfUserIdentityChanged binds the device to the current JWT user when
-// the persisted registration identity no longer matches. Corrects two cases that
-// otherwise leave a device bound to the wrong (or no) owner:
-//   - The agent started before the JWT was available and never registered
-//     (login_required) — now the JWT is here, so register.
-//   - The agent registered under a fallback identity (e.g. admin-console) before
-//     the JWT loaded — clear that token and re-register under the real user.
-//
-// Called after a successful token refresh. No-op when already registered as the
-// current user, or when there is still no JWT.
-func (s *AgentService) ReRegisterIfUserIdentityChanged() {
-	s.mu.Lock()
-	authHeader, userKey, _ := s.resolveForwardedUserContextLocked("", "")
-	if authHeader == "" {
-		s.mu.Unlock()
-		return // JWT still not available
-	}
-	currentUserKey := agentRegistrationUserKey(userKey, authHeader)
-	registeredUser := strings.TrimSpace(s.state.RegisteredUser)
-	registered := s.state.Registered
-	mismatch := registered && registeredUser != "" && registeredUser != currentUserKey
-	if mismatch {
-		// NET-01 验收②:换绑到不同账号必须经属主确认。此前无条件清空注册状态
-		// 并用新身份重新注册——任何能在这台仪表盘登录自己账号的人,都能把这台
-		// 设备绑走。现在只记录「待换绑」,等 /api/agent/confirm-rebind 放行。
-		// 同一账号内的身份修正(fallback 身份 → 真 JWT)仍即时生效,不受影响:
-		// 那类场景 currentUserKey 会等于 registeredUser 的规范化形式。
-		if s.state.PendingRebindUser == currentUserKey {
-			// 已记录过,不重复写盘。
-			s.mu.Unlock()
-			return
-		}
-		logger.Info(fmt.Sprintf("[AGENT-BOOT] identity_changed rebind_pending registered_user=%s current_user=%s device_id=%s",
-			registeredUser, currentUserKey, s.state.DeviceID))
-		s.state.PendingRebindUser = currentUserKey
-		s.state.LastSyncStatus = "rebind_pending"
-		s.state.LastSyncMessage = "Login identity differs from the account this device is bound to. Confirm the rebind on this device to continue."
-		s.state.Enabled = false
-		s.state.RemoteConnected = false
-		_ = s.saveStateLocked()
-		s.mu.Unlock()
-		s.forceDisconnectRemote("rebind_pending")
-		return
-	}
-	if s.state.PendingRebindUser != "" && !mismatch {
-		// 身份回到已绑定账号:清掉待换绑标记。
-		s.state.PendingRebindUser = ""
-		_ = s.saveStateLocked()
-	}
-	s.mu.Unlock()
-	if !registered || mismatch {
-		if err := s.SyncNowWithUserContext(authHeader, userKey); err != nil {
-			logger.Warn(fmt.Sprintf("[AGENT-BOOT] identity_changed re-register failed error=%v", err))
-		}
-	}
-}
-
 func normalizeAgentDisableReason(reason string) string {
 	reason = strings.TrimSpace(strings.ToLower(reason))
 	switch reason {
@@ -975,7 +970,8 @@ func (s *AgentService) SyncNowWithUserContext(authHeader string, userKey string)
 		// 没有任何新证据。把上一次真实的 auth_expired 改写成 server_unavailable
 		// 是在编造「服务器不可达」，正是这轮要消灭的那类误导。
 		isChannelBackoff := isAgentChannelBackoffError(err)
-		if !isAuthRejectedErr && !isDeviceIDAlreadyBoundError(err) && !isChannelBackoff {
+		// rebind_pending 同理(NET-01 ②):闸内已置状态,不得被 server_unavailable 冲掉。
+		if !isAuthRejectedErr && !isDeviceIDAlreadyBoundError(err) && !isChannelBackoff && !isRebindPendingError(err) {
 			s.state.LastSyncStatus = "server_unavailable"
 			s.state.LastSyncMessage = err.Error()
 			_ = s.saveStateLocked()
@@ -987,7 +983,8 @@ func (s *AgentService) SyncNowWithUserContext(authHeader string, userKey string)
 		s.mu.Unlock()
 		// Register-path 401: try a recovery refresh before letting the session
 		// die. Done outside s.mu — RefreshSession's auth-success hook re-takes
-		// it (ReRegisterIfUserIdentityChanged).
+		// it (handleAuthRefreshed → SyncNow → registerAndSyncLockedWithUserContext
+		// → rebindGateLocked).
 		if isAuthRejectedErr {
 			s.recoverOrExpireAfterRegisterAuthRejection(err)
 		}
@@ -1419,26 +1416,27 @@ func (s *AgentService) statusLocked() models.AgentStatusResponse {
 	}
 
 	return models.AgentStatusResponse{
-		Status:            status,
-		DeviceEnabled:     s.state.Enabled,
-		Enabled:           s.isEnabledLocked(),
-		Bound:             s.isBoundLocked(),
-		Registered:        s.isRegisteredLocked(),
-		RemoteConnected:   s.state.RemoteConnected,
-		BindingRequired:   false,
-		Platform:          runtime.GOOS,
-		ProtocolVersion:   models.AgentProtocolVersion,
-		AgentServer:       currentAgentServerURL(),
-		Runtime:           currentAgentRuntimeStatus(),
-		Device:            copyAgentDeviceForStatus(s.state.Device),
-		Capabilities:      agentCapabilities(),
-		Tools:             detectAgentTools(),
-		History:           collectAgentHistoryRoots(),
-		LastSyncAt:        s.state.LastSyncAt,
-		SyncStatus:        s.state.LastSyncStatus,
-		SyncMessage:       s.state.LastSyncMessage,
-		RegisteredUser:    s.state.RegisteredUser,
-		PendingRebindUser: s.state.PendingRebindUser,
+		Status:                status,
+		DeviceEnabled:         s.state.Enabled,
+		Enabled:               s.isEnabledLocked(),
+		Bound:                 s.isBoundLocked(),
+		Registered:            s.isRegisteredLocked(),
+		RemoteConnected:       s.state.RemoteConnected,
+		BindingRequired:       false,
+		Platform:              runtime.GOOS,
+		ProtocolVersion:       models.AgentProtocolVersion,
+		AgentServer:           currentAgentServerURL(),
+		Runtime:               currentAgentRuntimeStatus(),
+		Device:                copyAgentDeviceForStatus(s.state.Device),
+		Capabilities:          agentCapabilities(),
+		Tools:                 detectAgentTools(),
+		History:               collectAgentHistoryRoots(),
+		LastSyncAt:            s.state.LastSyncAt,
+		SyncStatus:            s.state.LastSyncStatus,
+		SyncMessage:           s.state.LastSyncMessage,
+		RegisteredUser:        s.state.RegisteredUser,
+		PendingRebindUser:     s.state.PendingRebindUser,
+		PendingRebindApproved: s.state.PendingRebindApproved,
 
 		RegistrationState:   regState,
 		RegistrationMessage: regMsg,
@@ -1899,8 +1897,8 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 	// for binding a device to an owner. No JWT → login_required. NEVER fall back
 	// to an admin-console / platform identity (that is what bound devices to
 	// platform_admin when the agent started before the JWT was loaded). The
-	// agent retries on the next sync once the JWT is available; see
-	// ReRegisterIfUserIdentityChanged.
+	// agent retries on the next sync once the JWT is available; identity
+	// mismatch against an existing binding is gated by rebindGateLocked.
 	if authHeader == "" {
 		s.state.Enabled = false
 		s.state.Registered = false
@@ -1915,7 +1913,12 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 		return s.saveStateLocked()
 	}
 	currentUserKey := agentRegistrationUserKey(userKey, authHeader)
-	s.resetRegisteredDeviceIfUserChangedLocked(currentUserKey)
+	// 换绑闸(NET-01 验收②,真实链路唯一入口):跨账号登录必须经属主两阶段
+	// 批准,闸返回哨兵即中止——不发 register。详见 rebindGateLocked。
+	if err := s.rebindGateLocked(currentUserKey); err != nil {
+		_ = s.saveStateLocked()
+		return err
+	}
 
 	endpoint := cfg.GetAgentDeviceRegisterURL()
 	payload := buildAgentRegisterPayload(s.state.DeviceID)
@@ -1992,18 +1995,73 @@ func (s *AgentService) registerAndSyncLockedWithUserContext(authHeader string, u
 	return nil
 }
 
-func (s *AgentService) resetRegisteredDeviceIfUserChangedLocked(currentUserKey string) {
+// rebindGateLocked 是换绑闸(NET-01 验收②):registerAndSyncLockedWithUserContext
+// 在发起 register 前的唯一身份校验点。语义(按序):
+//   - 同账号(RegisteredUser==currentUserKey):若 pending/approved 残留则清掉
+//     (属主回到自己账号/同账号身份修正),return nil 继续正常 register;
+//   - 首次注册(currentUserKey=="" / !Registered / RegisteredUser==""):
+//     无换绑语义,return nil;
+//   - 跨账号且 pending==currentUserKey 且 approved:属主已批准→消费批准
+//     (清 pending/approved,按旧语义清 Device/Registered/RemoteConnected),
+//     return nil,继续 register 完成切换;
+//   - 其余跨账号:若 pending!=currentUserKey(首置或被第三账号改写)→置
+//     pending=currentUserKey、approved=false、LastSyncStatus="rebind_pending",
+//     Enabled=false、RemoteConnected=false,异步断远端(只在首置/改写转变沿
+//     spawn,重复触发不重复 spawn);
+//   - 返回哨兵 errRebindPending,调用方直接 return,不发 register。
+//
+// Caller holds s.mu. forceDisconnectRemote 只取 wsMu,与 s.mu 无交集,go 异步安全。
+func (s *AgentService) rebindGateLocked(currentUserKey string) error {
 	currentUserKey = strings.TrimSpace(currentUserKey)
-	if currentUserKey == "" || !s.state.Registered || strings.TrimSpace(s.state.RegisteredUser) == "" {
-		return
+	registeredUser := strings.TrimSpace(s.state.RegisteredUser)
+	if currentUserKey == "" || !s.state.Registered || registeredUser == "" {
+		// 首次注册 / 无已绑定属主:没有换绑语义。
+		return nil
 	}
-	if s.state.RegisteredUser == currentUserKey {
-		return
+	if registeredUser == currentUserKey {
+		// 同账号:清掉可能残留的 pending/approved(属主回登录自己账号)。
+		if s.state.PendingRebindUser != "" || s.state.PendingRebindApproved {
+			logger.Info(fmt.Sprintf("[AGENT-BOOT] identity_changed rebind_cleared_same_account registered_user=%s device_id=%s",
+				registeredUser, s.state.DeviceID))
+			s.state.PendingRebindUser = ""
+			s.state.PendingRebindApproved = false
+			if err := s.saveStateLocked(); err != nil {
+				logger.Warn(fmt.Sprintf("[AGENT-BOOT] identity_changed rebind_cleared_same_account save_failed error=%v", err))
+			}
+		}
+		return nil
 	}
-	logger.Info(fmt.Sprintf("[AGENT-BOOT] register_sync reset_registration reason=user_changed device_id=%s", s.state.DeviceID))
-	s.state.Device = nil
-	s.state.Registered = false
-	s.state.RemoteConnected = false
+	if strings.TrimSpace(s.state.PendingRebindUser) == currentUserKey && s.state.PendingRebindApproved {
+		// 属主已批准该账号换绑:消费批准,清注册态,让随后的 register 完成切换。
+		s.state.PendingRebindUser = ""
+		s.state.PendingRebindApproved = false
+		s.state.Device = nil
+		s.state.Registered = false
+		s.state.RemoteConnected = false
+		s.state.RegisteredUser = ""
+		if err := s.saveStateLocked(); err != nil {
+			logger.Warn(fmt.Sprintf("[AGENT-BOOT] register_sync rebind_approved_consumed save_failed error=%v", err))
+		}
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] register_sync rebind_approved_consumed device_id=%s new_user=%s",
+			s.state.DeviceID, currentUserKey))
+		return nil
+	}
+	if strings.TrimSpace(s.state.PendingRebindUser) != currentUserKey {
+		// 首置或被第三账号改写:搁置,等属主确认。只在转变沿 spawn 断连。
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] register_sync rebind_pending registered_user=%s current_user=%s device_id=%s",
+			registeredUser, currentUserKey, s.state.DeviceID))
+		s.state.PendingRebindUser = currentUserKey
+		s.state.PendingRebindApproved = false
+		s.state.LastSyncStatus = "rebind_pending"
+		s.state.LastSyncMessage = "Login identity differs from the account this device is bound to. Confirm the rebind on this device to continue."
+		s.state.Enabled = false
+		s.state.RemoteConnected = false
+		if err := s.saveStateLocked(); err != nil {
+			logger.Warn(fmt.Sprintf("[AGENT-BOOT] register_sync rebind_pending save_failed error=%v", err))
+		}
+		go s.forceDisconnectRemote("rebind_pending")
+	}
+	return errRebindPending
 }
 
 func isDeviceIDAlreadyBoundError(err error) bool {
@@ -2090,7 +2148,24 @@ func (s *AgentService) callAgentServer(method string, endpoint string, payload i
 	return s.callAgentServerWithAuthorization(method, endpoint, payload, effectiveAgentRegisterAuthHeader(authHeader))
 }
 
+// agentCallOptions 是 agent server 调用的逐路径选项(默认零值=既有行为)。
+//
+// omitDeviceIDHeader:不附加 X-Aliang-Device-ID。只给「本地互传代理」
+// (CreateTransferViaServer,body 含 target_device_id)用——云端 POST /api/transfers
+// 的形状围栏(PhoneServer transfers.ts)对「带设备头+target_device_id」必 400
+// device_fetch_target_forbidden(2026-10-30 起本地互传功能性死亡);服务端人工
+// 互传分支只验 JWT 属主,设备头非必需。其余 26 个调用方一律不动。
+type agentCallOptions struct {
+	omitDeviceIDHeader bool
+}
+
 func (s *AgentService) callAgentServerWithAuthorization(method string, endpoint string, payload interface{}, authHeader string) ([]byte, error) {
+	return s.callAgentServerOpts(method, endpoint, payload, authHeader, agentCallOptions{})
+}
+
+// callAgentServerOpts 是 callAgentServerWithAuthorization 的带选项形态(401
+// 续期/转发重试链原样保留,选项透传到每一次 doCallAgentServerOpts)。
+func (s *AgentService) callAgentServerOpts(method string, endpoint string, payload interface{}, authHeader string, opts agentCallOptions) ([]byte, error) {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		return nil, errors.New("agent server endpoint is empty")
@@ -2106,7 +2181,7 @@ func (s *AgentService) callAgentServerWithAuthorization(method string, endpoint 
 		return nil, agentChannelBackoffError{endpoint: sanitizeAgentEndpoint(endpoint)}
 	}
 
-	raw, err := s.doCallAgentServer(method, endpoint, payload, authHeader)
+	raw, err := s.doCallAgentServerOpts(method, endpoint, payload, authHeader, opts)
 	if err == nil {
 		agentChannelHealthInstance.recordSuccess(endpoint)
 		return raw, nil
@@ -2126,7 +2201,7 @@ func (s *AgentService) callAgentServerWithAuthorization(method string, endpoint 
 	// 效会话——同分钟内 status 同步(转发凭据)200 / inbox(进程 store)401
 	// 双实证。与被拒头不同 → 先用转发凭据重试一次;它也被拒才落入本地续期。
 	if forwarded := s.forwardedCredentialIfDifferent(rejectedAuth); forwarded != "" {
-		rawF, errF := s.doCallAgentServer(method, endpoint, payload, forwarded)
+		rawF, errF := s.doCallAgentServerOpts(method, endpoint, payload, forwarded, opts)
 		if errF == nil {
 			agentChannelHealthInstance.recordSuccess(endpoint)
 			logger.Info(fmt.Sprintf("[AGENT-CHANNEL] 401 recovered with forwarded credential endpoint=%s", sanitizeAgentEndpoint(endpoint)))
@@ -2141,7 +2216,7 @@ func (s *AgentService) callAgentServerWithAuthorization(method string, endpoint 
 	}
 	fresh, refreshErr := agentChannelRefreshHeader()
 	if refreshErr == nil && strings.TrimSpace(fresh) != "" && strings.TrimSpace(fresh) != strings.TrimSpace(authHeader) {
-		raw2, err2 := s.doCallAgentServer(method, endpoint, payload, fresh)
+		raw2, err2 := s.doCallAgentServerOpts(method, endpoint, payload, fresh, opts)
 		if err2 == nil {
 			agentChannelHealthInstance.recordSuccess(endpoint)
 			logger.Info(fmt.Sprintf("[AGENT-CHANNEL] 401 recovered after refresh endpoint=%s", sanitizeAgentEndpoint(endpoint)))
@@ -2175,6 +2250,11 @@ func (s *AgentService) callAgentServerWithAuthorization(method string, endpoint 
 }
 
 func (s *AgentService) doCallAgentServer(method string, endpoint string, payload interface{}, authHeader string) ([]byte, error) {
+	return s.doCallAgentServerOpts(method, endpoint, payload, authHeader, agentCallOptions{})
+}
+
+// doCallAgentServerOpts 是 doCallAgentServer 的带选项形态;实际出站逻辑在此。
+func (s *AgentService) doCallAgentServerOpts(method string, endpoint string, payload interface{}, authHeader string, opts agentCallOptions) ([]byte, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -2193,7 +2273,7 @@ func (s *AgentService) doCallAgentServer(method string, endpoint string, payload
 	if authHeader != "" {
 		req.Header.Set("Authorization", authHeader)
 	}
-	if deviceID := strings.TrimSpace(s.state.DeviceID); deviceID != "" {
+	if deviceID := strings.TrimSpace(s.state.DeviceID); deviceID != "" && !opts.omitDeviceIDHeader {
 		req.Header.Set("X-Aliang-Device-ID", deviceID)
 	}
 	// Identity is carried solely by the standard `Authorization: <aliang JWT>`
@@ -2233,7 +2313,7 @@ func (s *AgentService) doCallAgentServer(method string, endpoint string, payload
 
 // registerAuthRecoveryInFlight prevents a register-auth-rejection recovery from
 // recursing into itself. A successful RefreshSession fires the auth-success hook
-// (handleAuthRefreshed → ReRegisterIfUserIdentityChanged → SyncNow); if that
+// (handleAuthRefreshed → SyncNow → registerAndSyncLockedWithUserContext); if that
 // re-register 401s again we must NOT start another recovery — that loops
 // refresh→re-register→401→recover→refresh. The try-lock fails for the re-entrant
 // call on the same goroutine stack, so the inner 401 becomes a plain failure
@@ -2244,7 +2324,7 @@ var registerAuthRecoveryInFlight sync.Mutex
 // attempting a recovery refresh before wiping the session. No-op for any error
 // that is not an agentUserAuthRejectedError. MUST run without s.mu held: a
 // successful RefreshSession fires the auth-success hook whose handler
-// re-acquires s.mu (ReRegisterIfUserIdentityChanged).
+// re-acquires s.mu (SyncNowWithUserContext → registerAndSyncLockedWithUserContext).
 func (s *AgentService) recoverOrExpireAfterRegisterAuthRejection(err error) {
 	var rejected agentUserAuthRejectedError
 	if !errors.As(err, &rejected) {

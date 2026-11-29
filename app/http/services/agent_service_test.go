@@ -451,7 +451,21 @@ func TestAgentServiceRegisterAndSyncRefreshesExistingRegistration(t *testing.T) 
 	}
 }
 
-func TestAgentServiceRegisterAndSyncReregistersWhenUserChanges(t *testing.T) {
+// TestAgentServiceRegisterAndSyncPendsRebindWhenUserChanges 是存量用例
+// TestAgentServiceRegisterAndSyncReregistersWhenUserChanges 的新语义改写。
+//
+// 旧用例钉的是「跨账号登录 → 静默清注册并用新身份重注册」——正是 NET-01
+// 验收②两轮对抗评审定谳要堵掉的漏洞(非本机属主的账号在仪表盘登录即可把设备
+// 换绑走)。新语义:跨账号 sync → rebindGateLocked 返回 errRebindPending,不发
+// register(旧 token 更不许再上线),置 PendingRebindUser + rebind_pending,绑定
+// 保持原属主;属主批准后 pending 账号本人下次 sync 才消费批准完成切换(两阶段
+// 批准链由 agent_rebind_guard_test.go 的 10 个用例覆盖)。
+//
+// 与 TestRebindGate_CrossAccountSyncPendsWithoutRegister 的区别:那里走
+// SyncNowWithUserContext 空参 + 进程 auth 存储推导身份;这里显式传入
+// authHeader+userKey 直打 registerAndSyncLockedWithUserContext,钉住「显式
+// userKey 分支同样过闸」与「pending 期间不得打任何 agent server 端点」。
+func TestAgentServiceRegisterAndSyncPendsRebindWhenUserChanges(t *testing.T) {
 	t.Setenv("ALIANG_DATA_DIR", t.TempDir())
 	cache.ResetCacheDirForTest()
 	auth.ResetAuthPersistenceForTest()
@@ -461,22 +475,19 @@ func TestAgentServiceRegisterAndSyncReregistersWhenUserChanges(t *testing.T) {
 		config.ResetGlobalConfigForTest()
 	})
 
-	registerCalled := false
-	statusCalledWithOldToken := false
+	var registerCalls, agentServerCalls atomic.Int32
+	var callsMu sync.Mutex
+	var seenAuth []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsMu.Lock()
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		callsMu.Unlock()
+		agentServerCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/devices/register":
-			registerCalled = true
-			if got := r.Header.Get("Authorization"); got != "Bearer user_two" {
-				t.Errorf("register Authorization = %q, want Bearer user_two", got)
-			}
+			registerCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"device_id": "dev_existing"})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/agent/status":
-			if got := r.Header.Get("Authorization"); got == "Bearer user_one" {
-				statusCalledWithOldToken = true
-			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -489,20 +500,34 @@ func TestAgentServiceRegisterAndSyncReregistersWhenUserChanges(t *testing.T) {
 	service.state.DeviceID = "dev_existing"
 	service.state.Registered = true
 	service.state.RegisteredUser = "user:user_one"
+	service.state.Enabled = true
 	err := service.registerAndSyncLockedWithUserContext("Bearer user_two", "user:user_two")
-	registeredUser := service.state.RegisteredUser
+	pendingUser, approved := service.state.PendingRebindUser, service.state.PendingRebindApproved
+	registeredUser, registered := service.state.RegisteredUser, service.state.Registered
+	enabled, syncStatus := service.state.Enabled, service.state.LastSyncStatus
 	service.mu.Unlock()
-	if err != nil {
-		t.Fatalf("registerAndSyncLockedWithUserContext() error = %v", err)
+	if !isRebindPendingError(err) {
+		t.Fatalf("registerAndSyncLockedWithUserContext() error = %v, want errRebindPending for a cross-account sync", err)
 	}
-	if !registerCalled {
-		t.Fatal("register endpoint was not called after user changed")
+	if n := registerCalls.Load(); n != 0 {
+		t.Fatalf("register endpoint called %d times for a cross-account sync; the rebind gate must block it", n)
 	}
-	if statusCalledWithOldToken {
-		t.Fatal("old device token was used after user changed")
+	if n := agentServerCalls.Load(); n != 0 {
+		callsMu.Lock()
+		t.Fatalf("cross-account sync reached the agent server %d times (auth seen: %q); nothing may be sent while a rebind is pending", n, seenAuth)
+		callsMu.Unlock()
 	}
-	if registeredUser != "user:user_two" {
-		t.Fatalf("registered user = %q, want user:user_two", registeredUser)
+	if pendingUser != "user:user_two" || approved {
+		t.Fatalf("pending rebind = %q approved=%v, want user:user_two/false (owner has not confirmed)", pendingUser, approved)
+	}
+	if registeredUser != "user:user_one" || !registered {
+		t.Fatalf("binding must stay with the owner while pending: registered_user=%q registered=%v", registeredUser, registered)
+	}
+	if enabled {
+		t.Fatal("agent must not stay enabled while a rebind is pending")
+	}
+	if syncStatus != "rebind_pending" {
+		t.Fatalf("LastSyncStatus = %q, want rebind_pending", syncStatus)
 	}
 }
 
@@ -919,6 +944,28 @@ func TestAgentServiceSyncDoesNotResurrectAfterLogoutWithoutForwardedJwt(t *testi
 // invariant: a sync that carries an explicitly forwarded JWT (the dashboard just
 // authenticated the user again) MUST still clear the sticky logout state and
 // re-register. Otherwise the logout fix would also break re-login.
+//
+// NET-01 语义辨明(2026-11-29 复审):本用例是「同账号重登录须照常重注册」形态,
+// 不是跨账号换绑——logout 清掉了本地注册态(RegisteredUser=""),随后同一属主
+// 重新登录,属主 userKey 与 JWT 一致,走的是 rebindGateLocked 的「无已绑定属主
+// → 无换绑语义」放行分支,register 必须照常发出。跨账号形态(另一账号登录 →
+// errRebindPending、register 零调用)由 TestAgentServiceRegisterAndSyncPendsRebindWhenUserChanges
+// 与 agent_rebind_guard_test.go 钉住;「仍处绑定态的同账号 sync(属主回到自己
+// 账号/同账号身份修正)照常 register 且清掉残留 pending」的 carve-out 由
+// TestRebindGate_SameAccountSyncRegisters / TestRebindGate_OwnerReloginClearsPending
+// 钉住,本用例不重复。
+//
+// 夹具纪律(两处都是复验坐实的 flake 根因,非语义改动):
+//   - HOME 指向空目录:user-agent 运行时下 agentStatePath 走 UserStateDir()
+//     =$HOME/.aliang,此前用例读到的是开发者真机 agent 的 agent_state.json
+//     (与真机 agent 争写同一文件),且 register 后的 inventory sync 扫真机
+//     ~/.codex、~/.claude 实测 23s,把用例窗口拉长到远超 15s 的
+//     ScheduleBootReconnectFallback 宽限。
+//   - 预置 wsConnecting=true:阻断 remoteConnectionLoop(EnsureRemoteConnection
+//     按 already_active 返回),与 seedBoundAgent 同款。此前 loop 在 sync 返回
+//     后立刻 dial→失败→setRemoteConnectionState 抢 s.mu,而 Status() 走
+//     TryLock 锁忙降级读,拿到的是 logout 时存的「disabled」陈旧快照,断言
+//     误报 "agent not re-registered"(独立复验 3 败/复跑 1 败的 flake 成分)。
 func TestAgentServiceSyncReRegistersAfterLogoutWithForwardedJwt(t *testing.T) {
 	// 本用例验证的是「转发的 JWT 清掉 sticky logout 并重新注册」——转发凭证是
 	// user-agent 进程的概念(非 user-agent 运行时 resolveForwardedUserContextLocked
@@ -926,6 +973,7 @@ func TestAgentServiceSyncReRegistersAfterLogoutWithForwardedJwt(t *testing.T) {
 	// 没声明这个前提,靠前面用例泄漏的 AgentRuntimeEnv 才通过;单跑或在 Linux CI
 	// 上(顺序不同)就失败。
 	t.Setenv(AgentRuntimeEnv, "1")
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ALIANG_DATA_DIR", t.TempDir())
 	t.Setenv("ALIANG_CACHE_DIR", t.TempDir())
 	cache.ResetCacheDirForTest()
@@ -936,10 +984,10 @@ func TestAgentServiceSyncReRegistersAfterLogoutWithForwardedJwt(t *testing.T) {
 		config.ResetGlobalConfigForTest()
 	})
 
-	registerCalled := false
+	var registerCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/devices/register" {
-			registerCalled = true
+			registerCalls.Add(1)
 			if got := r.Header.Get("Authorization"); got != "Bearer fresh_jwt_on_relogin" {
 				t.Errorf("Authorization = %q, want Bearer fresh_jwt_on_relogin", got)
 			}
@@ -956,40 +1004,43 @@ func TestAgentServiceSyncReRegistersAfterLogoutWithForwardedJwt(t *testing.T) {
 	config.SetGlobalConfig(&config.Config{Core: &config.CoreConfig{AgentServer: server.URL, APIServer: server.URL}})
 
 	service := NewAgentService()
+	// 阻断 remoteConnectionLoop(见函数注释夹具纪律第二条)。
+	service.wsMu.Lock()
+	service.wsConnecting = true
+	service.wsMu.Unlock()
+	// User logs out: Agent is disabled and the logout state is sticky.
 	service.DisableWithReason("logout")
 
+	// Same owner logs back in; the dashboard forwards the fresh JWT.
 	if err := service.SyncNowWithUserContext("Bearer fresh_jwt_on_relogin", ""); err != nil {
 		t.Fatalf("SyncNowWithUserContext() error = %v", err)
 	}
-	if !registerCalled {
-		t.Fatal("register endpoint was not called for a re-login sync with a forwarded JWT")
+	if n := registerCalls.Load(); n != 1 {
+		t.Fatalf("register endpoint called %d times for a re-login sync with a forwarded JWT, want exactly 1", n)
 	}
 	status := service.Status()
 	if !status.Enabled || !status.Registered {
 		t.Fatalf("agent not re-registered after re-login sync: %#v", status)
 	}
-
-	// The successful sync spawned the background remoteConnectionLoop
-	// (EnsureRemoteConnection), whose teardown keeps writing agent state
-	// (saveStateLocked -> GetCacheDir) while retrying the dial. This test's
-	// cleanup resets the cache-dir singleton unsynchronized
-	// (ResetCacheDirForTest), so stop the loop and WAIT for it to exit before
-	// returning. wsConnecting stays true for the loop's whole life and is
-	// cleared by its deferred teardown — it is the loop-exit signal.
-	service.DisableWithReason("logout")
-	loopExitDeadline := time.Now().Add(8 * time.Second)
-	for {
-		service.wsMu.Lock()
-		connecting := service.wsConnecting
-		service.wsMu.Unlock()
-		if !connecting {
-			break
-		}
-		if time.Now().After(loopExitDeadline) {
-			t.Fatal("remoteConnectionLoop did not exit after disable; would race the cache-dir reset in cleanup")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if status.SyncStatus == "logout" {
+		t.Fatalf("sticky logout status survived a re-login sync: %#v", status)
 	}
+	// Logout left no stale pending rebind behind (same-account re-login is not a
+	// rebind); the dashboard must not show a "confirm rebind" banner.
+	service.mu.Lock()
+	pending := service.state.PendingRebindUser
+	service.mu.Unlock()
+	if pending != "" {
+		t.Fatalf("same-account re-login left PendingRebindUser=%q, want empty", pending)
+	}
+
+	// No remote loop was ever started (wsConnecting pre-set), so there is nothing
+	// to drain: just persist the disabled state so no leaked goroutine races the
+	// cache-dir reset in cleanup.
+	service.wsMu.Lock()
+	service.wsConnecting = false
+	service.wsMu.Unlock()
+	service.DisableWithReason("logout")
 }
 
 func TestAgentServiceKeepsForwardedAccessTokenInMemory(t *testing.T) {
