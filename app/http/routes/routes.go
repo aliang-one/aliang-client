@@ -473,6 +473,8 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	register("/api/mesh/bridge/request", h.Mesh.HandleBridgeRequest, http.MethodPost)
 	register("/api/mesh/bridge/decide", h.Mesh.HandleBridgeDecide, http.MethodPost)
 	register("/api/mesh/bridge/requests", h.Mesh.HandleBridgeList, http.MethodGet)
+	// C 侧发起搭桥(优化 A 第三步 b 半):管理面,approved 时自动钉扎 B。
+	register("/api/mesh/bridge/apply", h.Mesh.HandleBridgeApply, http.MethodPost)
 	// mesh 身份一致性(组网诊断读面批 Task 6):四源只读比对(state/identity
 	// 常驻文件/beacon 广播 self/roster 本机条目),双身份脑裂一眼可见。
 	register("/api/mesh/identity", h.MeshDiag.HandleIdentity, http.MethodGet)

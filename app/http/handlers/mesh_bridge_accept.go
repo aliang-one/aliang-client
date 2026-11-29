@@ -372,3 +372,32 @@ func (h *MeshHandler) HandleBridgeList(w http.ResponseWriter, r *http.Request) {
 		"pending":  a.Pending(),
 	})
 }
+
+// HandleBridgeApply POST /api/mesh/bridge/apply —— C 侧仪表盘发起搭桥
+// (优化 A 第三步 b 半)。管理面写操作:回环或有效 dashboard session。
+// 请求体 = BridgeTarget;approved 时 C 已自动钉扎,响应回 B 的状态。
+func (h *MeshHandler) HandleBridgeApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !middleware.IsLoopbackRequest(r) && !middleware.RequireDashboardSession(w, r) {
+		return
+	}
+	c := h.bridgeClient
+	if c == nil {
+		common.Error(w, common.CodeServiceUnavailable, "bridge client not assembled", nil)
+		return
+	}
+	var target services.BridgeTarget
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeRequestBodyLimit)).Decode(&target); err != nil {
+		common.Error(w, common.CodeBadRequest, "bad payload", nil)
+		return
+	}
+	res, err := c.Request(r.Context(), target)
+	if err != nil {
+		common.Error(w, common.CodeBadRequest, err.Error(), nil)
+		return
+	}
+	common.Success(w, res)
+}

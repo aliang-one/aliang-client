@@ -34,6 +34,8 @@ type MeshHandler struct {
 
 	// bridge 搭桥请求接收端(NET-02 优化 A)。nil=未装配,相关端点返回 503。
 	bridge *BridgeAcceptor
+	// bridgeClient 搭桥请求发起端(C 侧,优化 A 第三步 b 半)。
+	bridgeClient *services.BridgeClient
 }
 
 // Bridge 返回接收端(装配层在 boot 时 Set);nil 表示未装配。
@@ -60,7 +62,8 @@ func NewMeshHandler() *MeshHandler {
 		lanRunning: tunnel.MeshLANRunning,
 		rosterSync: services.MeshRosterSyncStatus,
 		// 搭桥请求接收端(NET-02 优化 A):同账号判定用本机账号哈希。
-		bridge: newBridgeAcceptorWithPinner(),
+		bridge:       newBridgeAcceptorWithPinner(),
+		bridgeClient: newBridgeClient(),
 	}
 }
 
@@ -77,6 +80,18 @@ func newBridgeAcceptorWithPinner() *BridgeAcceptor {
 		return services.NewBridgePinner(nil).Pin(req)
 	})
 	return a
+}
+
+// newBridgeClient 构造 C 侧发起端并接上生产缝:身份密钥(tunnel.MeshIdentity)、
+// roster 核验(services.MeshRosterEntryFor 取 host_key_fp)、本机 device_id。
+func newBridgeClient() *services.BridgeClient {
+	c := services.NewBridgeClient(nil)
+	services.SetBridgeAccountHashProvider(tunnel.MeshAccountHash)
+	c.SetSeams(tunnel.MeshIdentity, func(deviceID string) (string, bool) {
+		_, hostFp, ok := services.MeshRosterEntryFor(deviceID)
+		return hostFp, ok
+	}, services.GetSharedAgentService().CurrentDeviceID)
+	return c
 }
 
 // lanPeersResponse GET /api/mesh/lan_peers 的 data 载荷。

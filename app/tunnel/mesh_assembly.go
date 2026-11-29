@@ -350,6 +350,12 @@ var (
 // 搭桥请求接收端(handlers.BridgeAcceptor)用它判「同账号自动批准」。
 func MeshAccountHash() string { return meshAccountHashProvider() }
 
+// MeshIdentity 导出形态:本机 mesh 身份 (私钥 PEM, 公钥 authorized_keys 行)。
+// 搭桥请求发起端(services.BridgeClient)用它签请求帧。任一为空=未配置。
+func MeshIdentity() (privPEM, pubLine string) {
+	return meshIdentityPEM(), meshPubKeyLineProvider()
+}
+
 func meshAccountHashProvider() string {
 	meshAccountHashMu.Lock()
 	defer meshAccountHashMu.Unlock()
