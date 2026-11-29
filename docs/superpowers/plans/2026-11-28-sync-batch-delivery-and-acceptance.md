@@ -712,3 +712,43 @@ plan §3 的真机步骤需要手机与 TUI 配合，这部分留给用户。能
 - 优化 B（出口设备页）、C（下一跳页）、D（全量出口含 agent 云端通道）、E（连接复用）、F 的限速部分未动。
 
 **验收边界**：真机端到端（C 只许访问 B 的 LAN 地址、经 B 完成登录注册）需要专用测试机，现有设备（222.1/0.196/本机）都在日常使用，没做。
+
+### 9.8 NET-02 真机验证（2026-11-29，222.1 ↔ 0.196）
+
+v1.1.163-local → 165-local 三轮出包，每轮真机打出一处缺陷。最终链路闭环。
+
+**环境**：222.1 = B（出口设备，Linux server 形态，`*:56431`）；0.196 = C（Windows，
+服务态）。两台同账号 `id:1`，beacon 互发现，SSH 入口都开。
+
+| 轮 | 抓到的缺陷 | 修法 | 提交 |
+|---|---|---|---|
+| 163 | C 打 `172.16.222.1:56432` 被拒——beacon 给的 mesh_port 是代理载体口，server 形态不开 | beacon 加 `mgmt_port`（本机 `ManagementListenAddr` 端口，不进签名域）；C 侧 `bridgeEndpoint` 替换端口 | `f0eb8a7b` |
+| 163 | `/api/mesh/bridge/request` 被 `RemoteDashboardAccessMiddleware` 401——core 56431 外层全局 cookie 闸 | 加进 `remotePreAuthAPIPaths` 白名单（与凭令牌换会话的登录链路同族，凭据=帧签名） | `f0eb8a7b` |
+| 164 | B 批准后 C 第二次 apply 把 approved 覆盖回 pending——`Ingest` 同设备重发无条件覆盖 | prev 已表态则保持；auto 批准仍可推 pending→approved | `53bd05fc` |
+
+**最终验证结果**（v1.1.165-local）
+
+- 人工批准路径：C(`dev-6480f6bc`，未注册身份) apply → B 收件箱 pending → B 批准 → B 的
+  `mesh_authorized_keys` 自动追加 C 公钥（尾注释=device_id）、`forward_enable=true`
+- 自动批准路径：C 切到注册身份 `dev-57ccfaa0` 后 apply → **第一次即 `approved auto=true`**
+  （三条件：hash 相等 ∧ roster 有登记 ∧ 公钥精确匹配）
+- C 侧钉扎：`peers=[dev-78671e4e host_key=SHA256:qw+uF25…]`、`fallback.enable=true`、
+  `next_hop=dev-78671e4e`——host_key 与 B 实际指纹一致
+
+**顺带发现的 Windows 部署缺陷（非本批引入，已记 DEBT）**
+
+`alianggate` Windows 服务以 SYSTEM 跑 `aliang.exe core`，状态在 `C:\ProgramData\Aliang\`，
+identity 是 `dev-6480f6bc`（从未注册）；用户会话跑 `aliang.exe start`，状态在
+`C:\Users\liang\.aliang\`，identity 是 `dev-57ccfaa0`（注册过的）。mesh/roster/bridge 都在
+core，所以 **Windows 的 mesh 身份永远不在 roster 里**——自动批准永远不触发，roster 拉取
+404。验证时把用户态 identity/state 复制到 ProgramData 才跑通。根治要么 core 与 user-agent
+共用一份身份，要么 core 的 device_id 从注册态取。
+
+**仍未验的**
+
+- 搭桥后**数据面**（DNS + TCP 经 B 出网）没验——本轮只验控制面。NET-02 验收②要
+  C 实际经 B 出网，需要把 0.196 的出口切到下一跳后测一次 curl。
+- C 侧现在要 apply 两次才完成（第一次 pending，批准后第二次 approved）。前端应自动
+  轮询而不是让用户再点。
+- 两个方向只验了 0.196→222.1（222.1 的 56431 是 `*` 绑定；0.196 的 56431 只绑回环，
+  反向不通）。
