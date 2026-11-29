@@ -155,7 +155,14 @@ func (a *BridgeAcceptor) Ingest(body []byte, remoteAddr string) (*BridgeRequest,
 	defer a.mu.Unlock()
 	a.evictLocked(now)
 	if prev, ok := a.byDevice[req.DeviceID]; ok {
-		// 同设备重发:覆盖旧条目,保持队列位置。
+		// 同设备重发(C 轮询批准结果就是这条路径):属主已表态的 approved/
+		// rejected 必须保持——否则 C 第二次 apply 把 approved 覆盖回 pending,
+		// C 永远拿不到批准。只有 prev 仍是 pending 才用新请求覆盖(刷新
+		// scopes/名字/时间戳);auto 批准的新请求也能把 pending 推成 approved。
+		if prev.State != bridgeStatePending && !br.Auto {
+			cp := *prev
+			return &cp, nil
+		}
 		*prev = *br
 		a.fireApproveLocked(br)
 		return br, nil

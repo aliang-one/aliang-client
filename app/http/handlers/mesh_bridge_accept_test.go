@@ -236,3 +236,39 @@ func TestBridgeDecideAndListRequireOwnerSession(t *testing.T) {
 		t.Fatalf("non-loopback decide status=%d, want 401", rec.Code)
 	}
 }
+
+// 真机验证抓出:C 第一次 apply 拿 pending → B 批准 → C 第二次 apply 轮询,
+// 第二次请求不能把 approved 覆盖回 pending(C 靠重发拿批准结果)。
+func TestBridgeRequestResendKeepsDecidedState(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	_, a := newBridgeTestHandler(t, "hash-own", nil, nil)
+	now := time.Now().Unix()
+	if _, err := a.Ingest(peer.signedBody(t, "dev-x", "hash-other", []string{"egress"}, now), ""); err != nil {
+		t.Fatalf("ingest#1: %v", err)
+	}
+	if _, err := a.Decide("dev-x", true); err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	// C 用新 ts 重发(新签名——重放窗放行)。
+	res, err := a.Ingest(peer.signedBody(t, "dev-x", "hash-other", []string{"egress"}, now+1), "")
+	if err != nil {
+		t.Fatalf("ingest#2: %v", err)
+	}
+	if res.State != "approved" {
+		t.Fatalf("resend after approve must return approved, got %q", res.State)
+	}
+	if a.Pending() != 0 {
+		t.Fatalf("resend must not re-pend: %d", a.Pending())
+	}
+	// rejected 同理保持(另一个设备走拒绝路径)。
+	if _, err := a.Ingest(peer.signedBody(t, "dev-y", "hash-other", []string{"egress"}, now+1), ""); err != nil {
+		t.Fatalf("ingest dev-y: %v", err)
+	}
+	if _, err := a.Decide("dev-y", false); err != nil {
+		t.Fatalf("decide reject: %v", err)
+	}
+	resY, _ := a.Ingest(peer.signedBody(t, "dev-y", "hash-other", []string{"egress"}, now+2), "")
+	if resY.State != "rejected" {
+		t.Fatalf("resend after reject must return rejected, got %q", resY.State)
+	}
+}
