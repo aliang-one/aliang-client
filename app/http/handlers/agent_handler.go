@@ -16,6 +16,7 @@ import (
 	"aliang.one/nursorgate/app/http/middleware"
 	"aliang.one/nursorgate/app/http/models"
 	"aliang.one/nursorgate/app/http/services"
+	"aliang.one/nursorgate/common/logger"
 	"aliang.one/nursorgate/processor/config"
 
 	"github.com/gorilla/websocket"
@@ -762,6 +763,14 @@ func (h *AgentHandler) HandleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.proxyIfNeeded(w, r) {
 		return
+	}
+	// DEBT-13:core 推来的 installation 级 device_id 优先于本进程自生成的
+	// (Windows 双运行时身份分裂)。已注册绑定时 Adopt 拒换并返回 error,
+	// 这里只 Warn 不阻断 sync——注册态照旧,身份分裂留给人处理。
+	if coreID := strings.TrimSpace(r.Header.Get(services.AgentForwardedDeviceIDHeader)); coreID != "" {
+		if err := h.service.AdoptCoreDeviceID(coreID); err != nil {
+			logger.Warn(fmt.Sprintf("[AGENT-BOOT] adopt_core_device_id rejected error=%v", err))
+		}
 	}
 	if err := h.service.SyncNowWithUserContext(r.Header.Get(services.AgentForwardedAuthorizationHeader), r.Header.Get(services.AgentForwardedUserKeyHeader)); err != nil {
 		writeAgentServiceError(w, "Failed to sync agent device", err)

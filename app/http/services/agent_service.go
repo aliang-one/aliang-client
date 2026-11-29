@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -353,6 +354,10 @@ func NewAgentService() *AgentService {
 	// PTY+观看扇出收摊),构造期一次性注入——照 webTerminal.onLock 先例,早
 	// 于任何流量;钩子是覆盖式设置无需幂等防。
 	s.wireAssistTerminalLeg()
+	// 远程协助时间终态的周期驱动器(审计 major #1:此前 Sweep 零调用,2h
+	// 上限/5min 过期只靠读路径懒扫)。照 webTerminal.startSweep 构造期惯例
+	// ——测试 harness 不经 NewAgentService,零 goroutine。
+	s.assist.startSweep()
 	s.ai.loadPendingTerminals()
 	// 审批请求投递 journal 回灌(L1,2026-11-01):上次进程未确认送达的审批
 	// 请求,注册成功后重放(服务端 intake 幂等)。
@@ -1710,6 +1715,65 @@ func (s *AgentService) permanentDeviceIdentityLocked() agentDeviceIdentity {
 	return id
 }
 
+// AgentForwardedDeviceIDHeader 是 core → user-agent auth sync 时携带的
+// installation 级 device_id(DEBT-13 Windows 身份分裂修复)。user-agent 收到
+// 后经 AdoptCoreDeviceID 采用:已注册绑定属主的用户态拒绝换 id(换机语义,
+// 会把注册态撕成两半);未注册则跟随 core,自身 identity 文件同步改写。
+const AgentForwardedDeviceIDHeader = "X-Aliang-Core-Device-ID"
+
+var agentDeviceIDPattern = regexp.MustCompile(`^dev-[A-Za-z0-9-]{1,128}$`)
+
+// AdoptCoreDeviceID 让 user-agent 采用 core 推来的 installation 级 device_id。
+//
+// 背景(2026-11-29 真机定谳):Windows 上 core 以 SYSTEM 跑、状态在
+// ProgramData;user-agent 在用户会话跑、状态在 ~/.aliang。两份 identity 各自
+// 生成,device_id 不同——注册发生在用户态那份,mesh/roster/bridge 在 core
+// 那份,roster 404、搭桥自动批准永远不触发。
+//
+// 规则:
+//   - 空串:no-op(core 没推 / 旧版 core)
+//   - 形态不合法(dev- 前缀/长度/字符):拒,不写盘
+//   - 已注册并绑定属主(Registered && RegisteredUser!=""):拒——静默换 id
+//     等于把已注册的设备撕成两个,宁可保持现状由人工处理
+//   - 其余:采用,改写 state + identity 文件 + 内存缓存
+//
+// 调用方持 s.mu 外部调用即可(函数内自锁)。
+func (s *AgentService) AdoptCoreDeviceID(deviceID string) error {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return nil
+	}
+	if !agentDeviceIDPattern.MatchString(deviceID) {
+		return fmt.Errorf("adopt core device_id: malformed %q", deviceID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	own := strings.TrimSpace(s.state.DeviceID)
+	if own == deviceID {
+		return nil // 幂等
+	}
+	if s.state.Registered && strings.TrimSpace(s.state.RegisteredUser) != "" {
+		return fmt.Errorf("adopt core device_id: device already registered as %q (own=%q core=%q); refusing to split registration state",
+			s.state.RegisteredUser, own, deviceID)
+	}
+	id := agentDeviceIdentity{DeviceID: deviceID}
+	if prev := loadAgentDeviceIdentity(); strings.TrimSpace(prev.CreatedAt) != "" {
+		id.CreatedAt = prev.CreatedAt // 保留首建时间,身份只换 id 不换生日
+	} else {
+		id.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if err := saveAgentDeviceIdentity(id); err != nil {
+		return fmt.Errorf("adopt core device_id: persist: %w", err)
+	}
+	s.identity = &id
+	s.pinPermanentDeviceIDLocked()
+	if err := s.saveStateLocked(); err != nil {
+		logger.Warn(fmt.Sprintf("[AGENT-BOOT] adopt_core_device_id save_state_failed device_id=%s error=%v", deviceID, err))
+	}
+	logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_core_device_id device_id=%s (previous=%s)", deviceID, own))
+	return nil
+}
+
 // pinPermanentDeviceIDLocked re-asserts the permanent device identity over the
 // in-memory session state and (if present) the device record, discarding any
 // device_id a remote exchange may have written. The device_id is owned by the
@@ -2720,6 +2784,12 @@ func (s *AgentService) syncAgentInventoryLocked(reason string) error {
 			s.state.LastSyncStatus = "auth_expired"
 			s.state.LastSyncMessage = err.Error()
 			s.saveStateLockedWarned("syncAgentInventory.auth_expired")
+			// 拆僵尸 socket(rebind_pending 同款先例:forceDisconnectRemote 只取
+			// wsMu 与 s.mu 无交集,go 异步安全):401 落盘后旧 WS 若不拆,其独立
+			// goroutine 的 heartbeat.ack 仍会把 (true,"online",Registered=true)
+			// 翻回内存并按 dirty-check 落盘,auth_expired 在一个心跳间隔内被
+			// 僵尸帧覆写复活(审计补扫 major:dirty-check 无纪元闸)。
+			go s.forceDisconnectRemote("auth_expired")
 		}
 		return err
 	}
@@ -2946,6 +3016,12 @@ func requestLocalUserAgentPostWithTimeout(endpoint string, authHeader string, us
 	}
 	if userKey = currentAgentUserKey(userKey, authHeader); userKey != "" {
 		req.Header.Set(AgentForwardedUserKeyHeader, userKey)
+	}
+	// DEBT-13:把 installation 级 device_id 一并推给 user-agent,让它采用
+	// (已注册绑定的拒换,见 AdoptCoreDeviceID)。core 未注册/未解析出 id 时为空
+	// →user-agent 侧 no-op。
+	if coreID := strings.TrimSpace(GetSharedAgentService().CurrentDeviceID()); coreID != "" {
+		req.Header.Set(AgentForwardedDeviceIDHeader, coreID)
 	}
 
 	client := &http.Client{Timeout: timeout}

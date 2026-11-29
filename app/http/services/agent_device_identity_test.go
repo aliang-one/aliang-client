@@ -296,3 +296,89 @@ func TestAgentDeviceIdentityAdoptsExistingStateOnUpgrade(t *testing.T) {
 		t.Fatal("identity file must not persist unique_code")
 	}
 }
+
+// Windows 双运行时身份分裂(DEBT-13,2026-11-29 真机定谳):core(SYSTEM,
+// ProgramData)与 user-agent(用户会话,~/.aliang)各持一份 identity,device_id
+// 不同——注册在用户态那份,mesh/roster 在 core 那份,roster 404、自动批准失效。
+// 修法:core 在 auth sync 时把 device_id 推给 user-agent,user-agent 采用之
+// (installation 级身份归 core,用户态跟随)。
+func TestAgentDeviceIdentityAdoptsCoreDeviceID(t *testing.T) {
+	setupAgentIdentityTestEnv(t)
+
+	svc := NewAgentService()
+	svc.mu.Lock()
+	own := svc.resolveDeviceIDLocked()
+	svc.mu.Unlock()
+
+	// core 推来的 device_id(user-agent 尚未注册时即可采用)。
+	if err := svc.AdoptCoreDeviceID("dev-from-core-123"); err != nil {
+		t.Fatalf("AdoptCoreDeviceID: %v", err)
+	}
+	svc.mu.Lock()
+	got := svc.state.DeviceID
+	svc.identity = nil // 清内存缓存,逼下一次从盘读
+	gotFromDisk := svc.permanentDeviceIdentityLocked().DeviceID
+	svc.mu.Unlock()
+	if got != "dev-from-core-123" || gotFromDisk != "dev-from-core-123" {
+		t.Fatalf("after adopt: state=%q disk=%q, want dev-from-core-123 (own was %q)", got, gotFromDisk, own)
+	}
+
+	// 模拟重启:新实例必须读到采用后的 id。
+	svc2 := NewAgentService()
+	svc2.mu.Lock()
+	id2 := svc2.resolveDeviceIDLocked()
+	svc2.mu.Unlock()
+	if id2 != "dev-from-core-123" {
+		t.Fatalf("adopted device_id not persisted across restart: %q", id2)
+	}
+}
+
+// 已注册并绑定属主后,core 推来**不同**的 device_id 不得静默覆盖——那是换机
+// 语义,会把注册态撕成两半。空串/同值幂等放行。
+func TestAgentDeviceIdentityRejectsCoreOverrideAfterRegistration(t *testing.T) {
+	setupAgentIdentityTestEnv(t)
+
+	svc := NewAgentService()
+	svc.mu.Lock()
+	svc.state.Registered = true
+	svc.state.RegisteredUser = "id:1"
+	own := svc.resolveDeviceIDLocked()
+	svc.mu.Unlock()
+
+	if err := svc.AdoptCoreDeviceID("dev-other-machine"); err == nil {
+		t.Fatal("override after registration must fail")
+	}
+	svc.mu.Lock()
+	got := svc.state.DeviceID
+	svc.mu.Unlock()
+	if got != own {
+		t.Fatalf("device_id must stay %q after rejected override, got %q", own, got)
+	}
+	// 同值幂等 / 空串幂等。
+	if err := svc.AdoptCoreDeviceID(own); err != nil {
+		t.Fatalf("same-id adopt must be idempotent: %v", err)
+	}
+	if err := svc.AdoptCoreDeviceID(""); err != nil {
+		t.Fatalf("empty adopt must be no-op: %v", err)
+	}
+}
+
+// 形态校验:非 dev- 前缀 / 超长 / 含空白的 id 一律拒,不写盘。
+func TestAgentDeviceIdentityAdoptRejectsMalformed(t *testing.T) {
+	setupAgentIdentityTestEnv(t)
+	svc := NewAgentService()
+	svc.mu.Lock()
+	own := svc.resolveDeviceIDLocked()
+	svc.mu.Unlock()
+	for _, bad := range []string{"not-dev", "dev-" + strings.Repeat("x", 200), "dev- has space", "dev-\tn"} {
+		if err := svc.AdoptCoreDeviceID(bad); err == nil {
+			t.Fatalf("malformed id %q must be rejected", bad)
+		}
+	}
+	svc.mu.Lock()
+	got := svc.state.DeviceID
+	svc.mu.Unlock()
+	if got != own {
+		t.Fatalf("malformed adopt must not change id: %q", got)
+	}
+}
