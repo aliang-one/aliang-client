@@ -31,6 +31,21 @@ func newEndpointTestHarness(t *testing.T) (*EndpointService, *storage.EndpointSt
 // createEndpoint 落一行;失败直接 Fatal(Create 的校验语义也是被测契约的一部分)。
 func createEndpoint(t *testing.T, store *storage.EndpointStore, e *config.LLMEndpoint) {
 	t.Helper()
+	// egress_kernel 的唯一写入口是 SetEgressKernel 事务(endpoint 对抗 P0 锁存
+// 防抹除,6741a064);Create 见到标记直接拒。夹具按生产路径走:先清标记
+// Create,再 SetEgressKernel。此前夹具直接带标记 Create,7 个 resolver 用例
+// 在 master 基线炸了两天没人在意。
+	if e.EgressKernel {
+		e.EgressKernel = false
+		if err := store.Create(e); err != nil {
+			t.Fatalf("create endpoint %s: %v", e.ID, err)
+		}
+		if err := store.SetEgressKernel(e.ID, true); err != nil {
+			t.Fatalf("set egress kernel %s: %v", e.ID, err)
+		}
+		e.EgressKernel = true
+		return
+	}
 	if err := store.Create(e); err != nil {
 		t.Fatalf("create endpoint %s: %v", e.ID, err)
 	}
