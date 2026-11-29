@@ -744,10 +744,37 @@ core，所以 **Windows 的 mesh 身份永远不在 roster 里**——自动批�
 404。验证时把用户态 identity/state 复制到 ProgramData 才跑通。根治要么 core 与 user-agent
 共用一份身份，要么 core 的 device_id 从注册态取。
 
+**数据面（NET-02 验收②）阻塞——结构性，非本批能修**
+
+C 的 `fallback.enable=true` 后 egress 委托门翻开（日志 `egress delegate gate state
+changed`），但到 B 的 SSH 传输建不起来：
+
+```
+mesh: no SSH transport to dev-78671e4e
+  direct_last_err: agent punch: remote writer offline
+  relay_last_err:  mesh relay carrier unavailable: proxy url not configured
+```
+
+三载体 lan/udp/piko 全败。根因是 **B(222.1) 的 SSH 入口不可达**：
+
+- `ssh_ingress.port=0` → 「跟随统一口 56432」，日志说 `SSH ingress running on
+  unified ingress 56432 (no dedicated listener)`
+- 但 56432 的统一入口监听**归 run service（代理启动）管**，222.1 是 server 形态、
+  `proxy.enable=false`（配的 socks5 `127.0.0.1:1080` 不存在），56432 根本不监听
+- `cmd/core.go:232` 注释原话：「代理未起时本行为空操作（起口归 run service）」
+
+即 **server 形态的出口设备，SSH mesh-exit 永远到不了它**。反向（0.196 当 B）也不通：
+0.196 的 56432 开着但它是代理面，NET-01 ① 的来源闸把局域网经代理面访问管理 API
+的请求 403 掉了（设计如此）；0.196 的 56431 只绑回环。
+
+要修的是「SSH 入口的监听归属」——与 DEBT-02（拨号在 core，中继配置在 agent）相邻：
+要么让统一入口的监听独立于代理开关（ssh_ingress 开即监听），要么给 SSH 入口专用
+监听口并让 beacon 广播它（与 `mgmt_port` 同款）。后者改动面小，但 C 侧 `lan_addrs`
+要从 beacon 取 SSH 口而不是 `mesh_port`。
+
 **仍未验的**
 
-- 搭桥后**数据面**（DNS + TCP 经 B 出网）没验——本轮只验控制面。NET-02 验收②要
-  C 实际经 B 出网，需要把 0.196 的出口切到下一跳后测一次 curl。
+- 数据面（见上）。
 - C 侧现在要 apply 两次才完成（第一次 pending，批准后第二次 approved）。前端应自动
   轮询而不是让用户再点。
 - 两个方向只验了 0.196→222.1（222.1 的 56431 是 `*` 绑定；0.196 的 56431 只绑回环，
