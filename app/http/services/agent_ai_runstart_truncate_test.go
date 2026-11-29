@@ -8,10 +8,76 @@ package services
 // agent_ai_slash_journal_test.go），绝不触真机 ~/.aliang/ai-sessions/。
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"aliang.one/nursorgate/app/http/models"
 )
+
+// newTruncateTestManager 构造本文件用例共用的 manager:journal 指向 TempDir
+// (隔离铁律,绝不触真机 ~/.aliang/ai-sessions/),并把 agent_ai_identity.json
+// 的落盘路径隔到用例私有目录(isolateAgentAIStateDirForTest,见其注释);用例
+// 收摊前等本 manager 的在途回合真正结束(waitAgentAIRunsSettled)。
+//
+// 后两条都是 2026-11-29 独立复验坐实的 flake 根因:runStart 的 claimProcessedRun
+// 与终态 completeProcessedRun 都写 agent_ai_identity.json(WriteFile .tmp →
+// Rename)。本文件的 runStart 用例会真的把回合开跑(go runCLI),回合终态晚于
+// 用例结束才落盘;下一个用例的 claim 落盘若恰好与它的终态落盘撞在同一 .tmp
+// 上,本用例的 Rename 报 ENOENT → runStart 在 claim 失败处静默 return,一个
+// 错误帧都没发(断言 "expect exactly one error frame, got 0")。基线 HEAD
+// (stash 后)整包 3 跑 2 败、改后整包 3 跑 1 败,单跑 -run 各 10/10 全绿,
+// 即既有跨用例泄漏,不是本批引入。修法在夹具层:用例退出前等自己的回合结束
+// (runCLI 的 defer clearRunning 在终态落盘之后清 session.cancel,故 cancel==nil
+// 即终态已落盘),从源头止住本文件的泄漏;跨文件泄漏仍可能撞到,那是包级
+// 既有问题,需单列处理(见交付说明)。
+func newTruncateTestManager(t *testing.T) *agentAIManager {
+	t.Helper()
+	isolateAgentAIStateDirForTest(t)
+	m := newAgentAIManager()
+	m.coreJournal = newAgentCoreJournal(t.TempDir()) // 隔离:绝不碰真机 journal
+	t.Cleanup(func() { waitAgentAIRunsSettled(t, m) })
+	return m
+}
+
+// waitAgentAIRunsSettled 取消并等 manager 名下所有在途回合(cancel != nil)结束。
+// runCLI 的 defer clearRunning 在终态 emit(含 onTerminal→completeProcessedRun
+// 落盘)之后才清 cancel,所以 cancel 全空即所有终态落盘已完成,用例退出后不再
+// 有本 manager 的后台写盘。单测环境无 CLI,回合本就在等内核/端点超时,不主动
+// 取消要等到它自然终态(实测 >10s),故先 cancel 再等;等不到只记日志不判负。
+func waitAgentAIRunsSettled(t *testing.T, m *agentAIManager) {
+	t.Helper()
+	m.mu.Lock()
+	var cancels []context.CancelFunc
+	for _, s := range m.sessions {
+		if s != nil && s.cancel != nil {
+			cancels = append(cancels, s.cancel)
+		}
+	}
+	m.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		m.mu.Lock()
+		busy := 0
+		for _, s := range m.sessions {
+			if s != nil && s.cancel != nil {
+				busy++
+			}
+		}
+		m.mu.Unlock()
+		if busy == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Logf("waitAgentAIRunsSettled: %d run(s) still active after 10s; not failing the test", busy)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 // runStartJournalSeed 造一个带三回合历史的 journal：u1/a1/u2/a2/u3，
 // 供各用例按锚点截断。
@@ -26,8 +92,7 @@ func runStartJournalSeed(t *testing.T, j *agentCoreJournal, sid string) {
 }
 
 func TestRunStartTruncateRebuildsHistory(t *testing.T) {
-	m := newAgentAIManager()
-	m.coreJournal = newAgentCoreJournal(t.TempDir()) // 隔离:绝不碰真机 journal
+	m := newTruncateTestManager(t)
 	const sid = "s-runstart-trunc"
 	runStartJournalSeed(t, m.coreJournal, sid)
 
@@ -84,8 +149,7 @@ func TestRunStartTruncateRebuildsHistory(t *testing.T) {
 }
 
 func TestRunStartTruncateRejectsWhileRunActive(t *testing.T) {
-	m := newAgentAIManager()
-	m.coreJournal = newAgentCoreJournal(t.TempDir())
+	m := newTruncateTestManager(t)
 	const sid = "s-runstart-trunc-busy"
 	runStartJournalSeed(t, m.coreJournal, sid)
 	// cancel != nil 即活跃回合（clearRunning 清位的是同一字段）。
@@ -121,11 +185,17 @@ func TestRunStartTruncateRejectsWhileRunActive(t *testing.T) {
 	if len(hist) != 5 {
 		t.Fatalf("journal must be untouched on reject: %+v", hist)
 	}
+
+	// 上面预置的 cancel 是「活跃回合」占位,本用例没有任何真实回合在跑,也没有
+	// defer clearRunning 会清它;不手动清位,newTruncateTestManager 的收摊等待会
+	// 白等 10s。
+	m.mu.Lock()
+	m.sessions[sid].cancel = nil
+	m.mu.Unlock()
 }
 
 func TestRunStartTruncateAllowsEmptyHistory(t *testing.T) {
-	m := newAgentAIManager()
-	m.coreJournal = newAgentCoreJournal(t.TempDir())
+	m := newTruncateTestManager(t)
 	const sid = "s-runstart-trunc-empty"
 	m.coreJournal.ensureSessionHeader(sid, "/proj", "glm-5.3", "", "2026-11-14T00:00:00Z", "phone", nil, nil, "")
 	m.coreJournal.appendUser(sid, "u1", "第一问", "ts")
@@ -162,8 +232,7 @@ func TestRunStartTruncateIdempotentOnRedelivery(t *testing.T) {
 	// outbox 重投同 run：replayProcessedRun 命中已处理 run 直接回放终态，
 	// 不会二次截断；但即便绕过 replay（如不同 run_id 重发），truncateBefore
 	// 按位置幂等——第二次截断结果与第一次一致。本用例锁后者。
-	m := newAgentAIManager()
-	m.coreJournal = newAgentCoreJournal(t.TempDir())
+	m := newTruncateTestManager(t)
 	const sid = "s-runstart-trunc-idem"
 	runStartJournalSeed(t, m.coreJournal, sid)
 
@@ -186,8 +255,7 @@ func TestRunStartTruncateIdempotentOnRedelivery(t *testing.T) {
 func TestRunStartTruncateIgnoredForNonAgentcore(t *testing.T) {
 	// provider != agentcore 时锚点静默忽略（v2 语义）：journal 不截、
 	// history 键不注入。
-	m := newAgentAIManager()
-	m.coreJournal = newAgentCoreJournal(t.TempDir())
+	m := newTruncateTestManager(t)
 	const sid = "s-runstart-trunc-claude"
 	runStartJournalSeed(t, m.coreJournal, sid)
 	_, _, writer := captureAIWriter(t)
