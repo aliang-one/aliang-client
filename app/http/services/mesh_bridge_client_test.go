@@ -169,3 +169,23 @@ func TestBridgeClientRefusesEmptyHostKey(t *testing.T) {
 		t.Fatal("empty host_key must be refused before sending")
 	}
 }
+
+// 端口替换:beacon 给的 addr 带 mesh_port(代理载体口,server 形态不开),
+// 搭桥请求要打到 MgmtPort(管理面)。MgmtPort=0 时原样(旧版兼容)。
+func TestBridgeTargetEndpointReplacesPort(t *testing.T) {
+	cases := []struct {
+		name   string
+		target BridgeTarget
+		want   string
+	}{
+		{"replaces mesh_port with mgmt_port", BridgeTarget{Addr: "http://172.16.222.1:56432", MgmtPort: 56431}, "http://172.16.222.1:56431/api/mesh/bridge/request"},
+		{"keeps addr when mgmt_port is 0", BridgeTarget{Addr: "http://10.0.0.5:56432/"}, "http://10.0.0.5:56432/api/mesh/bridge/request"},
+		{"keeps addr when mgmt_port out of range", BridgeTarget{Addr: "http://10.0.0.5:56432", MgmtPort: 70000}, "http://10.0.0.5:56432/api/mesh/bridge/request"},
+		{"ipv6 host gets brackets", BridgeTarget{Addr: "http://[fd00::1]:56432", MgmtPort: 56431}, "http://[fd00::1]:56431/api/mesh/bridge/request"},
+	}
+	for _, c := range cases {
+		if got := c.target.bridgeEndpoint(); got != c.want {
+			t.Errorf("%s: endpoint = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

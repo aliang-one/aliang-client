@@ -633,6 +633,8 @@ export default {
         return {
           device_id: peer?.device_id || '',
           addr: peer?.addr || '',
+          // 对端管理面口(beacon 新字段):搭桥请求要打到管理面,不是 mesh_port
+          mgmt_port: Number(peer?.mgmt_port) || 0,
           cert_fingerprint: fingerprint,
           last_seen_unix: peer?.last_seen_unix || 0,
           configured: configured.has(peer?.device_id),

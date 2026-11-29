@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,10 +50,27 @@ func NewBridgeClient(cfg *CustomerConfigService) *BridgeClient {
 // BridgeTarget 是 C 想搭桥到的出口设备(来自 LAN 候选)。
 type BridgeTarget struct {
 	DeviceID  string   `json:"device_id"`
-	Addr      string   `json:"addr"`        // B 的搭桥入口(base URL,http://host:port)
+	Addr      string   `json:"addr"`        // B 的地址(base URL,http://host:port;端口可能是 beacon 的 mesh_port)
 	HostKeyFp string   `json:"host_key_fp"` // B 的 ssh_ingress host key 指纹(SHA256:…)
 	Name      string   `json:"name"`
 	Scopes    []string `json:"scopes"`
+	// MgmtPort B 的管理面监听口(beacon 新字段;0=B 旧版未广播,按 Addr 原样打)。
+	// 搭桥请求必须打到管理面——mesh_port 是代理载体口,server 形态的机器不开。
+	MgmtPort int `json:"mgmt_port,omitempty"`
+}
+
+// bridgeEndpoint 把 Addr 的端口换成 MgmtPort(非 0 时),返回完整的请求 URL。
+func (t BridgeTarget) bridgeEndpoint() string {
+	base := strings.TrimRight(strings.TrimSpace(t.Addr), "/")
+	if t.MgmtPort > 0 && t.MgmtPort <= 65535 {
+		u, err := url.Parse(base)
+		if err == nil && u.Host != "" {
+			// Hostname() 已剥方括号;JoinHostPort 对含冒号的 host 自己加括号。
+			u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(t.MgmtPort))
+			base = strings.TrimRight(u.String(), "/")
+		}
+	}
+	return base + "/api/mesh/bridge/request"
 }
 
 // BridgeResult 是 B 的回包。
@@ -123,7 +143,7 @@ func (c *BridgeClient) Request(ctx context.Context, target BridgeTarget) (*Bridg
 		"ts":           ts,
 		"sig":          sig,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(target.Addr, "/")+"/api/mesh/bridge/request", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.bridgeEndpoint(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("bridge client: build request: %w", err)
 	}

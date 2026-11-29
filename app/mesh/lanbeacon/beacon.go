@@ -28,6 +28,8 @@ import (
 	"net"
 	"sort"
 	"strconv"
+
+	"aliang.one/nursorgate/processor/config"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,8 +70,12 @@ const (
 // 组网消费面被 mesh.auto_peers 显式开关关住(默认关),跨信任域绑定须平台
 // roster(台账遗留);无 Sig=旧版兼容收(仅展示,不入自动组网)。
 type beaconPayload struct {
-	DeviceID        string `json:"device_id"`
-	MeshPort        int    `json:"mesh_port"`
+	DeviceID string `json:"device_id"`
+	MeshPort int    `json:"mesh_port"`
+	// MgmtPort 本机管理面监听口(NET-02 搭桥):C 侧的搭桥请求要打到 B 的
+	// 管理面,不是 mesh_port(那是代理载体口,server 形态的机器上不开)。
+	// 0=未知(旧版广播/未配置),C 侧回落 mesh_port。
+	MgmtPort        int    `json:"mgmt_port,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint"`
 	AccountHash     string `json:"account_hash,omitempty"`
 	MeshPubKey      string `json:"mesh_pub_key,omitempty"`
@@ -148,8 +154,10 @@ func verifyBeaconSignature(pub gossh.PublicKey, f BeaconSignFields, sigB64 strin
 // 广播,未验证同账号;同账号判定见 ingest)。MeshPubKey=对端 mesh 公钥行
 // (坏行仍收候选展示,但不算自动 peer 要素)。
 type LanPeerCandidate struct {
-	DeviceID        string `json:"device_id"`
-	MeshPort        int    `json:"mesh_port"`
+	DeviceID string `json:"device_id"`
+	MeshPort int    `json:"mesh_port"`
+	// MgmtPort 对端管理面监听口(搭桥请求目标;0=对端旧版未广播)。
+	MgmtPort        int    `json:"mgmt_port,omitempty"`
 	Addr            string `json:"addr"`
 	CertFingerprint string `json:"cert_fingerprint"`
 	AccountHash     string `json:"account_hash,omitempty"`
@@ -283,6 +291,20 @@ func (b *Beacon) ownAccountHash() string {
 // InjectCandidateForTests 测试缝:绕过 UDP 时序直插候选(跨包测试用,
 // beacon_test.go 同包直调 ingest)。sourceIP 与生产 readLoop 同语义——
 // addr 由来源 IP+mesh_port 组成。
+// managementPortForBeacon 读本机管理面监听口的端口部分;解析失败回 0
+// (C 侧回落 mesh_port,旧版兼容)。
+func managementPortForBeacon() int {
+	_, portStr, err := net.SplitHostPort(config.ManagementListenAddr())
+	if err != nil {
+		return 0
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
 func (b *Beacon) InjectCandidateForTests(deviceID string, meshPort int, sourceIP, fingerprint string, ts time.Time) {
 	data, err := json.Marshal(beaconPayload{
 		DeviceID:        deviceID,
@@ -513,6 +535,7 @@ func (b *Beacon) assemblePayload() beaconPayload {
 	p := beaconPayload{
 		DeviceID:        selfID,
 		MeshPort:        meshPort,
+		MgmtPort:        managementPortForBeacon(),
 		CertFingerprint: fingerprint,
 		AccountHash:     accountHash,
 		MeshPubKey:      meshPubKey,
@@ -618,6 +641,7 @@ func (b *Beacon) ingest(data []byte, now time.Time, senderIP string) {
 		LanPeerCandidate: LanPeerCandidate{
 			DeviceID:        p.DeviceID,
 			MeshPort:        p.MeshPort,
+			MgmtPort:        p.MgmtPort,
 			Addr:            addr,
 			CertFingerprint: p.CertFingerprint,
 			AccountHash:     p.AccountHash,

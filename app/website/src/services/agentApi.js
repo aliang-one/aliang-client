@@ -208,7 +208,9 @@ export async function applyMeshBridge(target) {
       addr: String(target?.addr ?? ''),
       host_key_fp: String(target?.cert_fingerprint ?? ''),
       name: String(target?.name ?? ''),
-      scopes: Array.isArray(target?.scopes) ? target.scopes : ['egress']
+      scopes: Array.isArray(target?.scopes) ? target.scopes : ['egress'],
+      // 对端管理面口(beacon 新字段;0=对端旧版未广播,服务端按 addr 原样打)
+      mgmt_port: Number(target?.mgmt_port ?? 0) || 0
     })
   });
 }

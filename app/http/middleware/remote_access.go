@@ -28,12 +28,19 @@ import (
 // remotePreAuthAPIPaths 是非回环来源无需 dashboard 会话即可访问的 API:
 // 登录链路(密码/刷新/扫码)与登录页渲染所需的只读状态。刷新与扫码激活
 // 凭请求体里的令牌(持有证明)换会话,登录成功时由 handler 下发 cookie。
+//
+// /api/mesh/bridge/request 是搭桥请求的局域网面(NET-02 优化 F):C 侧设备
+// 还没有本机 dashboard 会话(它可能连登录都没完成),凭据是请求帧的 mesh
+// 身份 Ed25519 签名——handler 内验签 + 时间窗 + 防重放 + roster 交叉核验,
+// 与「凭令牌换会话」同族的持有证明。只放 POST;decide/requests/apply 是
+// 管理面,仍走 cookie。
 var remotePreAuthAPIPaths = map[string]struct{}{
-	"/api/auth/login":         {},
-	"/api/auth/refresh":       {},
-	"/api/auth/scan/init":     {},
-	"/api/auth/scan/status":   {},
-	"/api/auth/scan/activate": {},
+	"/api/auth/login":          {},
+	"/api/auth/refresh":        {},
+	"/api/auth/scan/init":      {},
+	"/api/auth/scan/status":    {},
+	"/api/auth/scan/activate":  {},
+	"/api/mesh/bridge/request": {},
 	// 自身只做 cookie 轮换,handler 另有「有效 cookie 或回环」闸;远程无
 	// cookie 在那里得 401,这里放行只为保留其专属错误语义。
 	"/api/dashboard/session": {},
