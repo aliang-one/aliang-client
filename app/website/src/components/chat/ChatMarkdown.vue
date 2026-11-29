@@ -46,10 +46,13 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { renderMarkdownSafe, extractAliangOptions, stripAliangOptions } from '../../utils/chatMarkdown';
+import { renderMermaid } from '../../utils/mermaidRender';
+import { useTheme } from '../../composables/useTheme';
 import { useI18n } from '../../i18n';
 import { noteChatTextDomCommit } from '../../utils/chatTiming';
 
 const { t } = useI18n();
+const { resolvedTheme } = useTheme();
 
 // 流式容忍(spec §E):连续 token 流的 delta 间隔常 <80ms,纯 trailing
 // 防抖会把气泡冻结到流暂停,故改为 leading+trailing 节流——距上次渲染
@@ -164,6 +167,81 @@ function isExpandedSnapshot(text) {
 // 定时器池,disposed 置位后一律丢弃。
 let disposed = false;
 
+// ---- mermaid 围栏增强(2026-11-28 方案A:进程内渲染 + 子树消毒) ----
+// mermaid 围栏经 markdown-it 渲染为 code.language-mermaid 代码块(纯文本,
+// 安全过 DOMPurify 主管线),在此拦截:隐藏源码块、挂渲染占位容器,
+// renderMermaid 懒加载产物(子树消毒 + CSS url() 加固见 mermaidRender.js)
+// 写入占位。异步完成时容器可能已被 v-html 全量替换(流式)或组件已卸载——
+// 以 wrap.isConnected + disposed 为丢弃判据;结果已在 mermaidRender 缓存,
+// 同源码重挂零成本。流式重渲染:同源码且占位在挂(非失败态)直接复用不重渲;
+// 半截围栏解析失败入缓存,闭合后源码变化自然绕开失败键。失败态点击占位
+// 回退显示源码块(标记 mmdFallback,后续 enhance 按普通代码块包装,不再
+// 重试渲染)。主题切换由 resolvedTheme watch 对在挂图表按缓存键(theme\0src)
+// 重渲染(键含主题,缓存不串色)。
+function handleMermaidPre(pre, code) {
+  if (pre.dataset.mmdFallback === '1') return; // 用户已回退:走普通代码块包装
+  const source = code.textContent;
+  const existing = pre.previousElementSibling;
+  if (existing && existing.classList.contains('chat-md-mermaid')) {
+    if ((existing.getAttribute('data-mmd-src') || '') === source
+      && existing.getAttribute('data-mmd-state') !== 'failed') {
+      pre.hidden = true;
+      return;
+    }
+    existing.remove();
+  }
+  pre.hidden = true;
+  const wrap = document.createElement('div');
+  wrap.className = 'chat-md-mermaid';
+  wrap.setAttribute('data-mmd-src', source);
+  wrap.setAttribute('data-mmd-state', 'loading');
+  const srcSpan = document.createElement('span');
+  srcSpan.className = 'chat-md-mermaid-src';
+  srcSpan.textContent = t('chat_md_mermaidLoading');
+  wrap.appendChild(srcSpan);
+  pre.replaceWith(wrap);
+  // 失败态点击回退:恢复源码块(标记后由普通包装分支接管,带复制按钮)。
+  wrap.addEventListener('click', () => {
+    if (wrap.getAttribute('data-mmd-state') !== 'failed' || disposed || !wrap.isConnected) return;
+    pre.dataset.mmdFallback = '1';
+    pre.hidden = false;
+    wrap.replaceWith(pre);
+  });
+  renderMermaid(source).then((result) => {
+    if (disposed || !wrap.isConnected) return;
+    if (result.ok) {
+      wrap.innerHTML = result.svg;
+      wrap.setAttribute('data-mmd-state', 'ok');
+    } else {
+      wrap.setAttribute('data-mmd-state', 'failed');
+      srcSpan.textContent = `${t('chat_md_mermaidFailed')}${result.error ? ` (${result.error})` : ''}`;
+    }
+  });
+}
+
+// 主题切换:在挂 mermaid 占位按新主题重渲染(缓存键含主题)。失败态保持
+// 失败态(源码没变,重试无意义);loading 态的旧回调由 isConnected 判据
+// 兜底——重渲染直接复用同一占位写回,无需销毁重建。
+function rerenderMermaidsForTheme() {
+  const root = rootRef.value;
+  if (!root) return;
+  root.querySelectorAll('.chat-md-mermaid[data-mmd-state="ok"], .chat-md-mermaid[data-mmd-state="loading"]').forEach((wrap) => {
+    const source = wrap.getAttribute('data-mmd-src') || '';
+    wrap.setAttribute('data-mmd-state', 'loading');
+    renderMermaid(source).then((result) => {
+      if (disposed || !wrap.isConnected) return;
+      if (result.ok) {
+        wrap.innerHTML = result.svg;
+        wrap.setAttribute('data-mmd-state', 'ok');
+      } else {
+        wrap.setAttribute('data-mmd-state', 'failed');
+        const span = wrap.querySelector('.chat-md-mermaid-src');
+        if (span) span.textContent = `${t('chat_md_mermaidFailed')}${result.error ? ` (${result.error})` : ''}`;
+      }
+    });
+  });
+}
+
 // DOM 级代码块增强:每个 pre 包一层 wrapper(语言标签 + 复制按钮),
 // >20 行加折叠。幂等策略:v-html 每次 html 变更会整体替换容器子树,旧
 // wrapper 随之销毁,enhance 只需跳过「已被包过」的 pre(父节点带
@@ -194,6 +272,13 @@ function enhance() {
     // 自然换成静态卡。
     if (code && code.classList.contains('language-aliang-options')) {
       pre.hidden = true;
+      return;
+    }
+    // mermaid 围栏拦截:隐藏源码块、挂渲染占位(渲染管线见 handleMermaidPre
+    // 上方注释;失败态点击回退走普通代码块包装)。放在 wrapper 包装之前,
+    // 占位整体替换 pre,后续包装分支自然跳过。
+    if (code && code.classList.contains('language-mermaid')) {
+      handleMermaidPre(pre, code);
       return;
     }
     if (pre.parentElement && pre.parentElement.classList.contains('chat-md-pre-wrap')) return;
@@ -309,6 +394,10 @@ watch(
 // flush:'post' 确保 v-html 已写回 DOM 后再增强;watch 非 immediate,
 // 初始路径由 onMounted 覆盖,两者不会对同一份 DOM 重复包。
 watch(html, enhance, { flush: 'post' });
+// 主题切换:对在挂 mermaid 占位按新主题重渲染(缓存键含主题,见
+// rerenderMermaidsForTheme 注释)。用 ref 而非源 getter,避免无关
+// 主题内部状态抖动触发。
+watch(resolvedTheme, rerenderMermaidsForTheme);
 onMounted(enhance);
 onUnmounted(() => {
   disposed = true;
@@ -465,6 +554,40 @@ onUnmounted(() => {
   overflow-x: auto;
   font-size: 0.8125rem;
   line-height: 1.6;
+}
+
+/* ---- mermaid 围栏占位:与代码块底座同视觉语言;SVG 撑满宽度自适应。 */
+.chat-md :deep(.chat-md-mermaid) {
+  position: relative;
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgb(226 232 240);
+  background: rgb(248 250 252);
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  color: rgb(100 116 139);
+}
+
+.dark .chat-md :deep(.chat-md-mermaid) {
+  border-color: rgb(51 65 85);
+  background: rgb(2 6 23);
+}
+
+.chat-md :deep(.chat-md-mermaid[data-mmd-state='ok']) {
+  color: inherit;
+}
+
+.chat-md :deep(.chat-md-mermaid svg) {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+
+.chat-md :deep(.chat-md-mermaid[data-mmd-state='failed']) {
+  cursor: pointer;
 }
 
 .dark .chat-md :deep(.chat-md-pre-wrap pre) {
