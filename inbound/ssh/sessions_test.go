@@ -79,7 +79,10 @@ func TestSessionChannelsCountedAndClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	ch := openDirectTCPIP(t, conn, "127.0.0.1", 9)
+	// 目标用公网 IP 字面量:本用例只测通道计数/关闭历史机械(桩排空即返回),
+	// 不关心目标可达性;回环字面量 127.0.0.1:9 已被 bare 目标 ACL 在 Accept
+	// 前拒绝(NET-01 ① 相邻缺口,见 bare_inject_policy_test.go)。
+	ch := openDirectTCPIP(t, conn, "8.8.8.8", 443)
 
 	sess := waitSession(t, s, func(s Session) bool { return s.Channels == 1 })
 	_ = sess

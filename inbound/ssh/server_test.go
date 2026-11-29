@@ -256,7 +256,8 @@ func TestSSHIngressRateLimitsAuthFailures(t *testing.T) {
 
 func TestSSHIngressRejectsNonDirectTCPIPChannels(t *testing.T) {
 	// 打桩管线(swap 纪律同 inject_test.go):消除对真实管线单例的隐式
-	// 依赖与 Error 日志噪音——direct-tcpip 尾段不真拨 127.0.0.1:9。
+	// 依赖与 Error 日志噪音——direct-tcpip 尾段不真拨(目标用公网 IP 字面量,
+	// 回环字面量已被 bare 目标 ACL 在 Accept 前拒绝,见 bare_inject_policy_test.go)。
 	swapTCPHandler(t, func(ctx context.Context, conn net.Conn, metadata *M.Metadata) error {
 		_, _ = io.Copy(io.Discard, conn)
 		return nil
@@ -283,7 +284,7 @@ func TestSSHIngressRejectsNonDirectTCPIPChannels(t *testing.T) {
 	}
 	// direct-tcpip 是 bare form 唯一放行通道:Accept 后注入(本用例已打桩,
 	// 桩排空即返回→关通道),客户端半关后读到 EOF。
-	payload := gossh.Marshal(directTCPIPMsg{Addr: "127.0.0.1", Port: 9, OriginAddr: "127.0.0.1", OriginPort: 0})
+	payload := gossh.Marshal(directTCPIPMsg{Addr: "8.8.8.8", Port: 443, OriginAddr: "127.0.0.1", OriginPort: 0})
 	ch, _, err := conn.OpenChannel(channelDirectTCPIP, payload)
 	if err != nil {
 		t.Fatalf("direct-tcpip open: %v", err)
@@ -373,7 +374,9 @@ func TestAuthHumanKeyMarksBareForm(t *testing.T) {
 	}
 	// fire-and-forget 打开(已打桩):本用例只断言形态标记,通道生命周期
 	// 随连接清理收口。
-	payload := gossh.Marshal(directTCPIPMsg{Addr: "127.0.0.1", Port: 9, OriginAddr: "127.0.0.1", OriginPort: 0})
+	// 目标用公网 IP 字面量:回环字面量 127.0.0.1:9 已被 bare 目标 ACL 在
+	// Accept 前拒绝,会让 OpenChannel 直接报错而非走到 form 观测点。
+	payload := gossh.Marshal(directTCPIPMsg{Addr: "8.8.8.8", Port: 443, OriginAddr: "127.0.0.1", OriginPort: 0})
 	if _, _, err := conn.OpenChannel(channelDirectTCPIP, payload); err != nil {
 		t.Fatalf("direct-tcpip open: %v", err)
 	}

@@ -129,7 +129,10 @@ func TestMeshExitMatrix(t *testing.T) {
 	bareForm := &gossh.Permissions{Extensions: map[string]string{extIngressForm: FormBare}}
 	meshForm := meshTestPerms()
 	unknownForm := &gossh.Permissions{} // Extensions 无 ingress_form → 未知
-	bareExtra := gossh.Marshal(directTCPIPMsg{Addr: "127.0.0.1", Port: 9, OriginAddr: "10.255.255.1", OriginPort: 0})
+	// bare 目标用公网 IP 字面量:127.0.0.1:9 现已被 bare 目标 ACL 在 Accept 前
+	// 拒绝(NET-01 ① 相邻缺口,见 bare_inject_policy_test.go),不再是注入样本;
+	// IP 字面量不经 DNS,沙箱无外网解析也能稳定走到管线。
+	bareExtra := gossh.Marshal(directTCPIPMsg{Addr: "8.8.8.8", Port: 443, OriginAddr: "10.255.255.1", OriginPort: 0})
 
 	cases := []struct {
 		name         string
@@ -209,8 +212,8 @@ func assertInjectedMetadata(t *testing.T, md *M.Metadata, chType string) {
 	}
 	switch chType {
 	case channelDirectTCPIP:
-		if md.HostName != "127.0.0.1" || md.DstPort != 9 {
-			t.Fatalf("bare target = %s:%d, want 127.0.0.1:9", md.HostName, md.DstPort)
+		if md.HostName != "8.8.8.8" || md.DstPort != 443 {
+			t.Fatalf("bare target = %s:%d, want 8.8.8.8:443", md.HostName, md.DstPort)
 		}
 	case channelMeshExit:
 		if md.HostName != "example.org" || md.DstPort != 443 {

@@ -61,7 +61,10 @@ func TestServeConnInjectsBareStreamToPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("injected serveConn must accept authenticated client: %v", err)
 	}
-	ch := openDirectTCPIP(t, conn, "127.0.0.1", 9)
+	// 目标用公网 IP 字面量:本用例只钉「注入连接与 listener 走同一 handleConn、
+	// form 标记到达通道层」,不关心目标可达性;回环字面量 127.0.0.1:9 已被
+	// bare 目标 ACL 在 Accept 前拒绝(NET-01 ① 相邻缺口,见 bare_inject_policy_test.go)。
+	ch := openDirectTCPIP(t, conn, "8.8.8.8", 443)
 	defer ch.Close()
 
 	// 形态标记到达通道层 = 注入连接走了与 listener 完全同一条 handleConn。

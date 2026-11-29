@@ -562,6 +562,26 @@ func (s *Server) serveChannels(ctx context.Context, chans <-chan gossh.NewChanne
 
 		switch form {
 		case FormBare:
+			// 目标 ACL(NET-01 ① 相邻缺口,镜像 mesh 侧 2026-11-24 审计闸):
+			// bare direct-tcpip 此前 Accept 前零校验——对端让网关代连
+			// 127.0.0.1:56431,handler 对回环目标走 RouteDirect=网关代拨,
+			// 56431/56433 看到的来源是 127.0.0.1,击穿「回环即信任」的管理面边界。
+			// 字面量与 localhost 在这里判(Accept 前);能解析到回环的域名由
+			// injectBareStream 第二道闸解析后判。拒绝措辞与 mesh 侧同步。
+			var tgt directTCPIPMsg
+			if err := gossh.Unmarshal(newCh.ExtraData(), &tgt); err != nil {
+				_ = newCh.Reject(gossh.Prohibited, "bad payload")
+				continue
+			}
+			if tgt.Addr == "" || tgt.Port == 0 || tgt.Port > 65535 {
+				_ = newCh.Reject(gossh.Prohibited, "bad payload: addr/port required for direct-tcpip target")
+				continue
+			}
+			if !bareLiteralTargetAllowed(tgt.Addr, uint16(tgt.Port)) {
+				logger.Debug(fmt.Sprintf("SSH ingress direct-tcpip rejected (target not allowed) target=%s:%d", tgt.Addr, tgt.Port))
+				_ = newCh.Reject(gossh.Prohibited, "target not allowed (loopback/link-local targets are reserved; only the loopback AI base-URL form is forwarded)")
+				continue
+			}
 			ch, chReqs, err := newCh.Accept()
 			if err != nil {
 				logger.Debug(fmt.Sprintf("SSH ingress direct-tcpip accept failed: %v", err))

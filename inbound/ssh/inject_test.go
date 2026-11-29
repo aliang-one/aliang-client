@@ -50,14 +50,12 @@ func openDirectTCPIP(t *testing.T, conn gossh.Conn, addr string, port uint32) go
 }
 
 func TestBareStreamInjectsIntoPipeline(t *testing.T) {
-	// 占一个真实本地端口当目标地址样本(管线桩直接经 channel 回显,
-	// 不真正外拨——断言核心是 Metadata 的目标/源信息)。
-	target, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve target port: %v", err)
-	}
-	defer func() { _ = target.Close() }()
-	targetPort := uint32(target.Addr().(*net.TCPAddr).Port)
+	// 目标用公网 IP 字面量:管线桩直接经 channel 回显、不真正外拨,断言核心
+	// 是 Metadata 的目标/源信息,目标是否真实可达无关。此前用 127.0.0.1:9 类
+	// 回环字面量当样本,现已被 bare 目标 ACL 在 Accept 前拒绝(NET-01 ① 相邻
+	// 缺口,见 bare_inject_policy_test.go),不再是注入样本;IP 字面量不经 DNS,
+	// 沙箱无外网解析也能稳定走到管线。原「占一个真实本地端口」同理不需要。
+	const targetHost, targetPort = "8.8.8.8", uint32(443)
 
 	metaCh := make(chan *M.Metadata, 1)
 	handleDone := make(chan struct{})
@@ -75,7 +73,7 @@ func TestBareStreamInjectsIntoPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	ch := openDirectTCPIP(t, conn, "127.0.0.1", targetPort)
+	ch := openDirectTCPIP(t, conn, targetHost, targetPort)
 
 	// 端到端:客户端写入→桩回显→客户端读到(证明通道双向通)。
 	msg := []byte("ping over direct-tcpip")
@@ -97,8 +95,8 @@ func TestBareStreamInjectsIntoPipeline(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("bare stream must reach the pipeline handler")
 	}
-	if got.HostName != "127.0.0.1" {
-		t.Fatalf("HostName = %q, want 127.0.0.1", got.HostName)
+	if got.HostName != targetHost {
+		t.Fatalf("HostName = %q, want %s", got.HostName, targetHost)
 	}
 	if got.DstPort != uint16(targetPort) {
 		t.Fatalf("DstPort = %d, want %d", got.DstPort, targetPort)
@@ -156,8 +154,10 @@ func TestBareStreamConnIDAndCtxCarry(t *testing.T) {
 	}
 	// 同一 SSH 连接开两条通道:ConnID 各自独立且前缀 sshing-。
 	// (fire-and-forget:通道引用无需保留,生命周期随连接清理收口。)
-	openDirectTCPIP(t, conn, "127.0.0.1", 443)
-	openDirectTCPIP(t, conn, "127.0.0.1", 443)
+	// 目标用公网 IP 字面量:本用例只测 ConnID/ctx 机械,不关心目标可达性;
+	// 回环字面量已被 bare 目标 ACL 在 Accept 前拒绝(见 bare_inject_policy_test.go)。
+	openDirectTCPIP(t, conn, "8.8.8.8", 443)
+	openDirectTCPIP(t, conn, "8.8.8.8", 443)
 
 	var recs []handleRecord
 	for len(recs) < 2 {
@@ -214,7 +214,9 @@ func TestStopWithInflightChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	ch := openDirectTCPIP(t, conn, "127.0.0.1", 443)
+	// 目标用公网 IP 字面量:本用例只测 Stop 与在途 Handle 的 ctx 机械,
+	// 回环字面量已被 bare 目标 ACL 在 Accept 前拒绝(见 bare_inject_policy_test.go)。
+	ch := openDirectTCPIP(t, conn, "8.8.8.8", 443)
 	if _, err := ch.Write([]byte("in-flight")); err != nil {
 		t.Fatalf("client write: %v", err)
 	}

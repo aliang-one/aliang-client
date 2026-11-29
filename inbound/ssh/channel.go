@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,63 @@ type directTCPIPMsg struct {
 // sshIngressConnCounter 生成注入的 ConnID 序号(sshing-<N>,
 // 镜像 inbound/tun 的 tun-<N> 口径;双形态共用同一计数命名空间)。
 var sshIngressConnCounter uint64
+
+// bareLiteralTargetAllowed 报告 bare direct-tcpip 的字面量目标是否允许——与
+// mesh-exit 侧 meshExitLiteralTargetAllowed 同一放行面(InjectedTargetAllowed:
+// 回环仅放行 AI base-URL 形态=56432;链路本地/未指定/组播拒绝;其余放行),
+// 措辞与判定同步,避免两形态策略漂移(NET-01 ① 相邻缺口:此前 bare 零校验,
+// 对端经 bare direct-tcpip 让网关代连 127.0.0.1:56431 即可改写配置)。
+func bareLiteralTargetAllowed(host string, port uint16) bool {
+	host = strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if host == "localhost" {
+		return tcphandler.InjectedTargetAllowed(netip.MustParseAddr("127.0.0.1"), port)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return true
+	}
+	return tcphandler.InjectedTargetAllowed(ip, port)
+}
+
+// bareInjectedHostVetTimeout 是 injectBareStream 第二道闸解析域名的上限。
+const bareInjectedHostVetTimeout = 5 * time.Second
+
+// vetBareInjectedHost 是 bare direct-tcpip 的第二道目标闸:域名目标解析后
+// 逐地址按 InjectedTargetAllowed 校验,任一地址不通过即拒绝(localhost 的
+// nip.io 等变体在第一道字面量闸拦不住)。解析失败原样返回错误。本闸只做
+// 拒绝判定、不钉 DstIP:注入流维持「DstIP 留空、管线隧道期重解析」的既有
+// 口径(TestBareStreamInjectsIntoPipeline 钉住 DstIP 不设);与 mesh 形态按
+// MeshInjected 钉地址的做法刻意不同。解析与拨号之间的 DNS 重绑定窗口因此
+// 仍存在——这是 bare 形态的既有缺口,不在本闸范围(本闸封的是「目标直接
+// 指向/解析到回环」这一已坐实的击穿路径)。
+func vetBareInjectedHost(ctx context.Context, host string, port uint16) (netip.Addr, error) {
+	// 解析上限:Accept 已过、通道已开,解析不能把对端挂死;超时按「解析失败」
+	// 处理(不进管线——解析失败本来也拨不通,与 dialDirect 对 mesh 域名一致)。
+	ctx, cancel := context.WithTimeout(ctx, bareInjectedHostVetTimeout)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	var pinned netip.Addr
+	for _, a := range addrs {
+		ip, ok := netip.AddrFromSlice(a.IP)
+		if !ok {
+			continue
+		}
+		ip = ip.WithZone("").Unmap()
+		if !tcphandler.InjectedTargetAllowed(ip, port) {
+			return netip.Addr{}, fmt.Errorf("bare direct-tcpip target %s resolves to %s (loopback/link-local targets are reserved; only the loopback AI base-URL form is forwarded)", host, ip)
+		}
+		if !pinned.IsValid() {
+			pinned = ip
+		}
+	}
+	if !pinned.IsValid() {
+		return netip.Addr{}, fmt.Errorf("resolve bare direct-tcpip target %s: no usable addresses", host)
+	}
+	return pinned, nil
+}
 
 // injectDirectTCPIP 是 direct-tcpip 通道的注入入口(serveChannels 矩阵放行
 // bare×direct-tcpip 后唯一到达路径):形态分流已上移 serveChannels(按
@@ -59,6 +117,16 @@ func injectBareStream(ctx context.Context, ch gossh.Channel, connRemote net.Addr
 	}
 	if msg.Addr == "" || msg.Port == 0 || msg.Port > 65535 {
 		logger.Debug(fmt.Sprintf("SSH ingress direct-tcpip invalid target %s:%d", msg.Addr, msg.Port))
+		return
+	}
+	// 第一道闸(serveChannels,Accept 前)已判字面量/localhost;这里是第二道
+	// (NET-01 ① 相邻缺口):域名目标解析后逐地址校验,解析到回环/链路本地即
+	// 拒——bare 形态不经 dialDirect 的 MeshInjected 分支,管线不会替我们判。
+	// DstIP 维持不设(既有口径:管线在隧道期拨号时重试解析),本闸只做拒绝
+	// 判定,不改变注入流的 DstIP 契约(TestBareStreamInjectsIntoPipeline 钉住)。
+	if _, vetErr := vetBareInjectedHost(ctx, msg.Addr, uint16(msg.Port)); vetErr != nil {
+		logger.Debug(fmt.Sprintf("SSH ingress direct-tcpip target refused target=%s:%d reason=%v",
+			msg.Addr, msg.Port, vetErr))
 		return
 	}
 
