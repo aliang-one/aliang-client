@@ -692,11 +692,23 @@ plan §3 的真机步骤需要手机与 TUI 配合，这部分留给用户。能
 | 2 接收端 | `a0c3785c` | `POST /api/mesh/bridge/request`（局域网面，凭据=帧签名）。验签后按 AccountHash 分流：同账号自动批准，异账号进 pending（上限 64，TTL 10 分钟）。`decide`/`requests` 两个管理面端点走回环或 dashboard session |
 | 3a 钉扎 | `546e6735` | 批准即 `BridgePinner.Pin`：公钥追加进 `mesh_authorized_keys`（尾注释=device_id，幂等），申请 egress 的同时 `forward_enable=true`。走 `UpdateCommittedCustomerConfig` 同一条路径 |
 
+**3b 与安全收口（同日续，master `b4c02af7`）**
+
+- `1fa12b84` **堵了第一版写出来的洞**：自动批准原只看 AccountHash，但它是 beacon
+  明文广播可嗅探的，伪造 device_id + 自签一对钥匙就能冒同账号。收紧为三条件：
+  hash 相等 ∧ roster 有该 device 登记 ∧ 请求公钥与 roster 精确相等。无 roster
+  一律进 pending。
+- `b4c02af7` 3b C 侧：`POST /api/mesh/bridge/apply`（管理面）→ `BridgeClient`
+  用本机 mesh 身份签帧 POST 到 B → approved 时 C 自动钉扎 B 进 `mesh.peers`
+  （host_key 精确值、幂等）+ `fallback.next_hop=B` + `enable=true`。C 侧也做
+  roster 交叉核验（B 的 host_key_fp 与平台登记精确比对），与 B 侧对称。
+- 口径核实：beacon 的 `cert_fingerprint` 字段名是历史遗留，注释明确它就是
+  ssh_ingress host key 指纹（SHA256:…），与 roster 的 `HostKeyFp` 同源。
+
 **还没做的**
 
-- 3b C 侧钉扎：C 拉到 approved 后，把 B 的 device_id + host_key 写进自己的 `mesh.peers`，设 `fallback.next_hop=B`。需要 C 侧的轮询客户端和 host_key 来源（beacon 的 `cert_fingerprint` 是 TLS 指纹，不是 SSH host key——要核实两者口径）。
-- B 侧 `BridgeRequest` 的 `MeshPubKey` 与 beacon 自报的公钥要交叉核对：现在只验帧签名，C 可以用一把和 beacon 不同的钥匙签。roster 核验（`MeshRosterEntryFor`）是带外权威，应该接进 `Ingest`。
 - 队列/授权表只驻内存，进程重启即清。
+- 前端：B 侧待批准列表 + C 侧「一键搭桥」按钮都还没接（后端端点已就位）。
 - 优化 B（出口设备页）、C（下一跳页）、D（全量出口含 agent 云端通道）、E（连接复用）、F 的限速部分未动。
 
 **验收边界**：真机端到端（C 只许访问 B 的 LAN 地址、经 B 完成登录注册）需要专用测试机，现有设备（222.1/0.196/本机）都在日常使用，没做。
