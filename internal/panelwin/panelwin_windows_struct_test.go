@@ -227,6 +227,28 @@ func TestPanelwinWindowsCloseOnDeactivate(t *testing.T) {
 	if strings.Contains(actBody, "if wParam&0xFFFF == waInactive") {
 		t.Fatalf("wmActivate 退回无守卫形态(`if wParam&0xFFFF == waInactive` 直接退;初始化期焦点抖动会让面板一出生就退且不计崩溃):\n%s", actBody)
 	}
+	// ②-c 灰蒙蒙材质刷新(2026-11-29 0.196 定谳:dwmsbtTransientWindow 亚克
+	//     力对 TOPMOST 失焦窗持续画失活灰调材质,PrintWindow 实证 176~182 vs
+	//     激活 215~238):激活分支必须补 refreshAcrylicMaterial 把材质踢回
+	//     激活态;配套 proc 声明必须挂 dwmapi.dll(DllOwnership 表有完备性
+	//     检查,此处只钉接线点)。
+	if !strings.Contains(actBody, "refreshAcrylicMaterial(hwnd)") {
+		t.Fatalf("wmActivate 激活分支缺 refreshAcrylicMaterial(失活灰调亚克力无人踢回,2026-11-29 灰蒙蒙复发):\n%s", actBody)
+	}
+	if !regexp.MustCompile(`procDwmExtendFrameIntoClientArea\s+= dwmapi\.NewProc\("DwmExtendFrameIntoClientArea"\)`).MatchString(src) {
+		t.Fatal("panelwin_windows.go 缺 procDwmExtendFrameIntoClientArea 声明(材质刷新链断裂)")
+	}
+	if showIdx := strings.Index(src, "showNow := func(reason string)"); showIdx >= 0 {
+		showBody := src[showIdx:]
+		if end := matchingGoBraceWin(src[showIdx+len("showNow := func(reason string)"):]); end >= 0 {
+			showBody = src[showIdx : showIdx+len("showNow := func(reason string)")+end]
+		}
+		if !strings.Contains(showBody, "refreshAcrylicMaterial(hwnd)") {
+			t.Fatalf("showNow 上屏函数缺 refreshAcrylicMaterial(首帧亚克力可能停在灰调,SetForegroundWindow 后 WM_ACTIVATE 是异步的):\n%s", showBody)
+		}
+	} else {
+		t.Fatal("panelwin_windows.go 缺 showNow 函数(上屏唯一入口丢失)")
+	}
 
 	// ③ close 请求分支:PostQuitMessage(0) 请求关闭。
 	toggleIdx := strings.Index(src, "case wmAppPanelToggle:")
@@ -328,27 +350,28 @@ func TestPanelwinWindowsProcDLLOwnership(t *testing.T) {
 	// proc 变量名 → 必须挂载的 DLL 变量名(对照 Microsoft Learn 各 API 的
 	// Header/DLL 栏;全部为 Win32 文档明示的导出模块)。
 	want := map[string]string{
-		"procGetModuleHandleW":          k32, // kernel32.dll
-		"procRegisterClassExW":          u32, // user32.dll
-		"procCreateWindowExW":           u32,
-		"procDefWindowProcW":            u32,
-		"procGetMessageW":               u32,
-		"procTranslateMessage":          u32,
-		"procDispatchMessageW":          u32,
-		"procPostQuitMessage":           u32,
-		"procPostMessageW":              u32,
-		"procSetTimer":                  u32, // 失焦宽限期计时
-		"procKillTimer":                 u32,
-		"procShowWindow":                u32,
-		"procSetWindowPos":              u32,
-		"procSetForegroundWindow":       u32,
-		"procGetDpiForWindow":           u32, // Win10 1607+
-		"procSetProcessDpiAwarenessCtx": u32, // Win10 1703+
-		"procSetProcessDPIAware":        u32,
-		"procSetProcessDpiAwareness":    shc, // shcore.dll,Win8.1+
-		"procGetSystemMetrics":          u32,
-		"procDwmSetWindowAttribute":     dwm, // dwmapi.dll
-		"procShellExecuteW":             shl, // shell32.dll
+		"procGetModuleHandleW":             k32, // kernel32.dll
+		"procRegisterClassExW":             u32, // user32.dll
+		"procCreateWindowExW":              u32,
+		"procDefWindowProcW":               u32,
+		"procGetMessageW":                  u32,
+		"procTranslateMessage":             u32,
+		"procDispatchMessageW":             u32,
+		"procPostQuitMessage":              u32,
+		"procPostMessageW":                 u32,
+		"procSetTimer":                     u32, // 失焦宽限期计时
+		"procKillTimer":                    u32,
+		"procShowWindow":                   u32,
+		"procSetWindowPos":                 u32,
+		"procSetForegroundWindow":          u32,
+		"procGetDpiForWindow":              u32, // Win10 1607+
+		"procSetProcessDpiAwarenessCtx":    u32, // Win10 1703+
+		"procSetProcessDPIAware":           u32,
+		"procSetProcessDpiAwareness":       shc, // shcore.dll,Win8.1+
+		"procGetSystemMetrics":             u32,
+		"procDwmSetWindowAttribute":        dwm, // dwmapi.dll
+		"procDwmExtendFrameIntoClientArea": dwm, // dwmapi.dll(灰蒙蒙材质刷新)
+		"procShellExecuteW":                shl, // shell32.dll
 	}
 	// DLL 变量 → 必须绑定的系统 DLL 文件名。
 	dllFiles := map[string]string{

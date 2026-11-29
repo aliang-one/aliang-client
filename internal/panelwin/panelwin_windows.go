@@ -76,7 +76,10 @@ func panelDiagf(format string, args ...interface{}) {
 	defer f.Close()
 	panelDiagMu.Lock()
 	defer panelDiagMu.Unlock()
-	fmt.Fprintf(f, time.Now().Format("2006-01-02T15:04:05.000")+" "+fmt.Sprintf(format, args...)+"\n")
+	// go vet non-constant format(Go 1.24 vet 新规):拼接串当格式串用会
+	// 误吞 %,先落变量再 %s 进去。
+	line := time.Now().Format("2006-01-02T15:04:05.000") + " " + fmt.Sprintf(format, args...) + "\n"
+	fmt.Fprintf(f, "%s", line)
 }
 
 // —— Win32 常量(仅本文件使用,自含声明避免 internal 反向依赖 app 包) —— //
@@ -132,6 +135,11 @@ const (
 	dwmwaSystemBackdropType     = 38
 	dwmsbtTransientWindow       = 3
 
+	// DwmExtendFrameIntoClientArea 的「玻璃铺满客户区」参数(2026-11-29
+	// 0.196 灰蒙蒙实证的材质刷新刀):-1 全边=客户区整体并入 DWM 材质面。
+	// 材质层被这次调用搅动后,失活(灰调)亚克力会重画回激活态。
+	dwmExtendFrameFull = -1
+
 	shellExecuteWSHownormal = 1
 )
 
@@ -151,27 +159,28 @@ var (
 	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
 	shell32  = windows.NewLazySystemDLL("shell32.dll")
 
-	procGetModuleHandleW          = kernel32.NewProc("GetModuleHandleW")
-	procRegisterClassExW          = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW           = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW            = user32.NewProc("DefWindowProcW")
-	procGetMessageW               = user32.NewProc("GetMessageW")
-	procTranslateMessage          = user32.NewProc("TranslateMessage")
-	procDispatchMessageW          = user32.NewProc("DispatchMessageW")
-	procPostQuitMessage           = user32.NewProc("PostQuitMessage")
-	procPostMessageW              = user32.NewProc("PostMessageW")
-	procSetTimer                  = user32.NewProc("SetTimer")
-	procKillTimer                 = user32.NewProc("KillTimer")
-	procShowWindow                = user32.NewProc("ShowWindow")
-	procSetWindowPos              = user32.NewProc("SetWindowPos")
-	procSetForegroundWindow       = user32.NewProc("SetForegroundWindow")
-	procGetDpiForWindow           = user32.NewProc("GetDpiForWindow")
-	procSetProcessDpiAwarenessCtx = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware        = user32.NewProc("SetProcessDPIAware")
-	procSetProcessDpiAwareness    = shcore.NewProc("SetProcessDpiAwareness")
-	procGetSystemMetrics          = user32.NewProc("GetSystemMetrics")
-	procDwmSetWindowAttribute     = dwmapi.NewProc("DwmSetWindowAttribute")
-	procShellExecuteW             = shell32.NewProc("ShellExecuteW")
+	procGetModuleHandleW             = kernel32.NewProc("GetModuleHandleW")
+	procRegisterClassExW             = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW              = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW               = user32.NewProc("DefWindowProcW")
+	procGetMessageW                  = user32.NewProc("GetMessageW")
+	procTranslateMessage             = user32.NewProc("TranslateMessage")
+	procDispatchMessageW             = user32.NewProc("DispatchMessageW")
+	procPostQuitMessage              = user32.NewProc("PostQuitMessage")
+	procPostMessageW                 = user32.NewProc("PostMessageW")
+	procSetTimer                     = user32.NewProc("SetTimer")
+	procKillTimer                    = user32.NewProc("KillTimer")
+	procShowWindow                   = user32.NewProc("ShowWindow")
+	procSetWindowPos                 = user32.NewProc("SetWindowPos")
+	procSetForegroundWindow          = user32.NewProc("SetForegroundWindow")
+	procGetDpiForWindow              = user32.NewProc("GetDpiForWindow")
+	procSetProcessDpiAwarenessCtx    = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware           = user32.NewProc("SetProcessDPIAware")
+	procSetProcessDpiAwareness       = shcore.NewProc("SetProcessDpiAwareness")
+	procGetSystemMetrics             = user32.NewProc("GetSystemMetrics")
+	procDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClientArea = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
+	procShellExecuteW                = shell32.NewProc("ShellExecuteW")
 )
 
 // smCyFullscreen = SM_CYFULLSCREEN:主屏工作区高度(屏高减任务栏,物理 px),
@@ -403,6 +412,10 @@ func runPanelWindow(opts Options) error {
 		// 可见状态下 PutBounds 必然生效,此处重推一次。
 		chromium.Resize()
 		chromium.Focus()
+		// 上屏即补一刀材质刷新:SetForegroundWindow 后 WM_ACTIVATE 异步到
+		// 达,此处先手踢一把,确保首帧亚克力就是激活态(灰蒙蒙根治同款,
+		// 见 refreshAcrylicMaterial)。
+		refreshAcrylicMaterial(hwnd)
 		logger.Info("panelwin: 面板上屏(" + reason + ")")
 		panelDiagf("面板上屏(%s)", reason)
 	}
@@ -606,6 +619,10 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			panelEverActivated = true
 			// 焦点回来了:取消宽限退出(见 waInactive 分支)。
 			procKillTimer.Call(hwnd, panelExitGraceTimerID)
+			// 材质刷新:激活/重新获焦瞬间,失活灰调亚克力(如宽限期驻留、
+			// 或 showNow 后 DWM 尚未翻面)可能仍在——补一刀踢回激活态
+			// (2026-11-29 灰蒙蒙根治,见 refreshAcrylicMaterial)。
+			refreshAcrylicMaterial(hwnd)
 			logger.Info("panelwin: WM_ACTIVATE 激活 → 取消宽限(武装失焦链)")
 			panelDiagf("WM_ACTIVATE 激活(wa=%d) → KillTimer 取消宽限", wParam&0xFFFF)
 		case waInactive:
@@ -700,6 +717,25 @@ func setDwmAttributeU32(hwnd uintptr, attr uint32, value uint32) {
 		return
 	}
 	procDwmSetWindowAttribute.Call(hwnd, uintptr(attr), uintptr(unsafe.Pointer(&value)), unsafe.Sizeof(value))
+}
+
+// refreshAcrylicMaterial — 把失活(灰调)亚克力材质踢回激活态(2026-11-29
+// 0.196 灰蒙蒙根治刀)。机制实证:dwmsbtTransientWindow 亚克力对
+// WS_POPUP|TOOLWINDOW|EX_TOPMOST 窗口,失焦后 DWM 持续画失活版材质
+// (PrintWindow 逐像素:失活 176~182 vs 激活 215~238)——而面板因失焦宽限
+// 期(toggle 竞态修复)会在失活态驻留最长 panelExitGraceMs,用户看到
+// 「点了内容后面板整体变暗但可点」。DwmExtendFrameIntoClientArea(-1 全边)
+// 搅动材质层后立即重画为激活态(0.196 实机已实证;不改变视觉效果,玻璃
+// 本来就铺满客户区)。失败静默:材质刷新是锦上添花,低版本 dwmapi 无此
+// 导出时保持现状(灰 180ms 后随退出消失,不伤可用性)。
+func refreshAcrylicMaterial(hwnd uintptr) {
+	if procDwmExtendFrameIntoClientArea.Find() != nil {
+		return
+	}
+	margins := struct{ cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight int32 }{
+		dwmExtendFrameFull, dwmExtendFrameFull, dwmExtendFrameFull, dwmExtendFrameFull,
+	}
+	procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&margins)))
 }
 
 // openInDefaultBrowser — ShellExecute "open" 开默认浏览器(open 消息分派)。
