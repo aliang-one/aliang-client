@@ -31,6 +31,9 @@ package panelwin
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -43,6 +46,38 @@ type nativeHost struct{}
 
 // NewHost 返回 Windows 壳实现。
 func NewHost() Host { return nativeHost{} }
+
+// —— 裸诊断日志(2026-11-29 走查取证) ——
+// panel 是 GUI 子系统进程:logger 的 stdout 端无效(无控制台),文件端因
+// cache 子系统未初始化也未落盘——关键链(resize 解算/失焦宽限/close 请求)
+// 的日志此前全部丢失,「点组标题持续灰蒙」只能盲猜。panelDiagf 绕开
+// logger 机制直接 append ~/.aliang/panel/diag.log(last-height 已证明该
+// 目录可写),每条开关文件低效但事件频率低(resize/激活级),取证价值远
+// 大于开销;打开失败静默(诊断不得影响主链)。
+var (
+	panelDiagMu   sync.Mutex
+	panelDiagOnce sync.Once
+	panelDiagPath string
+)
+
+func panelDiagf(format string, args ...interface{}) {
+	panelDiagOnce.Do(func() {
+		if home, err := os.UserHomeDir(); err == nil {
+			panelDiagPath = filepath.Join(home, ".aliang", "panel", "diag.log")
+		}
+	})
+	if panelDiagPath == "" {
+		return
+	}
+	f, err := os.OpenFile(panelDiagPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	panelDiagMu.Lock()
+	defer panelDiagMu.Unlock()
+	fmt.Fprintf(f, time.Now().Format("2006-01-02T15:04:05.000")+" "+fmt.Sprintf(format, args...)+"\n")
+}
 
 // —— Win32 常量(仅本文件使用,自含声明避免 internal 反向依赖 app 包) —— //
 
@@ -264,6 +299,7 @@ func runPanelWindow(opts Options) error {
 	}
 	physW := int32(float64(opts.PanelW) * scale)
 	physH := int32(float64(opts.PanelH) * scale)
+	panelDiagf("壳初始化 panelWxH=%dx%d scale=%.2f phys=%dx%d side=%s", opts.PanelW, opts.PanelH, scale, physW, physH, opts.Side)
 
 	// Task 15 硬验收收口:逻辑锚定→物理重锚,消除 150% DPI 底边越顶。
 	// 锚定坐标(cmd/panel.go 按逻辑面板宽高算出)在非 100% 缩放下错位——
@@ -308,8 +344,10 @@ func runPanelWindow(opts Options) error {
 		x, y, w, h := resizeWindowRect(curX, curY, curW, curH, logicalH, scale, opts.Side, workH)
 		logger.Info(fmt.Sprintf("panelwin: applyHeight logical=%.1f scale=%.2f side=%s cur=(%d,%d,%d,%d) -> new=(%d,%d,%d,%d)",
 			logicalH, scale, opts.Side, curX, curY, curW, curH, x, y, w, h))
+		panelDiagf("applyHeight logical=%.1f scale=%.2f side=%s cur=(%d,%d,%d,%d) -> new=(%d,%d,%d,%d)",
+			logicalH, scale, opts.Side, curX, curY, curW, curH, x, y, w, h)
 		if h <= 0 || (x == curX && y == curY && w == curW && h == curH) {
-			logger.Info("panelwin: applyHeight 跳过(退化值或矩形无变化)")
+			panelDiagf("applyHeight 跳过(退化值或矩形无变化)")
 			return // 退化值/无变化:零操作
 		}
 		procSetWindowPos.Call(
@@ -366,6 +404,7 @@ func runPanelWindow(opts Options) error {
 		chromium.Resize()
 		chromium.Focus()
 		logger.Info("panelwin: 面板上屏(" + reason + ")")
+		panelDiagf("面板上屏(%s)", reason)
 	}
 
 	// ③ 圆角 + 亚克力(Win11 22621+);低版本 DwmSetWindowAttribute 返回
@@ -518,6 +557,7 @@ func runPanelWindow(opts Options) error {
 
 	// 自建消息循环:GetMessageW 返回 0 才是收到 WM_QUIT(wParam 即退出码:
 	// 60=quit;WM_ACTIVATE 失活/WM_DESTROY/close 请求都 PostQuitMessage(0))。
+	panelDiagf("消息循环起跑 url=%s", opts.URL)
 	var m msgW
 	gotQuit := false
 	for {
@@ -542,6 +582,7 @@ func runPanelWindow(opts Options) error {
 			break
 		}
 	}
+	panelDiagf("消息循环退出 lastExitCode=%d", lastExitCode)
 	return nil
 }
 
@@ -566,12 +607,15 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			// 焦点回来了:取消宽限退出(见 waInactive 分支)。
 			procKillTimer.Call(hwnd, panelExitGraceTimerID)
 			logger.Info("panelwin: WM_ACTIVATE 激活 → 取消宽限(武装失焦链)")
+			panelDiagf("WM_ACTIVATE 激活(wa=%d) → KillTimer 取消宽限", wParam&0xFFFF)
 		case waInactive:
 			if !panelEverActivated {
 				logger.Debug("panelwin: WM_ACTIVATE(WA_INACTIVE) 忽略(从未激活过,初始化期焦点抖动防误伤)")
+				panelDiagf("WM_ACTIVATE(WA_INACTIVE) 忽略(从未激活过)")
 				return 0
 			}
 			logger.Info("panelwin: WM_ACTIVATE(WA_INACTIVE) → 挂失焦宽限 " + fmt.Sprint(panelExitGraceMs) + "ms")
+			panelDiagf("WM_ACTIVATE(WA_INACTIVE) → SetTimer 挂宽限 %dms", panelExitGraceMs)
 			// 失焦宽限期(2026-11-29 0.196 走查「再点托盘图标=重新打开」
 			// 根治):立即 PostQuitMessage 会在「点击托盘图标 → WA_INACTIVE
 			// 先到 → 面板秒退 → Click 的 toggle 判定看到死子 → 按开语义
@@ -589,6 +633,7 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		// 发生,防御未来加 timer 时误吞)。
 		if wParam == panelExitGraceTimerID {
 			logger.Info("panelwin: 失焦宽限到期 → 退出(无人接管)")
+			panelDiagf("wmTimer 宽限到期 → 退出")
 			procKillTimer.Call(hwnd, panelExitGraceTimerID)
 			procPostQuitMessage.Call(uintptr(ExitFocusLoss))
 		}
@@ -609,6 +654,7 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		// ——close 请求接管退出,不等宽限到期)+ PostQuitMessage(0) 正常
 		// 关闭,窗口随进程退出消失(launcher 记 code=0 正常关闭零惩罚)。
 		logger.Info("panelwin: 收到 close 请求(WM_APP+1) → 取消宽限+退出")
+		panelDiagf("收到 close 请求(WM_APP+1) → KillTimer+退出")
 		procKillTimer.Call(hwnd, panelExitGraceTimerID)
 		procPostQuitMessage.Call(uintptr(ExitFocusLoss))
 		return 0
