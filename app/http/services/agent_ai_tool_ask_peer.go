@@ -83,8 +83,33 @@ func agentPeerMCPBridgeTools() []agentPeerMCPToolDef {
 			},
 		},
 		{
+			// 统一互传入口(Phase 3 互传语义统一,2026-11-29):与 stdio/registry/
+			// agentcore 面同一份契约,五面锁步。
+			name: "peer_transfer_file",
+			description: "Transfer a file between two devices in this Aliang account, in either direction: " +
+				"pull a file from another device onto this machine, or send a file from this machine to " +
+				"another device. Provide exactly ONE of source_device_id / target_device_id — the omitted " +
+				"side is this machine. Transfers between two other devices are not supported. Each device's " +
+				"owner controls via per-caller grants whether others may read from it (source side) or " +
+				"write onto it (destination side); a denied request returns a specific reason — report the " +
+				"denial to the user and let the owner decide; do not retry. Returns a transfer_id " +
+				"immediately; completion and landing path arrive via transfer progress events.",
+			inputSchema: json.RawMessage(`{
+				"type":"object",
+				"properties":{
+					"source_device_id":{"type":"string","description":"Device to copy FROM; omit when the file is on this machine"},
+					"target_device_id":{"type":"string","description":"Device to copy TO; omit when it should land on this machine"},
+					"source_path":{"type":"string","description":"Absolute path of the file on the source machine (its own local path when sending)"}
+				},
+				"required":["source_path"]
+			}`),
+			handle: func(ctx context.Context, args map[string]interface{}) (string, bool) {
+				return peerMCPText(agentPeerTransferFilePayload(ctx, peerMCPMsg(args)))
+			},
+		},
+		{
 			name: "peer_fetch_file",
-			description: "Queue an asynchronous file fetch from another device into this machine's " +
+			description: "[deprecated: use peer_transfer_file] Queue an asynchronous file fetch from another device into this machine's " +
 				"transfer inbox. The source device must have peer fetch enabled. Returns a transfer_id; " +
 				"completion is delivered via transfer.progress. Cancellation only aborts the local " +
 				"wait — the transfer may still complete; check the inbox before re-issuing.",

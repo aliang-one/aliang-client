@@ -133,7 +133,9 @@ func TestAgentCoreMCPBridgeExecute(t *testing.T) {
 		rawTool: "lookup", name: "mcp__test-srv__lookup",
 		description: "测试工具",
 		schema:      map[string]interface{}{"type": "object"},
-		onCall:      func(tool, summary string, isErr bool, result string) { journaled = append(journaled, []string{tool + "|" + summary, fmt.Sprintf("%v", isErr), result}) },
+		onCall: func(tool, summary string, isErr bool, result string) {
+			journaled = append(journaled, []string{tool + "|" + summary, fmt.Sprintf("%v", isErr), result})
+		},
 	}
 	res := bridge.Execute(context.Background(), map[string]interface{}{"q": "hi"}, nil)
 	if res.IsError || !strings.Contains(res.Content, "结果:hi") {

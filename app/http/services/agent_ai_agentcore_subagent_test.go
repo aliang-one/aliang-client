@@ -328,16 +328,17 @@ func TestAgentCoreSubagentRegistryIncludesPeerTools(t *testing.T) {
 	m := &agentAIManager{coreJournal: newAgentCoreJournal(t.TempDir())}
 	run := agentAIRun{sessionID: "sess-sub-peer"}
 	peerTools := m.agentCorePeerTools(run)
-	// 5 peer 互访 + 4 mesh 诊断读面(读面批 2026-11-20 同车注入)。
-	if len(peerTools) != 9 {
-		t.Fatalf("peer tools = %d, want 9", len(peerTools))
+	// 6 peer 互访(Phase 3 统一互传 peer.transfer_file 加一,2026-11-29)
+	// + 4 mesh 诊断读面(读面批 2026-11-20 同车注入)。
+	if len(peerTools) != 10 {
+		t.Fatalf("peer tools = %d, want 10", len(peerTools))
 	}
 	bridge := &agentCoreSubagentBridge{
 		name:      "reviewer",
 		peerTools: func() []agentcore.Tool { return peerTools },
 	}
 	registry := bridge.subRegistry(nil, nil)
-	for _, want := range []string{"peer.exec", "peer.fetch_file", "peer.device_info", "peer.device_note", "peer.device_list"} {
+	for _, want := range []string{"peer.exec", "peer.fetch_file", "peer.transfer_file", "peer.device_info", "peer.device_note", "peer.device_list"} {
 		if _, ok := registry.Get(want); !ok {
 			t.Fatalf("sub registry missing peer tool %s", want)
 		}

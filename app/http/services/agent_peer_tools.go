@@ -45,11 +45,12 @@ import (
 // peer.exec.result 帧族是两套名空间；严禁与 agent_remote_ws.go 显式 switch
 // 臂冲突（冲突=被广告但永不走护栏分发）。
 const (
-	AgentPeerToolEventExec       = "peer.exec"
-	AgentPeerToolEventFetchFile  = "peer.fetch_file"
-	AgentPeerToolEventDeviceInfo = "peer.device_info"
-	AgentPeerToolEventDeviceNote = "peer.device_note"
-	AgentPeerToolEventDeviceList = "peer.device_list"
+	AgentPeerToolEventExec         = "peer.exec"
+	AgentPeerToolEventFetchFile    = "peer.fetch_file"
+	AgentPeerToolEventTransferFile = "peer.transfer_file"
+	AgentPeerToolEventDeviceInfo   = "peer.device_info"
+	AgentPeerToolEventDeviceNote   = "peer.device_note"
+	AgentPeerToolEventDeviceList   = "peer.device_list"
 )
 
 // mesh 诊断读面工具名（agentcore 面点名，组网诊断读面批 2026-11-20）。
@@ -325,6 +326,16 @@ func peerReasonReadable(reason string) string {
 		return "target device does not allow this peer operation (peer ACL or device switch off)"
 	case "peer_fetch_not_allowed":
 		return "source device does not allow peer file fetch (peer fetch switch is off on that device)"
+	case "peer_transfer_not_allowed":
+		return "target device does not allow peer file transfer (its transfer master switch is off)"
+	case "peer_transfer_grant_denied":
+		return "target device has not granted THIS machine permission to receive files — report the denial to the user and let the owner decide; do not retry"
+	case "push_source_not_self":
+		return "the source must be this machine — sending a file that lives on another device is not supported (no relay)"
+	case "self_transfer_not_allowed":
+		return "source and target are the same device; a device cannot transfer a file to itself"
+	case "device_fetch_target_forbidden":
+		return "PhoneServer rejected the request with a pre-transfer-era shape fence; the server must be upgraded to accept device-initiated transfers"
 	case "rate_limited":
 		return "peer operation rate limited, retry later"
 	case "timeout":
@@ -485,6 +496,57 @@ func (s *AgentService) peerFetchFileCall(ctx context.Context, deviceID, remotePa
 		return "", fmt.Errorf("transfer accepted but server returned no transfer_id (body: %.200s)", sanitizePeerErrorMsg(string(raw)))
 	}
 	return fmt.Sprintf("transfer %s queued: fetching %s from device %s. The file will arrive in this machine's transfer inbox; watch transfer.progress events for completion.", transferID, remotePath, deviceID), nil
+}
+
+// peerTransferFileCall 统一互传入口(Phase 3 互传语义统一,2026-11-29):
+// POST /api/transfers,方向二选一(缺省侧=本机)——fetch(target 缺省)发
+// {source_device_id, source_path}(存量形状零漂移);push(source 缺省)发
+// {target_device_id, source_device_id=本机}(本机 ID 取 state.DeviceID;服务端
+// v1 禁 relay,source 恒=发起机)。出站经 doAgentServerPOST 恒带设备头+user
+// JWT——设备身份是云端 grants/总闸判定的前提,任何方向都不豁免。
+// 取代 peer_fetch_file 的单向语义:AI 面只见「transfer(A→B)」,fetch/push
+// 二分从模型视野消失,方向只是参数陈述。
+func (s *AgentService) peerTransferFileCall(ctx context.Context, sourceID, targetID, remotePath string) (string, error) {
+	payload := map[string]interface{}{"source_path": remotePath}
+	var verb, peer string
+	switch {
+	case sourceID != "" && targetID == "":
+		verb = "fetching"
+		peer = sourceID
+		payload["source_device_id"] = sourceID
+	case targetID != "" && sourceID == "":
+		verb = "sending"
+		peer = targetID
+		payload["target_device_id"] = targetID
+		s.mu.Lock()
+		self := strings.TrimSpace(s.state.DeviceID)
+		s.mu.Unlock()
+		if self == "" {
+			return "", errors.New("local device identity unavailable; cannot push without a source device id")
+		}
+		payload["source_device_id"] = self
+	default:
+		return "", errors.New("exactly one of source_device_id / target_device_id must name another device; the omitted side is this machine")
+	}
+	raw, err := s.doAgentServerPOST(ctx, agentPeerServerURL()+"/api/transfers", payload)
+	if err != nil {
+		return "", err
+	}
+	res := peerAPIResultObject(raw)
+	transferID := peerAPIString(res, "transfer_id", "transferId")
+	if transferID == "" {
+		return "", fmt.Errorf("transfer accepted but server returned no transfer_id (body: %.200s)", sanitizePeerErrorMsg(string(raw)))
+	}
+	if verb == "fetching" {
+		return fmt.Sprintf("transfer %s queued: fetching %s from device %s. The file will arrive in this machine's transfer inbox; watch transfer.progress events for completion.", transferID, remotePath, peer), nil
+	}
+	return fmt.Sprintf("transfer %s queued: sending %s to device %s. Watch transfer.progress events for completion; the file lands in the target device's transfer inbox.", transferID, remotePath, peer), nil
+}
+
+// PeerTransferFileLocal 本地 HTTP 面(cmd/mcp.go stdio 与 /api/agent/peer/
+// transfer-file 共用)的统一互传入口。
+func (s *AgentService) PeerTransferFileLocal(ctx context.Context, sourceID, targetID, remotePath string) (string, error) {
+	return s.peerTransferFileCall(ctx, sourceID, targetID, remotePath)
 }
 
 // deviceNoteCall upsert 一条设备 metadata：PATCH /api/devices/:deviceId/metadata
@@ -683,6 +745,92 @@ func (s *AgentService) DeviceGateSetLocal(ctx context.Context, peerExec, peerFet
 		"status":             peerAPIString(updated, "status"),
 		"peer_exec_enabled":  peerAPIBool(updated, "peer_exec_enabled", "peerExecEnabled"),
 		"peer_fetch_enabled": peerAPIBool(updated, "peer_fetch_enabled", "peerFetchEnabled"),
+	}, nil
+}
+
+// PeerGrantsLocal 读 target 设备的按调用方授权列表(Phase 2 互传语义统一,
+// 2026-11-29):GET /api/devices/{target}/peer-grants,target 缺省=本机。
+// 出站 doAgentServerGET 恒带设备头+user JWT,服务端 requireUserId+属主校验。
+func (s *AgentService) PeerGrantsLocal(ctx context.Context, targetID string) (map[string]interface{}, error) {
+	target := strings.TrimSpace(targetID)
+	if target == "" {
+		target = strings.TrimSpace(s.currentDeviceID())
+	}
+	if target == "" {
+		return nil, errors.New("device_id unavailable (device not registered)")
+	}
+	raw, err := s.doAgentServerGET(ctx,
+		fmt.Sprintf("%s/api/devices/%s/peer-grants", agentPeerServerURL(), url.PathEscape(target)))
+	if err != nil {
+		return nil, err
+	}
+	var grants struct {
+		DeviceID string                   `json:"device_id"`
+		Grants   []map[string]interface{} `json:"grants"`
+	}
+	if err := json.Unmarshal(raw, &grants); err != nil {
+		return nil, fmt.Errorf("peer grants response is not an object: %w", err)
+	}
+	return map[string]interface{}{"device_id": grants.DeviceID, "grants": grants.Grants}, nil
+}
+
+// PeerGrantSetLocal 授予/更新 caller 对 target 的 scopes:PUT …/peer-grants。
+// scopes 空(或全空串)本地拒——服务端 zod min(1),不烧一次网络往返。
+func (s *AgentService) PeerGrantSetLocal(ctx context.Context, targetID, callerID string, scopes []string) (map[string]interface{}, error) {
+	target := strings.TrimSpace(targetID)
+	caller := strings.TrimSpace(callerID)
+	if target == "" {
+		target = strings.TrimSpace(s.currentDeviceID())
+	}
+	if target == "" || caller == "" {
+		return nil, errors.New("caller_device_id is required; target_device_id defaults to this machine when omitted")
+	}
+	cleaned := make([]string, 0, len(scopes))
+	for _, sc := range scopes {
+		if v := strings.TrimSpace(sc); v != "" {
+			cleaned = append(cleaned, v)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil, errors.New("scopes must contain at least one of exec / fetch / transfer")
+	}
+	raw, err := s.doAgentServerJSON(ctx, http.MethodPut,
+		fmt.Sprintf("%s/api/devices/%s/peer-grants", agentPeerServerURL(), url.PathEscape(target)),
+		map[string]interface{}{"caller_device_id": caller, "scopes": cleaned})
+	if err != nil {
+		return nil, err
+	}
+	updated := peerAPIResultObject(raw)
+	return map[string]interface{}{
+		"device_id":        peerAPIString(updated, "device_id"),
+		"caller_device_id": peerAPIString(updated, "caller_device_id"),
+		"scopes":           updated["scopes"],
+		"granted_at":       peerAPIString(updated, "granted_at"),
+	}, nil
+}
+
+// PeerGrantRevokeLocal 撤销 caller 对 target 的全部授权:DELETE …/peer-grants/
+// {caller}。撤销即撤权到在途(服务端 Phase 1 联动 CAS→cancelled)。
+func (s *AgentService) PeerGrantRevokeLocal(ctx context.Context, targetID, callerID string) (map[string]interface{}, error) {
+	target := strings.TrimSpace(targetID)
+	caller := strings.TrimSpace(callerID)
+	if target == "" {
+		target = strings.TrimSpace(s.currentDeviceID())
+	}
+	if target == "" || caller == "" {
+		return nil, errors.New("caller_device_id is required; target_device_id defaults to this machine when omitted")
+	}
+	raw, err := s.doAgentServerJSON(ctx, http.MethodDelete,
+		fmt.Sprintf("%s/api/devices/%s/peer-grants/%s", agentPeerServerURL(), url.PathEscape(target), url.PathEscape(caller)),
+		nil)
+	if err != nil {
+		return nil, err
+	}
+	updated := peerAPIResultObject(raw)
+	return map[string]interface{}{
+		"device_id":        peerAPIString(updated, "device_id"),
+		"caller_device_id": peerAPIString(updated, "caller_device_id"),
+		"revoked":          peerAPIBool(updated, "revoked"),
 	}, nil
 }
 
@@ -953,6 +1101,31 @@ func agentPeerFetchFilePayload(ctx context.Context, msg map[string]interface{}) 
 	}
 }
 
+// agentPeerTransferFilePayload 统一互传 payload(Phase 3):peer.transfer_file
+// 事件面——方向二选一(source_device_id/target_device_id 恰好一个),转发给
+// PeerTransferFileLocal。
+func agentPeerTransferFilePayload(ctx context.Context, msg map[string]interface{}) map[string]interface{} {
+	requestID := agentPeerToolRequestID(msg)
+	sourceID := remoteString(msg, "source_device_id")
+	targetID := remoteString(msg, "target_device_id")
+	sourcePath := remoteString(msg, "source_path")
+	if (strings.TrimSpace(sourceID) == "") == (strings.TrimSpace(targetID) == "") || strings.TrimSpace(sourcePath) == "" {
+		return agentPeerToolError(AgentPeerToolEventTransferFile+".result", requestID,
+			errors.New("exactly one of source_device_id / target_device_id is required (the omitted side is this machine), plus source_path"))
+	}
+	ctx, cancel := context.WithTimeout(ctx, agentPeerFetchFileTimeoutMs*time.Millisecond)
+	defer cancel()
+	text, err := agentPeerServiceProvider().peerTransferFileCall(ctx, sourceID, targetID, sourcePath)
+	if err != nil {
+		return agentPeerToolError(AgentPeerToolEventTransferFile+".result", requestID, err)
+	}
+	return map[string]interface{}{
+		"type":       AgentPeerToolEventTransferFile + ".result",
+		"request_id": requestID,
+		"result":     text,
+	}
+}
+
 func agentDeviceInfoPayload(ctx context.Context, msg map[string]interface{}) map[string]interface{} {
 	requestID := agentPeerToolRequestID(msg)
 	ctx, cancel := context.WithTimeout(ctx, agentPeerDeviceInfoTimeoutMs*time.Millisecond)
@@ -1175,6 +1348,35 @@ func (m *agentAIManager) agentCorePeerTools(run agentAIRun) []agentcore.Tool {
 					inputStringField(input, "command"),
 					inputIntField(input, "timeout_ms"),
 					inputStringField(input, "workdir"))
+				if err != nil {
+					return agentPeerReadableError(err), true
+				}
+				return text, false
+			},
+			journal: journal,
+		},
+		&agentCorePeerToolBridge{
+			// 统一互传入口(Phase 3 互传语义统一,2026-11-29):与 stdio/registry
+			// 面同一份描述与契约,五面锁步。
+			name: AgentPeerToolEventTransferFile,
+			description: "Transfer a file between two devices in this Aliang account, in either direction: " +
+				"pull a file from another device onto this machine, or send a file from this machine to " +
+				"another device. Provide exactly ONE of source_device_id / target_device_id — the omitted " +
+				"side is this machine. Transfers between two other devices are not supported. Each device's " +
+				"owner controls via per-caller grants whether others may read from it (source side) or " +
+				"write onto it (destination side); a denied request returns a specific reason — report the " +
+				"denial to the user and let the owner decide; do not retry. Returns a transfer_id " +
+				"immediately; completion and landing path arrive via transfer progress events.",
+			schema: peerToolSchema([]string{"source_path"}, map[string]interface{}{
+				"source_device_id": map[string]interface{}{"type": "string", "description": "Device to copy FROM; omit when the file is on this machine"},
+				"target_device_id": map[string]interface{}{"type": "string", "description": "Device to copy TO; omit when it should land on this machine"},
+				"source_path":      map[string]interface{}{"type": "string", "description": "Absolute path of the file on the source machine (its own local path when sending)"},
+			}),
+			execute: func(ctx context.Context, input map[string]interface{}) (string, bool) {
+				text, err := agentPeerServiceProvider().peerTransferFileCall(ctx,
+					inputStringField(input, "source_device_id"),
+					inputStringField(input, "target_device_id"),
+					inputStringField(input, "source_path"))
 				if err != nil {
 					return agentPeerReadableError(err), true
 				}

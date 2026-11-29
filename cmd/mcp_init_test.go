@@ -18,7 +18,7 @@ func TestPeerMCPInitializeResultCarriesInstructions(t *testing.T) {
 	if !ok || strings.TrimSpace(instructions) == "" {
 		t.Fatal("initialize 响应缺 instructions 字段")
 	}
-	for _, want := range []string{"device_list", "peer_exec", "peer_fetch_file", "another device"} {
+	for _, want := range []string{"device_list", "peer_exec", "peer_transfer_file", "another device"} {
 		if !strings.Contains(instructions, want) {
 			t.Fatalf("instructions 应包含 %q, got: %s", want, instructions)
 		}

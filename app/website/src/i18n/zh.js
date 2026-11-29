@@ -736,6 +736,16 @@ export default {
   peerGates_rebindHint: '本机生效，换设备不同步；重新配对（换绑）后开关会回落为关闭，需重新开启。',
   peerGates_defaultFlipHint: '2026-11-26 起两项门禁默认开启；此前显式关闭过的设备会在服务端升级时一次性放开，之后以这里的开关为准。',
   peerGates_loadFailed: '读取失败',
+  peerGates_loadFailed: '读取失败',
+  peerGrants_title: '按设备授权',
+  peerGrants_desc: '逐台设备授权它对本机的互访能力:执行命令(exec)、拉取本机文件(fetch)、向本机推送文件(transfer)。',
+  peerGrants_transferBaselineHint: '「推送文件(transfer)」默认拒绝:勾选后该设备才能向本机收件箱写入文件;撤销后立即生效(含撤回在途传输)。',
+  peerGrants_scopeExec: '执行命令',
+  peerGrants_scopeFetch: '拉取文件',
+  peerGrants_scopeTransfer: '推送文件',
+  peerGrants_revoke: '撤销',
+  peerGrants_empty: '还没有对任何设备单独授权;相关能力跟随上方设备级开关。',
+  peerGrants_loadFailed: '授权读取失败',
   peerGates_saveFailed: '保存失败',
   // 界面偏好（从系统设置抽出）
   // MCP / 技能 全局开关（能力接入）

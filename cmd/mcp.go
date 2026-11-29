@@ -202,9 +202,11 @@ func peerMCPInitializeResult(protocolVersion string) map[string]interface{} {
 		"capabilities":    map[string]interface{}{"tools": map[string]interface{}{"listChanged": false}},
 		"serverInfo":      map[string]interface{}{"name": "aliang-peer", "version": version.Version},
 		"instructions": "Aliang cross-device toolset: this machine belongs to an Aliang account with other registered devices. " +
-			"When the user asks to run a command on, inspect, or fetch a file from another device or machine, " +
-			"call device_list FIRST to pick the device_id, then peer_exec / peer_fetch_file. " +
-			"Remote targets enforce their own peer-exec gates; failures are reported per call." +
+			"When the user asks to run a command on, inspect, or transfer a file to/from another device or machine, " +
+			"call device_list FIRST to pick the device_id, then peer_exec / peer_transfer_file. " +
+			"File transfers work in both directions (pull to this machine or send from it): provide exactly ONE of " +
+			"source_device_id / target_device_id to peer_transfer_file — the omitted side is this machine. " +
+			"Remote targets enforce their own peer gates; failures are reported per call." +
 			" To drive an AI run on this machine (start / poll / approve), use ai_run_start, ai_run_status, ai_run_approve — those require the device's AI control to be enabled, and only operate on sessions they created.",
 	}
 }
@@ -422,8 +424,45 @@ var peerMCPTools = []peerMCPTool{
 		},
 	},
 	{
+		// 统一互传入口(Phase 3 互传语义统一,2026-11-29):AI 只见「transfer
+		// (A→B)」单一语义,二选一、缺省侧=本机;fetch/push 二分从模型视野消失。
+		// 刻意不用 push/fetch 词根命名——「transfer」中性,与 scope 名、UI 文案、
+		// 审计事件同一词表。拒绝文案由 peerReasonReadable 保证可读、可行动但不
+		// 替属主写全操作路径(防注入 AI 拿到标准化索权话术)。
+		name: "peer_transfer_file",
+		description: "Transfer a file between two devices in this Aliang account, in either direction: " +
+			"pull a file from another device onto this machine, or send a file from this machine to " +
+			"another device. Provide exactly ONE of source_device_id / target_device_id — the omitted " +
+			"side is this machine. Transfers between two other devices are not supported. Each device's " +
+			"owner controls via per-caller grants whether others may read from it (source side) or " +
+			"write onto it (destination side); a denied request returns a specific reason — report the " +
+			"denial to the user and let the owner decide; do not retry. Returns a transfer_id " +
+			"immediately; completion and landing path arrive via transfer progress events.",
+		schema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"source_device_id":  map[string]interface{}{"type": "string", "description": "Device to copy FROM; omit when the file is on this machine"},
+				"target_device_id":  map[string]interface{}{"type": "string", "description": "Device to copy TO; omit when it should land on this machine"},
+				"source_path":       map[string]interface{}{"type": "string", "description": "Absolute path of the file on the source machine (its own local path when sending)"},
+			},
+			"required": []string{"source_path"},
+		},
+		timeoutMs: 60_000,
+		method:    http.MethodPost,
+		path:      "/api/agent/peer/transfer-file",
+		buildReq: func(args map[string]interface{}) interface{} {
+			return map[string]interface{}{
+				"source_device_id": peerMCPArgString(args, "source_device_id"),
+				"target_device_id": peerMCPArgString(args, "target_device_id"),
+				"source_path":      peerMCPArgString(args, "source_path"),
+			}
+		},
+	},
+	{
+		// deprecated 别名(Phase 3):schema 逐字保留、路径仍走旧 fetch 端点——
+		// 在飞会话/外部 stdio 消费方/既有 skills 零感;一个发布周期后退役。
 		name: "peer_fetch_file",
-		description: "Queue an asynchronous file fetch from another device into this machine's " +
+		description: "[deprecated: use peer_transfer_file] Queue an asynchronous file fetch from another device into this machine's " +
 			"transfer inbox. The source device must have peer fetch enabled. Returns a transfer_id; " +
 			"completion is delivered via transfer progress.",
 		schema: map[string]interface{}{

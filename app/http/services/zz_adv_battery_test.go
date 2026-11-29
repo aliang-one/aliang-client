@@ -50,7 +50,7 @@ func advRow(t *testing.T, s *storage.EndpointStore, id, name string, mut func(*c
 // 重新激活后,出口应原地复活。两批各自评审都没测过这条交互链。
 func TestAdvActivationMutexDisablesEgressRowThenResume(t *testing.T) {
 	svc, store := advHarness(t)
-	advRow(t, store, "adv-x", "adv-x", nil)                 // 将被设为出口
+	advRow(t, store, "adv-x", "adv-x", nil) // 将被设为出口
 	advRow(t, store, "adv-y", "adv-y", func(e *config.LLMEndpoint) { e.Priority = 60 })
 	advRow(t, store, "adv-z", "adv-z", func(e *config.LLMEndpoint) { e.Priority = 70 })
 

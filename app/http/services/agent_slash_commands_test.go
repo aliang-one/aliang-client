@@ -441,9 +441,9 @@ func TestClaudeBuiltinCommands(t *testing.T) {
 // 过滤——快照是 CLI 对自身命令面的上报，宿主基线不派生自它，不得被误杀。
 func TestFilterVerifiedClaudeCommandsKeepsBuiltins(t *testing.T) {
 	commands := []map[string]interface{}{
-		{"name": "compact", "scope": "builtin"},         // builtin：快照为空也保留
-		{"name": "custom-cmd", "scope": "project"},      // 自定义：不在快照里 → 剔除
-		{"name": "verified-cmd", "scope": "project"},    // 在快照里 → 保留
+		{"name": "compact", "scope": "builtin"},      // builtin：快照为空也保留
+		{"name": "custom-cmd", "scope": "project"},   // 自定义：不在快照里 → 剔除
+		{"name": "verified-cmd", "scope": "project"}, // 在快照里 → 保留
 	}
 	available := map[string]struct{}{"verified-cmd": {}}
 	got := filterVerifiedClaudeCommands(commands, available)

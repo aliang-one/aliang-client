@@ -46,11 +46,11 @@ func TestParseAgentAIApprovalModeSetMarker(t *testing.T) {
 
 func TestApprovalModeDecisionMatrix(t *testing.T) {
 	cases := []struct {
-		name  string
-		mode  string
-		in    policyDecision
-		tool  string
-		want  policyDecision
+		name string
+		mode string
+		in   policyDecision
+		tool string
+		want policyDecision
 	}{
 		{"默认_require", "", decisionRequireApproval, "", decisionRequireApproval},
 		{"默认_autoApprove", "", decisionAutoApprove, "", decisionAutoApprove},

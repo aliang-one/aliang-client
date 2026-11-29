@@ -9,11 +9,12 @@ import (
 // 是历史现状,勿「修正」)。
 func TestAgentPeerMCPBridgeToolNamesMapAgentcoreNames(t *testing.T) {
 	mapping := map[string]string{
-		"peer_exec":        AgentPeerToolEventExec,
-		"peer_fetch_file":  AgentPeerToolEventFetchFile,
-		"peer_device_info": AgentPeerToolEventDeviceInfo,
-		"peer_device_list": AgentPeerToolEventDeviceList,
-		"peer_device_note": AgentPeerToolEventDeviceNote,
+		"peer_exec":          AgentPeerToolEventExec,
+		"peer_fetch_file":    AgentPeerToolEventFetchFile,
+		"peer_transfer_file": AgentPeerToolEventTransferFile,
+		"peer_device_info":   AgentPeerToolEventDeviceInfo,
+		"peer_device_list":   AgentPeerToolEventDeviceList,
+		"peer_device_note":   AgentPeerToolEventDeviceNote,
 	}
 	defs := agentPeerMCPBridgeTools()
 	if len(defs) != len(mapping) {

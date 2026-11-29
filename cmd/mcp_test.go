@@ -143,13 +143,14 @@ func TestPeerMCPToolsList_HasNinePeerToolsAndThreeAIMCPTools(t *testing.T) {
 	}
 	result, _ := resp["result"].(map[string]interface{})
 	tools, _ := result["tools"].([]interface{})
-	// 9 peer（含 mesh 诊断读面四件）+ 4 listener_*（监听器批 2026-11-21）
+	// 10 peer（含 mesh 诊断读面四件 + peer_transfer_file;peer_fetch_file 转
+	// deprecated 别名保留，2026-11-29 Phase 3）+ 4 listener_*（监听器批 2026-11-21）
 	// + 3 ai_run_*（门控默认开）。
-	if len(tools) != 16 {
-		t.Fatalf("tools = %d, want 16", len(tools))
+	if len(tools) != 17 {
+		t.Fatalf("tools = %d, want 17", len(tools))
 	}
 	want := map[string]bool{
-		"peer_exec": false, "peer_fetch_file": false, "device_list": false, "device_info": false, "device_note": false,
+		"peer_exec": false, "peer_fetch_file": false, "peer_transfer_file": false, "device_list": false, "device_info": false, "device_note": false,
 		"mesh_readiness": false, "mesh_identity": false, "mesh_stun_probe": false, "mesh_lan_candidates": false,
 		"listener_create": false, "listener_list": false, "listener_update": false, "listener_delete": false,
 		"ai_run_start": false, "ai_run_status": false, "ai_run_approve": false,
@@ -386,13 +387,14 @@ func TestPeerMCPCall_LargeResultWithin4MiBCap(t *testing.T) {
 func TestPeerMCPToolNamesMapBridgeNames(t *testing.T) {
 	// bridge 名(services/agent_ai_tool_ask_peer.go)
 	bridgeNames := map[string]bool{
-		"peer_exec": true, "peer_fetch_file": true, "peer_device_info": true,
+		"peer_exec": true, "peer_fetch_file": true, "peer_transfer_file": true, "peer_device_info": true,
 		"peer_device_list": true, "peer_device_note": true,
 	}
 	// stdio 名 → bridge 名(历史映射)
 	mapping := map[string]string{
-		"peer_exec":       "peer_exec",
-		"peer_fetch_file": "peer_fetch_file",
+		"peer_exec":          "peer_exec",
+		"peer_fetch_file":    "peer_fetch_file",
+		"peer_transfer_file": "peer_transfer_file",
 		"device_info":     "peer_device_info",
 		"device_list":     "peer_device_list",
 		"device_note":     "peer_device_note",
@@ -479,7 +481,7 @@ func TestAIMCPToolsListGateOff(t *testing.T) {
 			t.Fatalf("gate off 仍列出 %q", name)
 		}
 	}
-	for _, name := range []string{"peer_exec", "peer_fetch_file", "device_list", "device_info", "device_note"} {
+	for _, name := range []string{"peer_exec", "peer_fetch_file", "peer_transfer_file", "device_list", "device_info", "device_note"} {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("gate off 误伤 peer 工具 %q", name)
 		}

@@ -70,9 +70,10 @@ func TestAgentCoreSubagentBridgeImplementsHintAndParallel(t *testing.T) {
 func TestAgentCorePeerExecBridgeTimeoutHint(t *testing.T) {
 	m := &agentAIManager{coreJournal: newAgentCoreJournal(t.TempDir())}
 	tools := m.agentCorePeerTools(agentAIRun{sessionID: "s-hint"})
-	// 5 peer 互访 + 4 mesh 诊断读面(读面批 2026-11-20 同车注入)。
-	if len(tools) != 9 {
-		t.Fatalf("peer tools = %d, want 9", len(tools))
+	// 6 peer 互访(Phase 3 统一互传 peer.transfer_file 加一,2026-11-29)
+	// + 4 mesh 诊断读面(读面批 2026-11-20 同车注入)。
+	if len(tools) != 10 {
+		t.Fatalf("peer tools = %d, want 10", len(tools))
 	}
 	found := false
 	for _, tool := range tools {

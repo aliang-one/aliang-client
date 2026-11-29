@@ -30,25 +30,6 @@ func agentTransferServerURL(path string) string {
 	return strings.TrimRight(cfg.AgentBaseURL(), "/") + path
 }
 
-// CreateTransferViaServer 本地触发端点（POST /api/agent/transfers，D13）的
-// 转发底座：仪表盘请求体原样投给 PhoneServer POST /api/transfers，设备 JWT
-// 由 callAgentServer 注入。路径解析/类型/能力位校验全在服务端与两端 agent。
-//
-// 出站头修正（2026-10-30 起本地互传功能性死亡）：body 带 target_device_id
-// （人工互传，与设备自动互传区分）时不得附加 X-Aliang-Device-ID——云端形状
-// 围栏对「带设备头+target_device_id」必 400 device_fetch_target_forbidden。
-// 服务端人工互传分支只验 JWT 属主，设备头非必需；其它调用方一律带设备头。
-func (s *AgentService) CreateTransferViaServer(payload map[string]interface{}) ([]byte, error) {
-	if s == nil {
-		return nil, errors.New("agent service unavailable")
-	}
-	var opts agentCallOptions
-	if target, ok := payload["target_device_id"].(string); ok && strings.TrimSpace(target) != "" {
-		opts.omitDeviceIDHeader = true
-	}
-	return s.callAgentServerOpts(http.MethodPost, agentTransferServerURL("/api/transfers"), payload, effectiveAgentRegisterAuthHeader(""), opts)
-}
-
 // --------------------------------------------------------------------------
 // inbox 拉取：WS 重连（agent.registered 臂）+ 每小时低频定时
 // --------------------------------------------------------------------------
