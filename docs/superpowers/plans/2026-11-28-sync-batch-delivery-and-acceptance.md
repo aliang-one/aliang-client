@@ -793,3 +793,26 @@ mesh: no SSH transport to dev-78671e4e
   轮询而不是让用户再点。
 - 两个方向只验了 0.196→222.1（222.1 的 56431 是 `*` 绑定；0.196 的 56431 只绑回环，
   反向不通）。
+
+### 9.9 Windows 身份分裂（新 DEBT-13，2026-11-29 真机发现）
+
+**现象**：Windows 上 `alianggate` 服务以 LocalSystem 跑 `aliang.exe core`，状态目录
+`C:\ProgramData\Aliang\`；用户会话跑 `aliang.exe start`（user-agent），状态目录
+`C:\Users\<user>\.aliang\`。两份 `device_identity.json` 各自独立生成，**device_id 不同**。
+
+**后果**：注册（登录→register）发生在用户会话那份，所以平台上登记的是用户态
+device_id；但 mesh/roster/bridge/egress 全在 core，core 用的是 ProgramData 那份
+未注册身份——roster 拉取 404 `device_not_found`、自动批准永远不触发、beacon
+广播的 device_id 和平台对不上。
+
+**验证时的绕路**：把用户态 `device_identity.json` + `agent_state.json` 复制到
+ProgramData（原文件备份为 `.bak-dev6480`），core 重启后 roster 通、自动批准通。
+`dev-6480f6bc` 从未注册过，覆盖零损失。**当前 0.196 保留此状态。**
+
+**根治方向**（任选，都是独立工单）：
+1. core 与 user-agent 共用一份 device identity（路径按安装期固定，不按用户 profile）
+2. core 启动时从注册态（用户态 agent_state）取 device_id，不从 ProgramData 的 identity
+3. 安装器/服务首次启动时把用户态 identity 迁到 ProgramData 并锁死
+
+**验收**：Windows 新装 + 登录注册后，`mesh/status` 的 `device_id` 与平台 `devices`
+表登记的一致；roster 拉取 200；搭桥能自动批准。
