@@ -547,3 +547,49 @@ env 常量 + 子进程 spawn 处传 env。
 调用方，再改成拒绝。这样不会因为漏改某个调用方导致功能静默失效。
 
 此方案尚未实施，等确认后开工。
+
+## 9. 对抗验证的复核（2026-11-29）
+
+外部对抗验证（64 个 agent + 人工复核）指出：我此前声称的「NET-01 ②⑤ 做完并
+上线」**不成立**。核心指控是守卫装在 `ReRegisterIfUserIdentityChanged` 里，
+而那个函数自 7 月进程拆分后零生产调用——等于没交付。
+
+我复核后确认这个指控成立，并发现报告本身也有一处没说清楚。
+
+### 9.1 指控成立
+
+`ReRegisterIfUserIdentityChanged` 确实是死函数。我当时用 grep 找到它就以为
+找到了换绑链路，没有追它的调用者。真实链路是
+`registerAndSyncLockedWithAuthorization` → 发 register，那里没有任何闸。
+
+修复批（`245e6a39`）把闸装到了真实入口：`rebindGateLocked` 在发 register
+**之前**拦截，跨账号返回 `errRebindPending` 哨兵。`ConfirmRebind` 改成两阶段
+批准——阶段一只落 `PendingRebindApproved=true`，阶段二由 pending 账号本人下次
+sync 消费批准完成切换，避免「属主批准后 pending 账号仍能自己触发切换」。
+
+12 个换绑用例，关键的三个：`CrossAccountSyncPendsWithoutRegister`（断言
+register 端点没被调用）、`PendingAccountCannotSelfApprove`、
+`ThirdAccountRewritesPendingAndRevokesApproval`。
+
+### 9.2 报告没说清楚的
+
+报告说修复「双双落地」，但 `245e6a39` **不在任何 tag 里**。代码在主干，从未
+发布——线上两台机器（`222.1` v1.1.154 = `ae71d9c`、`0.196` v1.1.156-local =
+`4adcea6`）跑的都是**早于修复**的版本，换绑保护仍是坏的。
+
+「落地」指的是代码进主干，不是上线。这两件事差一个 tag + 一次 CI + 一次
+滚动更新。
+
+### 9.3 本轮做了什么
+
+- 推 PhoneServer 主干（`0fa06c0..9f0a861`，4 个提交，此前未推）
+- 打 `v1.1.157`，含 `245e6a39`（换绑守卫）与 `870ef290`（SSH bare 回环闸）
+- 部署 PhoneServer `grants-r2`（peer_grants 生命周期四缺陷修复）
+- 全量门禁 18 个包零失败——报告承认的 services flake 这次没出现，说明夹具
+  稳定化生效
+
+### 9.4 待办
+
+- v1.1.157 CI 通过后升级 `222.1` 与 `0.196`，两台才真正受保护
+- 报告列的三债待拍板：陈旧 pending 不清 / 落盘失败丢终态帧 / logout 后首注册语义
+- 报告承认的盲区：完备性批评家被 429 打断未跑成；iOS 版本无核验路径
