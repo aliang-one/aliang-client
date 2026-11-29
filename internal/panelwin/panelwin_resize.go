@@ -1,5 +1,7 @@
 package panelwin
 
+import "math"
+
 // panelwin_resize.go — 高度自适应的窗口矩形解算(评审增益批必修 3):把
 // applyHeight(panelwin_windows.go)的几何计算抽成纯函数表驱动钉死,先例同
 // panelwin_reanchor.go——公式错误在纯函数测试上必红,不依赖窗口/系统 API,
@@ -23,7 +25,11 @@ const (
 // 新逻辑高/scale/锚定边/工作区高,返回新矩形(物理 px)。
 //
 // 规则(评审定稿):
-//   - 物理高 = logicalH×scale,先过 min=resizeMinLogicalH×scale 兜底;
+//   - 物理高 = logicalH×scale 向上取整——int() 向零截断会把奇数内容高
+//     ×1.5 的 .5 抹掉,视口比内容矮 ≤1 逻辑 px,Chromium 立即给出 body 级
+//     垂直滚动条,并因滚动条占宽连锁出水平滚动条(2026-11-28 0.196 实机
+//     走查「侧边+底部双滑条」根因)。Ceil 让视口永不矮于内容,多出的
+//     ≤1 物理像素不可见;min 兜底同口径取整;
 //   - SideTop:顶边固定向下生长(y 不变);workH>0(主屏工作区物理高已知,
 //     0=采样失败/未知则不钳)时钳 y+h≤workH-resizeScreenGap,钳后 ≤0
 //     (面板已在工作区外)保持原矩形;
@@ -34,11 +40,11 @@ const (
 //
 // x/w 恒直通(resize 协议只带高度;宽度自适应不在范围)。
 func resizeWindowRect(curX, curY, curW, curH int, logicalH float64, scale float64, side Side, workH int) (x, y, w, h int) {
-	newH := int(logicalH * scale)
+	newH := int(math.Ceil(logicalH * scale))
 	if newH <= 0 {
 		return curX, curY, curW, curH // 换算不出正物理高:整窗不动
 	}
-	if minH := int(float64(resizeMinLogicalH) * scale); newH < minH {
+	if minH := int(math.Ceil(float64(resizeMinLogicalH) * scale)); newH < minH {
 		newH = minH
 	}
 	switch side {

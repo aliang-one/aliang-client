@@ -67,12 +67,28 @@ html.hosted body {
   background: transparent !important;
 }
 
+/* ---- 滚动收容(2026-11-28 0.196 走查「侧边+底部双滑条」兜底) ----
+   壳层物理高已 Ceil(视口永不矮于内容),此处再钉一层:页面级
+   (html/body)永不滚——任何 ±1px 视口差都不再出 body 滚动条;超高
+   clamp 场景(内容>屏幕可用高)由 .panel 容器内滚兜住可用性。滚动条
+   只在真需要时出现且收窄成 6px 淡色圆角,不再有系统默认 17px 粗条。 */
+html,
+body {
+  overflow: hidden;
+}
+
 /* ---- 面板容器(mockup .panel 原值) ---- */
 .panel {
   width: var(--panel-width);
   margin: 0 auto;
   border-radius: var(--panel-radius);
-  overflow: hidden;
+  /* 横向恒裁剪(圆角+内容不超宽);纵向改为容器内滚——壳把窗高钳到屏幕
+     可用高时,超高内容在面板内部滚而不是撑出 body 滚动条(见上方
+     「滚动收容」注释)。 */
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-muted) transparent;
   background: var(--panel-bg);
   backdrop-filter: blur(28px) saturate(1.4);
   -webkit-backdrop-filter: blur(28px) saturate(1.4);
@@ -83,6 +99,21 @@ html.hosted body {
   color: var(--text-main);
   font-size: 13px;
   user-select: none;
+}
+
+/* Chromium 腿(WebView2)的细滚条:6px 圆角淡色,贴边不抢视觉。 */
+.panel::-webkit-scrollbar {
+  width: 6px;
+}
+.panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+.panel::-webkit-scrollbar-thumb {
+  background: var(--sep);
+  border-radius: 3px;
+}
+.panel::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
 }
 
 /* 分隔线(mockup .sep 原值)——六区块之间的水平缝。 */

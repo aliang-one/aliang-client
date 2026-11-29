@@ -89,6 +89,15 @@ func TestResizeWindowRect(t *testing.T) {
 			wantX: 10, wantY: 25, wantW: 340, wantH: 1000,
 		},
 		{
+			name: "奇数高×1.5 Ceil:视口永不矮于内容",
+			curX: 10, curY: 400, curW: 340, curH: 765,
+			logicalH: 501, scale: 1.5, side: SideBottom, workH: 1440,
+			// 501×1.5=751.5——旧 int() 截断得 751,视口比内容矮 1/3 逻辑 px,
+			// body 垂直滚动条出现并连锁水平滚动条(0.196 双滑条根因);
+			// Ceil 得 752:y = 1165-752 = 413
+			wantX: 10, wantY: 413, wantW: 340, wantH: 752,
+		},
+		{
 			name: "min 钳×scale:240×1.25=300",
 			curX: 10, curY: 400, curW: 340, curH: 625,
 			logicalH: 100, scale: 1.25, side: SideBottom, workH: 1740,
