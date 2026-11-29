@@ -744,6 +744,19 @@ core，所以 **Windows 的 mesh 身份永远不在 roster 里**——自动批�
 404。验证时把用户态 identity/state 复制到 ProgramData 才跑通。根治要么 core 与 user-agent
 共用一份身份，要么 core 的 device_id 从注册态取。
 
+**数据面（NET-02 验收②）——第四轮修通**
+
+`a2d393ec`（v1.1.166-local）：`sshIngressPortForRuntime` 在代理没开时把跟随口回退到
+专用口 56442；beacon 加 `ssh_port`（本机 SSH 入口实际口）；C 侧 `peers.lan_addrs`
+端口优先用它。
+
+真机结果：222.1 升级后 `*:56442` 监听、日志 `dedicated listener on [::]:56442`；
+0.196 重新 apply 后 `peers: dev-78671e4e@172.16.222.1:56442`；B 的 56442 上出现两条
+来自 `172.16.0.196` 的 ESTAB；C 的 `carriers.lan_ok` 从 0 涨到 5，`last_failure_at`
+停在 peers 更新前，之后零失败。**C 的平台流量（roster 拉取等）已实际经 B 出网。**
+
+以下是修复前的定谳记录，保留作根因说明：
+
 **数据面（NET-02 验收②）阻塞——结构性，非本批能修**
 
 C 的 `fallback.enable=true` 后 egress 委托门翻开（日志 `egress delegate gate state
@@ -774,7 +787,8 @@ mesh: no SSH transport to dev-78671e4e
 
 **仍未验的**
 
-- 数据面（见上）。
+- AI 请求（LLM 调用）经 B 出网——只验了平台自身流量；AI 请求走 endpoint 层，
+  要确认它也过 `platformDialContext` 的委托门。
 - C 侧现在要 apply 两次才完成（第一次 pending，批准后第二次 approved）。前端应自动
   轮询而不是让用户再点。
 - 两个方向只验了 0.196→222.1（222.1 的 56431 是 `*` 绑定；0.196 的 56431 只绑回环，
