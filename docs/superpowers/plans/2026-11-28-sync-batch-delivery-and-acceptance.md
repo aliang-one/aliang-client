@@ -637,15 +637,23 @@ D4 用户拍板「远程仪表盘只读」，④ 的出厂语义据此落地：�
 账号有效 JWT，这在 NET-01「同账号互访、跨账号拒绝」的信任域内。报告未给具体
 攻击路径。
 
-**存量失败，与本批无关，记入待办**
+**存量失败，顺手修掉**
 
 - Go `app/http/services` 7 个 endpoint resolver 用例在 master 基线同样失败：
-  `6741a064`（endpoint 对抗 P0 七刀）加了 `egress_kernel` 事务约束，没同步
-  这 7 个夹具。属并行会话遗留。
-- PhoneServer 全量 423 文件 / 3735 用例，本批修掉 2 个存量失败后零失败。
+  `6741a064`（endpoint 对抗 P0 七刀）把 `egress_kernel` 唯一写入口收口到
+  `SetEgressKernel` 事务，Create 见标记直接拒；`createEndpoint` 夹具仍带标记
+  Create。v1.1.158 CI 因此挂掉、发布被 skip。`2e6290be` 夹具改为「清标记
+  Create → SetEgressKernel」，services 整包 266s 全绿。
+- PhoneServer `tool-registry-service-events` 的 `stubDb` 缺
+  `deletePeerGrantsForDevice`（grants-r2 漏补），2 用例 "not a function"，随
+  `ac7e722` 修掉。
 
 **上线**
 
 - PhoneServer `readonly-r1` 已滚动上线（1/1），启动期 18s PG lock timeout 为
-  双 pod 并存时启动批量 flush 争锁，`04:11:00` 自愈。
-- Go v1.1.158 CI 跑完后升级 `222.1` 与 `0.196`。
+  双 pod 并存时启动批量 flush 争锁，`04:11:00` 自愈。清单同步 `5621494`。
+- Go v1.1.158 CI 挂（endpoint 夹具）→ 修夹具打 v1.1.159，CI 过、9 资产发布。
+- `222.1`（Linux）与 `0.196`（Windows）均已升到 v1.1.159，
+  `registered=true remote_connected=true sync_status=online last_bound_user=id:1`。
+  Windows 覆盖二进制要先 `sc config start= disabled` 再杀进程，否则服务自动
+  重启抢回文件句柄。
