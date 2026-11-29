@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -13,8 +14,14 @@ import (
 
 	"aliang.one/nursorgate/app/http/common"
 	"aliang.one/nursorgate/app/http/middleware"
+	"aliang.one/nursorgate/app/http/services"
 	"aliang.one/nursorgate/app/mesh/lanbeacon"
+	"aliang.one/nursorgate/common/logger"
 )
+
+// BridgeRequest 领域类型住在 services 包(避免 handlers↔services 循环依赖);
+// 这里保留别名让 acceptor 代码读起来不变。
+type BridgeRequest = services.BridgeRequest
 
 // 搭桥请求 B 侧接收端(NET-02 优化 A 第二步)。
 //
@@ -26,16 +33,6 @@ import (
 // 队列与授权表本批只驻内存(进程重启即清);落盘与 authorized_keys 自动钉扎
 // 是下一步(优化 A 第三步),这里先把判定与生命周期钉死。
 
-// BridgeRequest 一条到达的搭桥请求(验签通过后的规范化形态)。
-type BridgeRequest struct {
-	DeviceID   string    `json:"device_id"`
-	MeshPubKey string    `json:"mesh_pub_key"`
-	Name       string    `json:"name"`
-	Scopes     []string  `json:"scopes"`
-	Auto       bool      `json:"auto"`  // true=同账号自动批准
-	State      string    `json:"state"` // pending | approved | rejected
-	ReceivedAt time.Time `json:"received_at"`
-}
 
 // BridgeAcceptor 驻内存的搭桥请求台账。零值不可用,经 NewBridgeAcceptor 构造。
 type BridgeAcceptor struct {
@@ -47,6 +44,11 @@ type BridgeAcceptor struct {
 	order      []string
 	maxPending int
 	pendingTTL time.Duration
+	// onApprove 批准(含自动批准)后的钩子:装配层注入「钉扎」逻辑——把 C 的
+	// 公钥写进 mesh_authorized_keys、确保 forward_enable=true。nil=不钉扎
+	// (测试/未装配)。钩子失败不回滚批准状态:批准是用户意图,钉扎是机械
+	// 动作,失败留日志由用户在组网页重试,不把「已批准」伪造成「未批准」。
+	onApprove func(req BridgeRequest) error
 }
 
 const (
@@ -145,6 +147,7 @@ func (a *BridgeAcceptor) Ingest(body []byte, remoteAddr string) (*BridgeRequest,
 	if prev, ok := a.byDevice[req.DeviceID]; ok {
 		// 同设备重发:覆盖旧条目,保持队列位置。
 		*prev = *br
+		a.fireApproveLocked(br)
 		return br, nil
 	}
 	if !auto {
@@ -160,8 +163,23 @@ func (a *BridgeAcceptor) Ingest(body []byte, remoteAddr string) (*BridgeRequest,
 	}
 	a.byDevice[req.DeviceID] = br
 	a.order = append(a.order, req.DeviceID)
+	a.fireApproveLocked(br)
 	return br, nil
 }
+
+// fireApproveLocked 批准即触发钉扎钩子(锁内调用——钩子只做配置写入,
+// 不回探 acceptor,无递归加锁风险)。失败只记日志:见 onApprove 字段注。
+func (a *BridgeAcceptor) fireApproveLocked(br *BridgeRequest) {
+	if br.State != bridgeStateApproved || a.onApprove == nil {
+		return
+	}
+	if err := a.onApprove(*br); err != nil {
+		logger.Warn(fmt.Sprintf("[MESH-BRIDGE] pin_after_approve_failed device=%s error=%v", br.DeviceID, err))
+	}
+}
+
+// SetOnApprove 装配批准钩子。须在开始接收请求前调用(非并发安全)。
+func (a *BridgeAcceptor) SetOnApprove(fn func(BridgeRequest) error) { a.onApprove = fn }
 
 // evictLocked 清掉过期 pending。approved/rejected 不按 TTL 清——它们是
 // 用户已表态的结果,留着供仪表盘回看,直到被同设备新请求覆盖。
@@ -196,6 +214,7 @@ func (a *BridgeAcceptor) Decide(deviceID string, approve bool) (*BridgeRequest, 
 	}
 	if approve {
 		r.State = bridgeStateApproved
+		a.fireApproveLocked(r)
 	} else {
 		r.State = bridgeStateRejected
 	}

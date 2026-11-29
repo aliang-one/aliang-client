@@ -60,8 +60,19 @@ func NewMeshHandler() *MeshHandler {
 		lanRunning: tunnel.MeshLANRunning,
 		rosterSync: services.MeshRosterSyncStatus,
 		// 搭桥请求接收端(NET-02 优化 A):同账号判定用本机账号哈希。
-		bridge: NewBridgeAcceptor(tunnel.MeshAccountHash),
+		bridge: newBridgeAcceptorWithPinner(),
 	}
+}
+
+// newBridgeAcceptorWithPinner 构造接收端并接上批准钩子。钩子延迟到真正
+// 批准时才构造 BridgePinner——routes 构造期 CustomerConfigService 可能
+// 尚未就绪,不能在 NewMeshHandler 里直接解引用。
+func newBridgeAcceptorWithPinner() *BridgeAcceptor {
+	a := NewBridgeAcceptor(tunnel.MeshAccountHash)
+	a.SetOnApprove(func(req services.BridgeRequest) error {
+		return services.NewBridgePinner(nil).Pin(req)
+	})
+	return a
 }
 
 // lanPeersResponse GET /api/mesh/lan_peers 的 data 载荷。
