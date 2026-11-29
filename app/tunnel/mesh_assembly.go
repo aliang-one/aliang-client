@@ -346,6 +346,10 @@ var (
 	meshAccountHashAt   time.Time
 )
 
+// MeshAccountHash 导出形态:本机登录账号哈希(sha256 截断,未登录为空)。
+// 搭桥请求接收端(handlers.BridgeAcceptor)用它判「同账号自动批准」。
+func MeshAccountHash() string { return meshAccountHashProvider() }
+
 func meshAccountHashProvider() string {
 	meshAccountHashMu.Lock()
 	defer meshAccountHashMu.Unlock()

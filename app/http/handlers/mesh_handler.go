@@ -31,7 +31,16 @@ type MeshHandler struct {
 	beaconRunning func() bool
 	lanRunning    func() bool
 	rosterSync    func() services.MeshRosterSyncSnapshot
+
+	// bridge 搭桥请求接收端(NET-02 优化 A)。nil=未装配,相关端点返回 503。
+	bridge *BridgeAcceptor
 }
+
+// Bridge 返回接收端(装配层在 boot 时 Set);nil 表示未装配。
+func (h *MeshHandler) Bridge() *BridgeAcceptor { return h.bridge }
+
+// SetBridge 装配接收端。幂等覆盖。
+func (h *MeshHandler) SetBridge(a *BridgeAcceptor) { h.bridge = a }
 
 // NewMeshHandler 构造 handler,候选源钉 lanbeacon.Default()(取调用时值,
 // 组装层可后注册/清空);其余缝钉生产单例。
@@ -50,6 +59,8 @@ func NewMeshHandler() *MeshHandler {
 		},
 		lanRunning: tunnel.MeshLANRunning,
 		rosterSync: services.MeshRosterSyncStatus,
+		// 搭桥请求接收端(NET-02 优化 A):同账号判定用本机账号哈希。
+		bridge: NewBridgeAcceptor(tunnel.MeshAccountHash),
 	}
 }
 

@@ -468,6 +468,11 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	// 三态/beacon 计数+候选/载体五桶/出口委托/打洞 classify+sessions(含
 	// memo),全只读零活探测,AI 组网诊断面单点数据源。
 	register("/api/mesh/diag", h.MeshDiag.HandleDiag, http.MethodGet)
+	// 搭桥请求(NET-02 优化 A):request 是局域网面(凭据=帧签名,不走
+	// dashboard session);decide/list 是 B 侧管理面(回环或 session)。
+	register("/api/mesh/bridge/request", h.Mesh.HandleBridgeRequest, http.MethodPost)
+	register("/api/mesh/bridge/decide", h.Mesh.HandleBridgeDecide, http.MethodPost)
+	register("/api/mesh/bridge/requests", h.Mesh.HandleBridgeList, http.MethodGet)
 	// mesh 身份一致性(组网诊断读面批 Task 6):四源只读比对(state/identity
 	// 常驻文件/beacon 广播 self/roster 本机条目),双身份脑裂一眼可见。
 	register("/api/mesh/identity", h.MeshDiag.HandleIdentity, http.MethodGet)

@@ -1,0 +1,201 @@
+package handlers
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	gossh "golang.org/x/crypto/ssh"
+
+	"aliang.one/nursorgate/app/mesh/lanbeacon"
+	sshin "aliang.one/nursorgate/inbound/ssh"
+)
+
+type bridgeTestPeer struct {
+	key     *sshin.GeneratedIngressKey
+	pub     gossh.PublicKey
+	pubLine string
+}
+
+func newBridgeTestPeer(t *testing.T) *bridgeTestPeer {
+	t.Helper()
+	key, err := sshin.GenerateIngressKey()
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(key.PublicKey))
+	if err != nil {
+		t.Fatalf("parse pub: %v", err)
+	}
+	return &bridgeTestPeer{key: key, pub: pub, pubLine: string(bytes.TrimSpace(gossh.MarshalAuthorizedKey(pub)))}
+}
+
+// signedBody 造一条带签名的请求体。
+func (p *bridgeTestPeer) signedBody(t *testing.T, devID, accountHash string, scopes []string, ts int64) []byte {
+	t.Helper()
+	sig, err := lanbeacon.SignBridgeRequest(p.key.PrivateKey, lanbeacon.BridgeRequestFields{
+		DeviceID: devID, MeshPubKey: p.pubLine, AccountHash: accountHash, Name: "dev-" + devID, Scopes: scopes, TS: ts,
+	})
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"device_id": devID, "mesh_pub_key": p.pubLine, "account_hash": accountHash,
+		"name": "dev-" + devID, "scopes": scopes, "ts": ts, "sig": sig,
+	})
+	return body
+}
+
+func newBridgeTestHandler(t *testing.T, ownHash string, now *time.Time) (*MeshHandler, *BridgeAcceptor) {
+	t.Helper()
+	h := &MeshHandler{}
+	a := NewBridgeAcceptor(func() string { return ownHash })
+	if now != nil {
+		a.now = func() time.Time { return *now }
+	}
+	h.SetBridge(a)
+	return h, a
+}
+
+func postBridge(t *testing.T, h *MeshHandler, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/mesh/bridge/request", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.HandleBridgeRequest(rec, req)
+	return rec
+}
+
+func TestBridgeRequestSameAccountAutoApproves(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	h, a := newBridgeTestHandler(t, "hash-own", nil)
+	rec := postBridge(t, h, peer.signedBody(t, "dev-c", "hash-own", []string{"egress"}, time.Now().Unix()))
+	if rec.Code != 200 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			State string `json:"state"`
+			Auto  bool   `json:"auto"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Data.State != "approved" || !resp.Data.Auto {
+		t.Fatalf("same account must auto-approve: state=%q auto=%v", resp.Data.State, resp.Data.Auto)
+	}
+	if a.Pending() != 0 {
+		t.Fatalf("auto-approved must not sit in pending: %d", a.Pending())
+	}
+}
+
+func TestBridgeRequestOtherAccountPendsUntilDecided(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	h, a := newBridgeTestHandler(t, "hash-own", nil)
+	rec := postBridge(t, h, peer.signedBody(t, "dev-x", "hash-other", []string{"egress"}, time.Now().Unix()))
+	if rec.Code != 200 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if a.Pending() != 1 {
+		t.Fatalf("other account must pend: pending=%d", a.Pending())
+	}
+	// 仪表盘批准。
+	if _, err := a.Decide("dev-x", true); err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	if a.Pending() != 0 {
+		t.Fatalf("after approve pending=%d, want 0", a.Pending())
+	}
+	for _, r := range a.List() {
+		if r.DeviceID == "dev-x" && r.State != "approved" {
+			t.Fatalf("dev-x state=%q, want approved", r.State)
+		}
+	}
+	// 重复表态:已不是 pending,必须报错。
+	if _, err := a.Decide("dev-x", true); err == nil {
+		t.Fatal("second decide on resolved request must fail")
+	}
+}
+
+func TestBridgeRequestRejectKeepsRecord(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	_, a := newBridgeTestHandler(t, "hash-own", nil)
+	if _, err := a.Ingest(peer.signedBody(t, "dev-x", "hash-other", []string{"peer"}, time.Now().Unix()), "127.0.0.1:1"); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if _, err := a.Decide("dev-x", false); err != nil {
+		t.Fatalf("decide reject: %v", err)
+	}
+	for _, r := range a.List() {
+		if r.DeviceID == "dev-x" && r.State != "rejected" {
+			t.Fatalf("dev-x state=%q, want rejected", r.State)
+		}
+	}
+}
+
+func TestBridgeRequestForgedSignatureRejected(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	h, _ := newBridgeTestHandler(t, "hash-own", nil)
+	body := peer.signedBody(t, "dev-c", "hash-own", []string{"egress"}, time.Now().Unix())
+	// 篡改 scopes 但保留原签名。
+	var m map[string]any
+	_ = json.Unmarshal(body, &m)
+	m["scopes"] = []string{"egress", "peer"}
+	forged, _ := json.Marshal(m)
+	rec := postBridge(t, h, forged)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("forged scopes status=%d, want 403", rec.Code)
+	}
+}
+
+func TestBridgeRequestReplayRejected(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	h, _ := newBridgeTestHandler(t, "hash-own", nil)
+	body := peer.signedBody(t, "dev-c", "hash-own", []string{"egress"}, time.Now().Unix())
+	if rec := postBridge(t, h, body); rec.Code != 200 {
+		t.Fatalf("first status=%d", rec.Code)
+	}
+	if rec := postBridge(t, h, body); rec.Code != http.StatusForbidden {
+		t.Fatalf("replay status=%d, want 403", rec.Code)
+	}
+}
+
+func TestBridgeRequestQueueFullAndExpiry(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	now := time.Now()
+	_, a := newBridgeTestHandler(t, "hash-own", &now)
+	a.maxPending = 2
+	for i, id := range []string{"dev-1", "dev-2"} {
+		if _, err := a.Ingest(peer.signedBody(t, id, "hash-other", []string{"egress"}, now.Unix()), ""); err != nil {
+			t.Fatalf("ingest %d: %v", i, err)
+		}
+	}
+	if _, err := a.Ingest(peer.signedBody(t, "dev-3", "hash-other", []string{"egress"}, now.Unix()), ""); err == nil {
+		t.Fatal("third pending must hit queue limit")
+	}
+	// 推进 11 分钟:两条 pending 过期清退。
+	later := now.Add(11 * time.Minute)
+	a.now = func() time.Time { return later }
+	if a.Pending() != 0 {
+		t.Fatalf("expired pending must be evicted: %d", a.Pending())
+	}
+}
+
+func TestBridgeDecideAndListRequireOwnerSession(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	h, _ := newBridgeTestHandler(t, "hash-own", nil)
+	if _, err := h.bridge.Ingest(peer.signedBody(t, "dev-x", "hash-other", []string{"egress"}, time.Now().Unix()), ""); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	// 非回环且无 session:401。
+	req := httptest.NewRequest(http.MethodPost, "/api/mesh/bridge/decide", bytes.NewReader([]byte(`{"device_id":"dev-x","approve":true}`)))
+	req.RemoteAddr = "10.0.0.9:1234"
+	rec := httptest.NewRecorder()
+	h.HandleBridgeDecide(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("non-loopback decide status=%d, want 401", rec.Code)
+	}
+}
