@@ -223,7 +223,11 @@ func (m *agentAIManager) steer(msg map[string]interface{}, writeJSON agentTermin
 	}
 
 	m.mu.Lock()
-	session.history = append(session.history, agentAIMessage{
+	// 插话只做 messageID 精确去重（不做相邻同文折叠）：「继续」「继续」连发
+	// 两针是合法插话模式，按内容吞等于静默丢插话（appendSteerHistoryLocked
+	// 注释）。缺 id 的插话已被 resolveAgentAIUserMessageID 铸成唯一 id，精确
+	// 去重天然命中重发帧。
+	appendSteerHistoryLocked(session, agentAIMessage{
 		Role:      "user",
 		MessageID: messageID,
 		Content:   content,
@@ -309,7 +313,8 @@ func (m *agentAIManager) steerTUITurn(session *agentAISession, plan tuiTurnPlan,
 		return
 	}
 	m.mu.Lock()
-	session.history = append(session.history, agentAIMessage{
+	// 同上（appendSteerHistoryLocked）：插话不折叠相邻同文，仅 messageID 去重。
+	appendSteerHistoryLocked(session, agentAIMessage{
 		Role: "user", MessageID: messageID, Content: content, CreatedAt: time.Now().UTC(),
 	})
 	m.mu.Unlock()

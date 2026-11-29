@@ -58,7 +58,10 @@ func (m *agentAIManager) runUserMessage(session *agentAISession, runID, messageI
 	nativeCompact := agentAINativeCompactTurn(content, provider, resumeSessionID)
 	logger.Info(fmt.Sprintf("ai.run: session=%s runSeq=%d resumeSessionID=%q (empty=fresh claude run this turn; non-empty=--resume)", session.id, session.runSeq, resumeSessionID))
 	if !nativeCompact {
-		session.history = append(session.history, agentAIMessage{
+		// 防重发去重（2026-11-30）：重发帧（换 id 或缺 id 铸造）不再落第二份
+		// 历史——首回合压平 prompt 与 agentcore 每回合内核 messages 不再看到
+		// 双份发言。吞掉不拒回合（幂等吸收，journal appendMsg 同口径）。
+		appendUserHistoryLocked(session, agentAIMessage{
 			Role:      "user",
 			MessageID: messageID,
 			Content:   content,

@@ -504,7 +504,8 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	session.runSeq++
 	session.activeRunID = run.runID
 	run.runSeq = session.runSeq
-	session.history = append(session.history, agentAIMessage{
+	// 防重发去重（2026-11-30）：与 runUserMessage 同一道闸，重复帧不落第二份。
+	appendUserHistoryLocked(session, agentAIMessage{
 		Role: "user", MessageID: run.messageID, Content: content, CreatedAt: time.Now().UTC(),
 	})
 	m.mu.Unlock()
