@@ -33,7 +33,6 @@ type BridgeRequest = services.BridgeRequest
 // 队列与授权表本批只驻内存(进程重启即清);落盘与 authorized_keys 自动钉扎
 // 是下一步(优化 A 第三步),这里先把判定与生命周期钉死。
 
-
 // BridgeAcceptor 驻内存的搭桥请求台账。零值不可用,经 NewBridgeAcceptor 构造。
 type BridgeAcceptor struct {
 	mu         sync.Mutex
@@ -49,6 +48,12 @@ type BridgeAcceptor struct {
 	// (测试/未装配)。钩子失败不回滚批准状态:批准是用户意图,钉扎是机械
 	// 动作,失败留日志由用户在组网页重试,不把「已批准」伪造成「未批准」。
 	onApprove func(req BridgeRequest) error
+	// rosterLookup 带外权威回查:device_id → 平台登记的 mesh 公钥行。自动批准
+	// 必须同时满足「AccountHash 相等」与「请求公钥 == roster 登记公钥」。
+	// 只看 AccountHash 不够——它是 sha256(账号ID) 截断,可从 beacon 嗅探,
+	// 攻击者伪造 device_id + 自签一对钥匙就能冒同账号。nil=无 roster(未登录/
+	// 未拉取),任何请求都不自动批准,一律进 pending。
+	rosterLookup func(deviceID string) (pubLine string, ok bool)
 }
 
 const (
@@ -127,7 +132,12 @@ func (a *BridgeAcceptor) Ingest(body []byte, remoteAddr string) (*BridgeRequest,
 	if a.ownHash != nil {
 		own = strings.TrimSpace(a.ownHash())
 	}
-	auto := own != "" && req.AccountHash == own
+	auto := false
+	if own != "" && req.AccountHash == own && a.rosterLookup != nil {
+		if rosterPub, ok := a.rosterLookup(req.DeviceID); ok && strings.TrimSpace(rosterPub) == req.MeshPubKey {
+			auto = true
+		}
+	}
 	br := &BridgeRequest{
 		DeviceID:   req.DeviceID,
 		MeshPubKey: req.MeshPubKey,
@@ -180,6 +190,12 @@ func (a *BridgeAcceptor) fireApproveLocked(br *BridgeRequest) {
 
 // SetOnApprove 装配批准钩子。须在开始接收请求前调用(非并发安全)。
 func (a *BridgeAcceptor) SetOnApprove(fn func(BridgeRequest) error) { a.onApprove = fn }
+
+// SetRosterLookup 装配 roster 回查(services.MeshRosterEntryFor 的包装)。
+// 须在开始接收请求前调用(非并发安全)。
+func (a *BridgeAcceptor) SetRosterLookup(fn func(deviceID string) (pubLine string, ok bool)) {
+	a.rosterLookup = fn
+}
 
 // evictLocked 清掉过期 pending。approved/rejected 不按 TTL 清——它们是
 // 用户已表态的结果,留着供仪表盘回看,直到被同设备新请求覆盖。

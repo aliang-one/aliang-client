@@ -49,12 +49,20 @@ func (p *bridgeTestPeer) signedBody(t *testing.T, devID, accountHash string, sco
 	return body
 }
 
-func newBridgeTestHandler(t *testing.T, ownHash string, now *time.Time) (*MeshHandler, *BridgeAcceptor) {
+// newBridgeTestHandler 构造测试用 handler。roster 是 device_id → 公钥行的
+// 带外权威种子(nil=无 roster,自动批准永不触发)。
+func newBridgeTestHandler(t *testing.T, ownHash string, now *time.Time, roster map[string]string) (*MeshHandler, *BridgeAcceptor) {
 	t.Helper()
 	h := &MeshHandler{}
 	a := NewBridgeAcceptor(func() string { return ownHash })
 	if now != nil {
 		a.now = func() time.Time { return *now }
+	}
+	if roster != nil {
+		a.SetRosterLookup(func(deviceID string) (string, bool) {
+			pub, ok := roster[deviceID]
+			return pub, ok
+		})
 	}
 	h.SetBridge(a)
 	return h, a
@@ -70,7 +78,7 @@ func postBridge(t *testing.T, h *MeshHandler, body []byte) *httptest.ResponseRec
 
 func TestBridgeRequestSameAccountAutoApproves(t *testing.T) {
 	peer := newBridgeTestPeer(t)
-	h, a := newBridgeTestHandler(t, "hash-own", nil)
+	h, a := newBridgeTestHandler(t, "hash-own", nil, map[string]string{"dev-c": peer.pubLine})
 	rec := postBridge(t, h, peer.signedBody(t, "dev-c", "hash-own", []string{"egress"}, time.Now().Unix()))
 	if rec.Code != 200 {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -94,7 +102,7 @@ func TestBridgeRequestSameAccountAutoApproves(t *testing.T) {
 
 func TestBridgeRequestOtherAccountPendsUntilDecided(t *testing.T) {
 	peer := newBridgeTestPeer(t)
-	h, a := newBridgeTestHandler(t, "hash-own", nil)
+	h, a := newBridgeTestHandler(t, "hash-own", nil, nil)
 	rec := postBridge(t, h, peer.signedBody(t, "dev-x", "hash-other", []string{"egress"}, time.Now().Unix()))
 	if rec.Code != 200 {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -122,7 +130,7 @@ func TestBridgeRequestOtherAccountPendsUntilDecided(t *testing.T) {
 
 func TestBridgeRequestRejectKeepsRecord(t *testing.T) {
 	peer := newBridgeTestPeer(t)
-	_, a := newBridgeTestHandler(t, "hash-own", nil)
+	_, a := newBridgeTestHandler(t, "hash-own", nil, nil)
 	if _, err := a.Ingest(peer.signedBody(t, "dev-x", "hash-other", []string{"peer"}, time.Now().Unix()), "127.0.0.1:1"); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
@@ -136,9 +144,38 @@ func TestBridgeRequestRejectKeepsRecord(t *testing.T) {
 	}
 }
 
+// AccountHash 对(可嗅探)但请求公钥与 roster 登记的不一致:攻击者伪造
+// device_id  自签钥匙冒同账号,不得自动批准。
+func TestBridgeRequestSameHashButUnregisteredKeyDoesNotAutoApprove(t *testing.T) {
+	attacker := newBridgeTestPeer(t)
+	victim := newBridgeTestPeer(t)
+	// roster 登记的是 victim 的钥匙;attacker 冒用 victim 的 device_id。
+	h, a := newBridgeTestHandler(t, "hash-own", nil, map[string]string{"dev-victim": victim.pubLine})
+	rec := postBridge(t, h, attacker.signedBody(t, "dev-victim", "hash-own", []string{"egress"}, time.Now().Unix()))
+	if rec.Code != 200 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if a.Pending() != 1 {
+		t.Fatalf("unregistered key must pend, not auto-approve: pending=%d", a.Pending())
+	}
+}
+
+// 没有 roster(未登录/未拉取):即使 AccountHash 相等也不自动批准。
+func TestBridgeRequestNoRosterNeverAutoApproves(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	h, a := newBridgeTestHandler(t, "hash-own", nil, nil)
+	rec := postBridge(t, h, peer.signedBody(t, "dev-c", "hash-own", []string{"egress"}, time.Now().Unix()))
+	if rec.Code != 200 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if a.Pending() != 1 {
+		t.Fatalf("no roster must pend: pending=%d", a.Pending())
+	}
+}
+
 func TestBridgeRequestForgedSignatureRejected(t *testing.T) {
 	peer := newBridgeTestPeer(t)
-	h, _ := newBridgeTestHandler(t, "hash-own", nil)
+	h, _ := newBridgeTestHandler(t, "hash-own", nil, nil)
 	body := peer.signedBody(t, "dev-c", "hash-own", []string{"egress"}, time.Now().Unix())
 	// 篡改 scopes 但保留原签名。
 	var m map[string]any
@@ -153,7 +190,7 @@ func TestBridgeRequestForgedSignatureRejected(t *testing.T) {
 
 func TestBridgeRequestReplayRejected(t *testing.T) {
 	peer := newBridgeTestPeer(t)
-	h, _ := newBridgeTestHandler(t, "hash-own", nil)
+	h, _ := newBridgeTestHandler(t, "hash-own", nil, nil)
 	body := peer.signedBody(t, "dev-c", "hash-own", []string{"egress"}, time.Now().Unix())
 	if rec := postBridge(t, h, body); rec.Code != 200 {
 		t.Fatalf("first status=%d", rec.Code)
@@ -166,7 +203,7 @@ func TestBridgeRequestReplayRejected(t *testing.T) {
 func TestBridgeRequestQueueFullAndExpiry(t *testing.T) {
 	peer := newBridgeTestPeer(t)
 	now := time.Now()
-	_, a := newBridgeTestHandler(t, "hash-own", &now)
+	_, a := newBridgeTestHandler(t, "hash-own", &now, nil)
 	a.maxPending = 2
 	for i, id := range []string{"dev-1", "dev-2"} {
 		if _, err := a.Ingest(peer.signedBody(t, id, "hash-other", []string{"egress"}, now.Unix()), ""); err != nil {
@@ -186,7 +223,7 @@ func TestBridgeRequestQueueFullAndExpiry(t *testing.T) {
 
 func TestBridgeDecideAndListRequireOwnerSession(t *testing.T) {
 	peer := newBridgeTestPeer(t)
-	h, _ := newBridgeTestHandler(t, "hash-own", nil)
+	h, _ := newBridgeTestHandler(t, "hash-own", nil, nil)
 	if _, err := h.bridge.Ingest(peer.signedBody(t, "dev-x", "hash-other", []string{"egress"}, time.Now().Unix()), ""); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}

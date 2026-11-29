@@ -69,6 +69,10 @@ func NewMeshHandler() *MeshHandler {
 // 尚未就绪,不能在 NewMeshHandler 里直接解引用。
 func newBridgeAcceptorWithPinner() *BridgeAcceptor {
 	a := NewBridgeAcceptor(tunnel.MeshAccountHash)
+	a.SetRosterLookup(func(deviceID string) (string, bool) {
+		pubLine, _, ok := services.MeshRosterEntryFor(deviceID)
+		return pubLine, ok
+	})
 	a.SetOnApprove(func(req services.BridgeRequest) error {
 		return services.NewBridgePinner(nil).Pin(req)
 	})
