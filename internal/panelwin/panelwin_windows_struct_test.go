@@ -193,8 +193,8 @@ func TestPanelwinWindowsCloseOnDeactivate(t *testing.T) {
 	if next := strings.Index(src[actIdx+len("case wmActivate:"):], "\n\tcase wm"); next >= 0 {
 		actBody = src[actIdx : actIdx+len("case wmActivate:")+next]
 	}
-	if !strings.Contains(actBody, "procPostQuitMessage.Call(uintptr(ExitFocusLoss))") {
-		t.Fatalf("wmActivate 失活分支未 PostQuitMessage(0)(失焦即退链断裂):\n%s", actBody)
+	if !strings.Contains(actBody, "procSetTimer.Call(hwnd, panelExitGraceTimerID, uintptr(panelExitGraceMs))") {
+		t.Fatalf("wmActivate 失活分支未挂失焦宽限 timer(2026-11-29 toggle 竞态根治:立即 PostQuitMessage 会让 Click 判死重开;失焦=SetTimer 宽限):\n%s", actBody)
 	}
 	for _, banned := range []string{"hidePanelWindow", "swHide", "panelHidden", "panelIdle"} {
 		if strings.Contains(actBody, banned) {
@@ -217,9 +217,11 @@ func TestPanelwinWindowsCloseOnDeactivate(t *testing.T) {
 			t.Fatalf("wmActivate 分支缺 %q(everActivated 守卫不完整):\n%s", want, actBody)
 		}
 	}
-	if guard := strings.Index(actBody, "if !panelEverActivated {"); guard >= 0 {
-		if pq := strings.Index(actBody[guard:], "procPostQuitMessage.Call(uintptr(ExitFocusLoss))"); pq < 0 {
-			t.Fatalf("wmActivate 的 WA_INACTIVE 分支在 !panelEverActivated 守卫之后未 PostQuitMessage(守卫后忘了退):\n%s", actBody[guard:])
+	// 宽限期配套:激活分支取消挂起的宽限(waActive/waClickActive →
+	// KillTimer);失活分支挂宽限(见上方 SetTimer 断言)。
+	if guard := strings.Index(actBody, "panelEverActivated = true"); guard >= 0 {
+		if kt := strings.Index(actBody[guard:], "procKillTimer.Call(hwnd, panelExitGraceTimerID)"); kt < 0 {
+			t.Fatalf("激活分支未取消挂起的宽限 timer(焦点还回后 180ms 面板自己消失):\n%s", actBody[guard:])
 		}
 	}
 	if strings.Contains(actBody, "if wParam&0xFFFF == waInactive") {
@@ -237,6 +239,40 @@ func TestPanelwinWindowsCloseOnDeactivate(t *testing.T) {
 	}
 	if !strings.Contains(toggleBody, "procPostQuitMessage.Call(uintptr(ExitFocusLoss))") {
 		t.Fatalf("close 请求分支未 PostQuitMessage(0)(请求关闭链断裂):\n%s", toggleBody)
+	}
+	if !strings.Contains(toggleBody, "procKillTimer.Call(hwnd, panelExitGraceTimerID)") {
+		t.Fatalf("close 请求分支未清失焦宽限 timer(本次点击的 WA_INACTIVE 刚挂的,toggle 接管退出须先取消宽限):\n%s", toggleBody)
+	}
+
+	// ③-b 失焦宽限期闭环(2026-11-29 toggle 竞态根治三件套):
+	//     wmTimer 到期分支(KillTimer+PostQuitMessage)、SetTimer/KillTimer
+	//     proc 声明、宽限时长常量。到期无人接管=按失焦退出,兜底链完整。
+	for _, want := range []string{
+		"case wmTimer:",
+		"wmTimer               = 0x0113",
+		"panelExitGraceTimerID = 1",
+		"panelExitGraceMs = 180",
+		`procSetTimer\s+= user32.NewProc\("SetTimer"\)`,
+		`procKillTimer\s+= user32.NewProc\("KillTimer"\)`,
+	} {
+		if !regexp.MustCompile(want).MatchString(src) {
+			t.Fatalf("panelwin_windows.go 缺 %q(失焦宽限期链不完整)", want)
+		}
+	}
+	if timerIdx := strings.Index(src, "case wmTimer:"); timerIdx >= 0 {
+		timerBody := src[timerIdx:]
+		if next := strings.Index(src[timerIdx+len("case wmTimer:"):], "\tcase "); next >= 0 {
+			timerBody = src[timerIdx : timerIdx+len("case wmTimer:")+next]
+		}
+		for _, want := range []string{
+			"wParam == panelExitGraceTimerID",
+			"procKillTimer.Call(hwnd, panelExitGraceTimerID)",
+			"procPostQuitMessage.Call(uintptr(ExitFocusLoss))",
+		} {
+			if !strings.Contains(timerBody, want) {
+				t.Fatalf("wmTimer 到期分支缺 %q(宽限到期退出链断裂):\n%s", want, timerBody)
+			}
+		}
 	}
 
 	// ④ 反向锚:方案 B 常驻态的进程级状态与隐藏/切换动作已删——全文件
@@ -301,6 +337,8 @@ func TestPanelwinWindowsProcDLLOwnership(t *testing.T) {
 		"procDispatchMessageW":          u32,
 		"procPostQuitMessage":           u32,
 		"procPostMessageW":              u32,
+		"procSetTimer":                  u32, // 失焦宽限期计时
+		"procKillTimer":                 u32,
 		"procShowWindow":                u32,
 		"procSetWindowPos":              u32,
 		"procSetForegroundWindow":       u32,

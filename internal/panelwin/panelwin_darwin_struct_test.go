@@ -76,8 +76,8 @@ func TestPanelwinDarwinShellStructure(t *testing.T) {
 		if !strings.Contains(resignCode, "everKeyed") {
 			t.Errorf("panelwin_darwin.m 的 resignKey 缺 everKeyed 守卫(spawn 期 key 抖动会误伤:面板一出生就退)\n%s", resignBody)
 		}
-		if !regexp.MustCompile(`exit\s*\(\s*0\s*\)`).MatchString(resignCode) {
-			t.Errorf("panelwin_darwin.m 的 resignKey 未 exit(0)(失焦即退链断裂):\n%s", resignBody)
+		if !regexp.MustCompile(`scheduleGraceExit`).MatchString(resignCode) {
+			t.Errorf("panelwin_darwin.m 的 resignKey 未挂失焦宽限(2026-11-29 toggle 竞态根治:立即 exit(0) 会让 Click 判死重开;失焦=scheduleGraceExit 200ms 宽限):\n%s", resignBody)
 		}
 		// 反向锚:隐藏驻留已废除(撤销方案 B)——resignKey 不得再走任何
 		// 隐藏/驻留动作。
@@ -113,8 +113,45 @@ func TestPanelwinDarwinShellStructure(t *testing.T) {
 		if end := strings.Index(monBody, "\n  }];"); end >= 0 {
 			monBody = monBody[:end]
 		}
-		if !regexp.MustCompile(`exit\s*\(\s*0\s*\)`).MatchString(stripObjcComments(monBody)) {
-			t.Errorf("panelwin_darwin.m 的点面板外监听未 exit(0)(点外即退链断裂):\n%s", monBody)
+		if !regexp.MustCompile(`scheduleGraceExit`).MatchString(stripObjcComments(monBody)) {
+			t.Errorf("panelwin_darwin.m 的点面板外监听未挂失焦宽限(点外与 resignKey 同走宽限路径,幂等):\n%s", monBody)
+		}
+	})
+
+	t.Run("失焦宽限期闭环(toggle 竞态根治)", func(t *testing.T) {
+		// scheduleGraceExit:幂等 pending + 200ms dispatch_after + 到期才退。
+		// becomeKey 清 pending(重新获焦=取消退出)。SIGUSR1 handler 不受影响
+		// (close 请求直达 os.Exit,不依赖 main 队列)。
+		// ⚠️ 定位用实现行("- (void)scheduleGraceExit {")而非裸名字——
+		// property 区注释里也引用了该方法名,裸 Index 会截到属性声明区。
+		implIdx := strings.Index(src, "- (void)scheduleGraceExit {")
+		if implIdx < 0 {
+			t.Fatalf("panelwin_darwin.m 缺 scheduleGraceExit 实现(方法体)")
+		}
+		grpcBody := src[implIdx:]
+		if next := strings.Index(src[implIdx:], "\n- ("); next >= 0 {
+			grpcBody = src[implIdx : implIdx+next]
+		}
+		grpcCode := stripObjcComments(grpcBody)
+		for _, want := range []string{
+			"graceExitPending",
+			"dispatch_after",
+			"200 * NSEC_PER_MSEC",
+		} {
+			if !strings.Contains(grpcCode, want) {
+				t.Errorf("panelwin_darwin.m 的 scheduleGraceExit 缺 %q(宽限链不完整):\n%s", want, grpcBody)
+			}
+		}
+		if !regexp.MustCompile(`exit\s*\(\s*0\s*\)`).MatchString(grpcCode) {
+			t.Errorf("panelwin_darwin.m 的 scheduleGraceExit 到期未 exit(0)(宽限到期退出链断裂):\n%s", grpcBody)
+		}
+		if !strings.Contains(grpcCode, "if (self.graceExitPending)") {
+			t.Errorf("panelwin_darwin.m 的 scheduleGraceExit 缺幂等闸(重复失焦会叠 dispatch_after):\n%s", grpcBody)
+		}
+		becomeBody := objcMethodBody(src, "windowDidBecomeKey:")
+		becomeCode := stripObjcComments(becomeBody)
+		if !strings.Contains(becomeCode, "graceExitPending = NO") {
+			t.Errorf("panelwin_darwin.m 的 becomeKey 未取消挂起的宽限退出(重新获焦应取消):\n%s", becomeBody)
 		}
 	})
 

@@ -80,6 +80,14 @@ extern void panelwinGoHeightChanged(double height);
 @property (copy) NSString* launchURL;      // --url,panel.html 完整地址
 @property (assign) NSRect contentRect;     // AppKit 全局左下原点的窗口 frame
 @property (assign) BOOL everKeyed;         // 曾成为 key(见 resignKey 守卫)
+// graceExitPending —— 失焦宽限期挂起标志(2026-11-29「再点托盘图标=重新
+// 打开」竞态根治):resignKey/点面板外不再立即 exit(0),改挂 200ms 宽限
+// (scheduleGraceExit);期间 close 请求(SIGUSR1)先到 → handler 直接退出
+// (toggle 语义落地),重新 becomeKey → 本标志清零取消退出。宽限到期仍无人
+// 接管才真退(点外收起仅多 200ms,视觉无感)。同 Windows panelExitGraceMs
+// 语义,两平台各自实现。
+@property (assign) BOOL graceExitPending;
+- (void)scheduleGraceExit;
 // awaitingFirstResize —— 首帧尺寸修正 Part 1(2026-11-28 用户反馈「点击
 // 瞬间出现大空白区域再缩到目标尺寸」):窗口创建后【不上屏】,置位等待
 // 页面首次 resize(量出的实际高度)应用后再上屏——首帧即正确尺寸,不再
@@ -105,12 +113,35 @@ extern void panelwinGoHeightChanged(double height);
     NSLog(@"panelwin: resignKey 忽略(从未成为 key,spawn 期 key 抖动防误伤)");
     return;
   }
-  NSLog(@"panelwin: resignKey → 正常关闭(失焦即退,exit 0)");
-  exit(0);
+  NSLog(@"panelwin: resignKey → 挂失焦宽限(见 scheduleGraceExit)");
+  [self scheduleGraceExit];
+}
+
+// scheduleGraceExit 失焦宽限(竞态根治,见 graceExitPending 属性注释):
+// 幂等(pending 已置直接返回);到期仍 pending 才 exit(0)。块内强捕 self
+// 是一次性 dispatch_after(非循环引用),面板进程用完即退无泄漏面。
+- (void)scheduleGraceExit {
+  if (self.graceExitPending) {
+    return;
+  }
+  self.graceExitPending = YES;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
+                 dispatch_get_main_queue(), ^{
+    if (!self.graceExitPending) {
+      NSLog(@"panelwin: 宽限期被取消(重新获焦/重新激活),不退出");
+      return;
+    }
+    NSLog(@"panelwin: 失焦宽限到期 → 正常关闭(exit 0)");
+    exit(0);
+  });
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
   self.everKeyed = YES;
+  if (self.graceExitPending) {
+    self.graceExitPending = NO;
+    NSLog(@"panelwin: becomeKey → 取消挂起的宽限退出");
+  }
   NSLog(@"panelwin: becomeKey(失焦即退链武装)");
 }
 
@@ -395,8 +426,8 @@ extern void panelwinGoHeightChanged(double height);
       return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-      NSLog(@"panelwin: 点面板外 → 正常关闭(exit 0)");
-      exit(0);
+      NSLog(@"panelwin: 点面板外 → 挂失焦宽限(幂等,与 resignKey 同路径)");
+      [self scheduleGraceExit];
     });
   }];
 

@@ -74,6 +74,18 @@ const (
 	wmAppPanelToggle = wmApp + 1
 	wmAppPanelShow   = wmApp + 2
 
+	// wmTimer(0x0113)+panelExitGraceTimerID:失焦宽限期计时(见
+	// panelExitGraceMs 注释)。单窗口单 timer,ID 恒定。
+	wmTimer               = 0x0113
+	panelExitGraceTimerID = 1
+
+	// panelExitGraceMs 失焦宽限时长(ms):盖住「点击托盘图标 → WA_INACTIVE
+	// → companion Click 读态 → close 请求回投」整条竞态链(实测回调即时,
+	// <50ms);同时点外收起的感知延迟控制在无感档(Windows 原生菜单收起
+	// 动画本身 100-300ms 量级)。与 macOS 侧 scheduleGraceExit 的 200ms
+	// 各自独立取值,同一语义两平台实现。
+	panelExitGraceMs = 180
+
 	swShow        = 5
 	swpNoZOrder   = 0x0004
 	swpNoActivate = 0x0010
@@ -113,6 +125,8 @@ var (
 	procDispatchMessageW          = user32.NewProc("DispatchMessageW")
 	procPostQuitMessage           = user32.NewProc("PostQuitMessage")
 	procPostMessageW              = user32.NewProc("PostMessageW")
+	procSetTimer                  = user32.NewProc("SetTimer")
+	procKillTimer                 = user32.NewProc("KillTimer")
 	procShowWindow                = user32.NewProc("ShowWindow")
 	procSetWindowPos              = user32.NewProc("SetWindowPos")
 	procSetForegroundWindow       = user32.NewProc("SetForegroundWindow")
@@ -546,11 +560,30 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		switch wParam & 0xFFFF {
 		case waActive, waClickActive:
 			panelEverActivated = true
+			// 焦点回来了:取消宽限退出(见 waInactive 分支)。
+			procKillTimer.Call(hwnd, panelExitGraceTimerID)
 		case waInactive:
 			if !panelEverActivated {
 				logger.Debug("panelwin: WM_ACTIVATE(WA_INACTIVE) 忽略(从未激活过,初始化期焦点抖动防误伤)")
 				return 0
 			}
+			// 失焦宽限期(2026-11-29 0.196 走查「再点托盘图标=重新打开」
+			// 根治):立即 PostQuitMessage 会在「点击托盘图标 → WA_INACTIVE
+			// 先到 → 面板秒退 → Click 的 toggle 判定看到死子 → 按开语义
+			// 重新 spawn」的竞态里把 toggle 变成重开。改为挂 panelExitGraceMs
+			// 宽限 timer:期间 companion 的 close 请求(WM_APP+1)先到 →
+			// KillTimer+优雅退出(toggle 语义正确落地);重新激活(焦点还回)
+			// → 取消;宽限到期仍无人接管 → 按失焦退出(点外收起仅多
+			// panelExitGraceMs,视觉无感)。
+			procSetTimer.Call(hwnd, panelExitGraceTimerID, uintptr(panelExitGraceMs))
+		}
+		return 0
+	case wmTimer:
+		// 失焦宽限期到期:无人接管(Click 的 close 请求未到/焦点未还)→
+		// 按失焦即退落地。wParam 非 timer ID 的一律放行(单 timer 下不会
+		// 发生,防御未来加 timer 时误吞)。
+		if wParam == panelExitGraceTimerID {
+			procKillTimer.Call(hwnd, panelExitGraceTimerID)
 			procPostQuitMessage.Call(uintptr(ExitFocusLoss))
 		}
 		return 0
@@ -566,8 +599,10 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return r
 	case wmAppPanelToggle:
 		// companion 托盘点击的 close 请求投递(变量名保留历史名 toggle,
-		// 语义=请求关闭):PostQuitMessage(0) 正常关闭,窗口随进程退出
-		// 消失(launcher 记 code=0 正常关闭零惩罚)。
+		// 语义=请求关闭):清失焦宽限 timer(本次点击的 WA_INACTIVE 刚挂的
+		// ——close 请求接管退出,不等宽限到期)+ PostQuitMessage(0) 正常
+		// 关闭,窗口随进程退出消失(launcher 记 code=0 正常关闭零惩罚)。
+		procKillTimer.Call(hwnd, panelExitGraceTimerID)
 		procPostQuitMessage.Call(uintptr(ExitFocusLoss))
 		return 0
 	case wmAppPanelShow:
