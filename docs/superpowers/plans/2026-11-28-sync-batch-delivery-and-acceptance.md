@@ -593,3 +593,59 @@ register 端点没被调用）、`PendingAccountCannotSelfApprove`、
 - v1.1.157 CI 通过后升级 `222.1` 与 `0.196`，两台才真正受保护
 - 报告列的三债待拍板：陈旧 pending 不清 / 落盘失败丢终态帧 / logout 后首注册语义
 - 报告承认的盲区：完备性批评家被 429 打断未跑成；iOS 版本无核验路径
+
+### 9.5 三债收口与 ④ 落地（2026-11-29）
+
+用户指令「都给我修复掉」。三债与 ④ 一起做，两个仓各一个提交。
+
+**Go `59ad7808`（v1.1.158）——三债**
+
+三债根因同一个：`disableWithReasonMessage("logout")` 清空 `RegisteredUser`，
+闸失去参照物。逐条判定：
+
+| 债 | 判定 | 修法 |
+|---|---|---|
+| 陈旧 pending 不清 | 成立 | 登出/禁用同步清 `PendingRebindUser`/`Approved`。pending 是「等属主对一个具体账号表态」，会话没了表态就失去对象 |
+| 落盘失败丢终态帧 | 成立，但是可观测性问题 | 11 处 `_ = saveStateLocked()` 改为 `saveStateLockedWarned(where)`，失败 `logger.Warn` 留痕。不加重试/退避——调度策略不动 |
+| logout 后首注册语义 | **原判定要修正** | 登出会向服务端发 `devices/release`，属主主动放弃绑定。登出后登录另一账号按**新绑定**放行；闸不以 `LastBoundUser` 为参照，否则 release 已成功、属主却已登出无法确认，死锁 |
+
+`LastBoundUser` 保留但只服务展示（`Status().LastBoundUser`，前端显示「本机上次
+绑定 X」），注册成功时与 `RegisteredUser` 同源更新。
+
+测试夹具修正：`syncAs` 此前传空 authHeader，`hasExplicitAuth=false`，登出后命中
+sticky-disabled 分支 `return nil`，根本走不到闸——这是之前测试没发现债 3 的原因。
+改为带显式 JWT。新增 4 个用例，15/15 过。
+
+**PhoneServer `ac7e722`（`readonly-r1`）——④ 新设备默认只读**
+
+D4 用户拍板「远程仪表盘只读」，④ 的出厂语义据此落地：新注册设备
+`peer_exec_enabled` 默认 `false`，须属主在本机显式开启；`peer_fetch_enabled`
+保持 `true`（只读 = 可 fetch、不可 exec）。2026-11-26 的「出厂即放行」被覆盖。
+
+只影响新建设备：存量设备已有值，`??` 不触发；`peer_gate_default_backfill`
+的一次性回填 UPDATE 不动，两条 `upsertDevice` 都显式写 marker=1，新建行不会被
+翻回 1。
+
+顺手修了 grants-r2 漏掉的夹具：`tool-registry-service-events` 的 `stubDb` 没有
+`deletePeerGrantsForDevice`，基线 2 用例 "not a function"。
+
+**报告里核实为不成立的**
+
+「caller 身份可伪造（critical）」：`requireAgentIdentity` 用 JWT 取 user，校验
+`device.userId === user.id`；grants 的 PUT/DELETE 走 `requireUserId` +
+`getAccessibleDeviceOrThrow`（属主）+ caller 与 target 同账号。攻击者需先持该
+账号有效 JWT，这在 NET-01「同账号互访、跨账号拒绝」的信任域内。报告未给具体
+攻击路径。
+
+**存量失败，与本批无关，记入待办**
+
+- Go `app/http/services` 7 个 endpoint resolver 用例在 master 基线同样失败：
+  `6741a064`（endpoint 对抗 P0 七刀）加了 `egress_kernel` 事务约束，没同步
+  这 7 个夹具。属并行会话遗留。
+- PhoneServer 全量 423 文件 / 3735 用例，本批修掉 2 个存量失败后零失败。
+
+**上线**
+
+- PhoneServer `readonly-r1` 已滚动上线（1/1），启动期 18s PG lock timeout 为
+  双 pod 并存时启动批量 flush 争锁，`04:11:00` 自愈。
+- Go v1.1.158 CI 跑完后升级 `222.1` 与 `0.196`。
