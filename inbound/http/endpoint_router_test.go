@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1475,5 +1476,346 @@ func TestAIPath403ReportsFailureAndPassesThrough(t *testing.T) {
 	}
 	if failures[0].errMsg == "" {
 		t.Fatalf("failures[0].errMsg 为空: 403 上报应带可读摘要(service 写 last_error)")
+	}
+}
+
+// ---- 对抗检查坐实的两道闸门(x-api-key 泄露 / 重定向改写) --------------------
+
+// 闸门 1:客户端自带 x-api-key 绝不透传 BYO 上游。spec §13 保留旧客户端配置
+// 文件里的真实平台 key——这类请求若透传,等于把用户平台凭据送到第三方上游
+// (「本期不注入行 key」不等于「透传客户端 key」)。
+func TestAIPathStripsClientXApiKeyToByoUpstream(t *testing.T) {
+	capture := &upstreamCapture{}
+	upstream := newFakeUpstream(t, capture)
+
+	sel := &fakeAISelector{selectQueue: []selectResult{{
+		id: "byo-xkey", baseURL: upstream.URL, apiKey: "test-key-123", builtin: false,
+	}}}
+	setAISelectorForTest(t, sel)
+
+	client, handled := serveRawRequest(t,
+		"POST /v1/messages HTTP/1.1\r\n"+
+			"Host: 127.0.0.1:56432\r\n"+
+			"Authorization: sk-aliang-local\r\n"+
+			"X-Api-Key: sk-real-platform-key\r\n"+
+			"Content-Type: application/json\r\n"+
+			"Content-Length: "+fmt.Sprintf("%d", len(anthropicRequestBody))+"\r\n"+
+			"\r\n"+anthropicRequestBody)
+
+	select {
+	case <-handled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish")
+	}
+
+	resp, err := stdhttp.ReadResponse(bufio.NewReader(client), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != stdhttp.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	auths, _, _, _ := capture.snapshot()
+	if len(auths) != 1 || auths[0] != "Bearer test-key-123" {
+		t.Fatalf("upstream Authorization = %v, want single Bearer test-key-123", auths)
+	}
+	for _, h := range capture.lastHeaders() {
+		if strings.EqualFold(h, "X-Api-Key") {
+			t.Fatalf("client x-api-key leaked to upstream: %v", capture.lastHeaderSnapshot())
+		}
+	}
+}
+
+// 闸门 2:BYO 上游 3xx 一律原样透传,绝不跟随。Go 默认重定向策略把 301/302/303
+// 的 POST 改写成 GET 丢 body(307/308 则整包含 Bearer key 重放到新目标)——
+// 配置错误被吞成静默垃圾应答。
+func TestAIPathByoRedirectNotFollowed(t *testing.T) {
+	capture := &upstreamCapture{}
+	upstream := newFakeUpstream(t, capture,
+		func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+			w.Header().Set("Location", "https://other.example.com/v1/messages")
+			w.WriteHeader(stdhttp.StatusMovedPermanently)
+		},
+		func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+			t.Errorf("router followed the redirect: second upstream hit method=%s", r.Method)
+			w.WriteHeader(stdhttp.StatusOK)
+			_, _ = io.WriteString(w, "followed")
+		})
+
+	sel := &fakeAISelector{selectQueue: []selectResult{{
+		id: "byo-redir", baseURL: upstream.URL, apiKey: "test-key-123", builtin: false,
+	}}}
+	setAISelectorForTest(t, sel)
+
+	client, handled := serveRawRequest(t,
+		"POST /v1/messages HTTP/1.1\r\n"+
+			"Host: 127.0.0.1:56432\r\n"+
+			"Authorization: sk-aliang-local\r\n"+
+			"Content-Type: application/json\r\n"+
+			"Content-Length: "+fmt.Sprintf("%d", len(anthropicRequestBody))+"\r\n"+
+			"\r\n"+anthropicRequestBody)
+
+	select {
+	case <-handled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish")
+	}
+
+	resp, err := stdhttp.ReadResponse(bufio.NewReader(client), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != stdhttp.StatusMovedPermanently {
+		t.Fatalf("client status = %d, want raw 301 passed through (redirect must not be followed)", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "https://other.example.com/v1/messages" {
+		t.Fatalf("Location header = %q, want passthrough", loc)
+	}
+	auths, _, _, _ := capture.snapshot()
+	if len(auths) != 1 {
+		t.Fatalf("upstream got %d requests, want exactly 1 (no redirect follow)", len(auths))
+	}
+}
+
+// ---- 对抗检查坐实的连接生命周期包(M1 挂死泄漏 + M2 取消误计数) --------------
+
+// aiAwaitSlot 在 deadline 内轮询 selector 快照,直到 cond 成立。
+func aiAwaitSlot(t *testing.T, deadline time.Duration, what string, cond func() bool) {
+	t.Helper()
+	stop := time.Now().Add(deadline)
+	for time.Now().Before(stop) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting: %s", what)
+}
+
+// M1a:上游 accept 后不发响应头 + 客户端断开 → attempt 必须被打断、槽位必须
+// 归还、且不得计上游失败(客户端走了不是 endpoint 的病)。历史行为:attempt
+// ctx 是 Background 裸挂,Do 永久阻塞,release 永不执行——槽位+goroutine 只能
+// 靠重启进程救(Transports 只覆盖拨号/TLS,不覆盖头等待)。
+func TestAIPathByoClientDisconnectDuringHeaderWait(t *testing.T) {
+	done := make(chan struct{})
+	capture := &upstreamCapture{}
+	upstream := newFakeUpstream(t, capture, func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		<-done // 挂死:accept 后不发头
+	})
+	t.Cleanup(func() { close(done) }) // 晚注册先执行:先放行 handler 再 Close
+
+	sel := &fakeAISelector{selectQueue: []selectResult{
+		{id: "byo-hang", baseURL: upstream.URL, apiKey: "k", builtin: false},
+	}}
+	setAISelectorForTest(t, sel)
+
+	clientConn, handled := serveRawRequest(t,
+		"POST /v1/messages HTTP/1.1\r\n"+
+			"Host: 127.0.0.1:56432\r\n"+
+			"Authorization: sk-aliang-local\r\n"+
+			"Content-Type: application/json\r\n"+
+			"Content-Length: "+fmt.Sprintf("%d", len(anthropicRequestBody))+"\r\n"+
+			"\r\n"+anthropicRequestBody)
+	_ = clientConn.Close() // 客户端(CLI cancel/ESC)立即断开
+
+	aiAwaitSlot(t, 3*time.Second, "client-disconnect must release the held slot", func() bool {
+		_, _, released, _, _ := sel.snapshot()
+		return len(released) >= 1
+	})
+	_, _, _, _, failures := sel.snapshot()
+	if len(failures) != 0 {
+		t.Fatalf("client abort must not be reported as endpoint failure: %+v", failures)
+	}
+	select {
+	case <-handled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not finish after client disconnect")
+	}
+}
+
+// M1b:响应头等待超时(客户端仍在)→ attempt 必须被打断并按上游传输失败上报
+// (挂死是 endpoint 的病),不得永久占槽。直接调 transport 字段:客户端在包
+// 初始化时已把 120s 烤进 transport;本包测试串行无在途请求,该字段按请求读取,
+// 运行期调参是安全钩子。
+func TestAIPathByoHeaderTimeoutAbortsAndReports(t *testing.T) {
+	transport := aiForwardClient.Transport.(*stdhttp.Transport)
+	old := transport.ResponseHeaderTimeout
+	transport.ResponseHeaderTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { transport.ResponseHeaderTimeout = old })
+
+	done := make(chan struct{})
+	capture := &upstreamCapture{}
+	upstream := newFakeUpstream(t, capture, func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		time.Sleep(500 * time.Millisecond) // 超过缩短后的头等待上限
+		w.WriteHeader(stdhttp.StatusOK)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+	t.Cleanup(func() { close(done) })
+
+	sel := &fakeAISelector{selectQueue: []selectResult{
+		{id: "byo-slow", baseURL: upstream.URL, apiKey: "k", builtin: false},
+	}}
+	setAISelectorForTest(t, sel)
+
+	clientConn, handled := serveRawRequest(t,
+		"POST /v1/messages HTTP/1.1\r\n"+
+			"Host: 127.0.0.1:56432\r\n"+
+			"Authorization: sk-aliang-local\r\n"+
+			"Content-Type: application/json\r\n"+
+			"Content-Length: "+fmt.Sprintf("%d", len(anthropicRequestBody))+"\r\n"+
+			"\r\n"+anthropicRequestBody)
+	defer clientConn.Close()
+
+	aiAwaitSlot(t, 5*time.Second, "header-timeout must release the slot", func() bool {
+		_, _, released, _, _ := sel.snapshot()
+		return len(released) >= 1
+	})
+	_, _, _, successes, failures := sel.snapshot()
+	if len(successes) != 0 {
+		t.Fatalf("header-hang must not count as success: %+v", successes)
+	}
+	if len(failures) == 0 {
+		t.Fatal("header-timeout must be reported as upstream transport failure")
+	}
+	if failures[0].status != 0 {
+		t.Fatalf("failure status = %d, want 0 (no HTTP response arrived)", failures[0].status)
+	}
+	select {
+	case <-handled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not finish after header timeout")
+	}
+}
+
+// M2:流式响应已开始(头+首帧已写客户端)后上游停发 + 客户端断开 → 槽位归还
+// 且不得计上游失败(健康行被 ESC 连按误熔断的根因)。历史行为:要么 io.Copy
+// 永久阻塞(泄漏),要么 broken pipe 被无差别 ReportFailure(误熔断)。
+func TestAIPathByoClientDisconnectMidStreamNotCounted(t *testing.T) {
+	done := make(chan struct{})
+	capture := &upstreamCapture{}
+	upstream := newFakeUpstream(t, capture, func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(stdhttp.StatusOK)
+		flusher := w.(stdhttp.Flusher)
+		_, _ = io.WriteString(w, "data: partial\n\n")
+		flusher.Flush()
+		<-done // 停发:流卡死
+	})
+	t.Cleanup(func() { close(done) })
+
+	sel := &fakeAISelector{selectQueue: []selectResult{
+		{id: "byo-mid", baseURL: upstream.URL, apiKey: "k", builtin: false},
+	}}
+	setAISelectorForTest(t, sel)
+
+	clientConn, handled := serveRawRequest(t,
+		"POST /v1/messages HTTP/1.1\r\n"+
+			"Host: 127.0.0.1:56432\r\n"+
+			"Authorization: sk-aliang-local\r\n"+
+			"Content-Type: application/json\r\n"+
+			"Content-Length: "+fmt.Sprintf("%d", len(anthropicRequestBody))+"\r\n"+
+			"\r\n"+anthropicRequestBody)
+	time.Sleep(200 * time.Millisecond) // 让首帧先到客户端
+	_ = clientConn.Close()             // 客户端断开
+
+	aiAwaitSlot(t, 3*time.Second, "mid-stream client-disconnect must release the slot", func() bool {
+		_, _, released, _, _ := sel.snapshot()
+		return len(released) >= 1
+	})
+	_, _, _, _, failures := sel.snapshot()
+	if len(failures) != 0 {
+		t.Fatalf("client abort mid-stream must not be reported as endpoint failure: %+v", failures)
+	}
+	select {
+	case <-handled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not finish after mid-stream client disconnect")
+	}
+}
+
+// ---- 返工:修复批评审 C1/M1 坐实缺陷的回归 ----------------------------------
+
+// C1:上游侧 ECONNRESET(keep-alive 复用被 LB 闲置杀,Do 路径的真实形态)不得
+// 误判为客户端断开——误判=不计数不 failover=熔断失明+客户端裸断。ctx 取消
+// (watcher 是唯一 cancel 源)必须判客户端;写客户端 conn 的 EPIPE 必须判客户端。
+func TestClientConnAbortClassification(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	upstreamReset := &net.OpError{Op: "read", Err: syscall.ECONNRESET}
+	if isClientConnAbort(upstreamReset, ctx) {
+		t.Fatal("上游侧 ECONNRESET 被误判为客户端断开(不计数不切候选=熔断失明)")
+	}
+
+	cancel() // watcher 判定客户端断开
+	if !isClientConnAbort(upstreamReset, ctx) {
+		t.Fatal("ctx 取消必须判为客户端断开")
+	}
+
+	// 写客户端 conn 的失败必须打 aiConnWriteError 标才算客户端(broken pipe)。
+	if !isClientConnAbort(aiConnWriteError{err: &net.OpError{Op: "write", Err: syscall.EPIPE}}, context.Background()) {
+		t.Fatal("写客户端 EPIPE 必须判为客户端断开")
+	}
+	// 上游 body 读失败(ctx 未取消、无写标)不算客户端——那是 endpoint 的病。
+	if isClientConnAbort(&net.OpError{Op: "read", Err: syscall.ECONNRESET}, context.Background()) {
+		t.Fatal("上游 body 读 RST 不得判为客户端断开(流中断必须计数)")
+	}
+}
+
+// M1:held 大 body(>4096 bufio 缓冲,nginx/Cloudflare 错误页常态)重试耗尽
+// 透传必须完整——attempt 返回即 cancel 会把缓冲外 body 读全部掐死,客户端收到
+// Content-Length 承诺+截断 body+FIN 的协议级残页。
+func TestAIPathHeldLargeErrorBodyPassesThroughIntact(t *testing.T) {
+	big := strings.Repeat("x", 8192)
+	capture := &upstreamCapture{}
+	upstream := newFakeUpstream(t, capture, func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(stdhttp.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, big)
+	})
+
+	sel := &fakeAISelector{selectQueue: []selectResult{
+		{id: "byo-big503", baseURL: upstream.URL, apiKey: "k", builtin: false},
+	}}
+	setAISelectorForTest(t, sel)
+
+	clientConn, handled := serveRawRequest(t,
+		"POST /v1/messages HTTP/1.1\r\n"+
+			"Host: 127.0.0.1:56432\r\n"+
+			"Authorization: sk-aliang-local\r\n"+
+			"Content-Type: application/json\r\n"+
+			"Content-Length: "+fmt.Sprintf("%d", len(anthropicRequestBody))+"\r\n"+
+			"\r\n"+anthropicRequestBody)
+	defer clientConn.Close()
+
+	select {
+	case <-handled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("handler did not finish")
+	}
+
+	resp, err := stdhttp.ReadResponse(bufio.NewReader(clientConn), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != stdhttp.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want raw 503 passed through", resp.StatusCode)
+	}
+	if readErr != nil {
+		t.Fatalf("body read failed (truncated stream): %v", readErr)
+	}
+	if len(body) != len(big) {
+		t.Fatalf("held error body truncated: got %d bytes, want %d (cancel must not outlive held body)", len(body), len(big))
+	}
+	if _, _, _, _, failures := sel.snapshot(); len(failures) != 2 {
+		t.Fatalf("failures = %d, want 2 (两次 held 都必须上报)", len(failures))
 	}
 }

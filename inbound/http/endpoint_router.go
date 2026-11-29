@@ -29,6 +29,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
+	"time"
 
 	"aliang.one/nursorgate/common/logger"
 	M "aliang.one/nursorgate/inbound/tun/metadata"
@@ -89,8 +91,25 @@ const (
 )
 
 // aiForwardClient 是 BYO 上游的直连客户端:Timeout 0 = 不设总期限(SSE 流式
-// 响应可持续远超任何固定期限);连接级超时由 DefaultTransport 承担。
-var aiForwardClient = &http.Client{Timeout: 0}
+// 响应可持续远超任何固定期限);连接级超时由 DefaultTransport 承担。两道闸门:
+//   - CheckRedirect:3xx 原样透传——Go 默认跟随会把 301/302/303 的 POST 改写成
+//     GET 丢 body(307/308 则整包含 Bearer key 重放到新目标),配置错误被吞成
+//     静默垃圾应答;
+//   - ResponseHeaderTimeout:上游 accept 后不发头的挂死必须能打断——
+//     DefaultTransport 只覆盖拨号(30s)/TLS 握手(10s),不覆盖这一段,漏了它=
+//     槽位+goroutine 永久泄漏且永远够不着 ReportFailure(只能重启进程)。
+//     LLM 上游 SSE 首头秒级到达,120s 足够宽。
+var aiForwardClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 120 * time.Second
+	return &http.Client{
+		Timeout:   0,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}()
 
 // aiRouteFor 判定一条明文请求是否 AI path(spec §7.1 三条目)。返回 protocol
 // ("anthropic"/"openai")或 aggregate(/v1/models 聚合);ok=false 走原透明代理。
@@ -124,6 +143,17 @@ type aiForwardResult struct {
 	held      *http.Response // 收到但未透传的响应(429/5xx,留给重试耗尽时透传)
 	err       error          // 传输/流中断原因
 	configErr bool           // base_url 非法等 registry 数据问题(不计数不重试)
+	// clientAborted:失败源于客户端断开/取消(BYO 腿)。定类只认两个来源:
+	// ctx 已取消(watchClientConn 是唯一 cancel 源)或「写客户端 conn」的
+	// EPIPE/ECONNRESET(aiConnWriteError 打标)。不计数不重试——客户端走了
+	// 不是 endpoint 的病,重试也会对死连接空烧。
+	clientAborted bool
+	// cancelAttempt:held 出口的 attempt 生命周期所有权(M1 返工)——held
+	// body 活过本函数(重试 drain/耗尽透传都要读它),defer cancel 会把缓冲
+	// 外(>4096 字节)的 body 读全部掐死=大错误页协议级截断;cancel 由调用方
+	// 在 body 处置完后触发。nil=本出口已自灭。与 clientAborted 互斥:held
+	// 出口从不置 clientAborted(动这个先想清楚 body 归属)。
+	cancelAttempt func()
 }
 
 // errMsg 是 err 的安全字符串化:nil 时返回空串(防维护中的 nil-deref)。
@@ -209,6 +239,12 @@ func handleAIRequest(conn net.Conn, reader *bufio.Reader, req *http.Request, met
 		res := forwardAIAttempt(conn, reader, req, metadata, body, id, baseURL, apiKey, builtin)
 		release()
 
+		if res.clientAborted {
+			// 客户端已断开/取消:不计数不切候选(见 aiForwardResult.clientAborted)。
+			logger.Info(fmt.Sprintf("ai route: 客户端断开,放弃 endpoint=%s attempt=%d err=%v", id, attempt, res.err))
+			return
+		}
+
 		switch {
 		case res.configErr:
 			// registry 数据问题(base_url 非法):确定性失败,不计数不重试。
@@ -251,6 +287,10 @@ func handleAIRequest(conn net.Conn, reader *bufio.Reader, req *http.Request, met
 			aiSelector.ReportFailure(id, res.status, res.held.Status, until)
 			if attempt < aiMaxAttempts {
 				drainAndCloseAIResponse(res.held)
+				// held body 已处置完,收回 attempt 生命周期(M1 返工)。
+				if res.cancelAttempt != nil {
+					res.cancelAttempt()
+				}
 				// 重试切下一候选:把本失败 endpoint 记为 exclude,下次 Select
 				// 不再选它(429 与 5xx 同口径)。
 				excludeID = id
@@ -261,6 +301,10 @@ func handleAIRequest(conn net.Conn, reader *bufio.Reader, req *http.Request, met
 			logger.Warn(fmt.Sprintf("ai route: 重试耗尽,透传上游错误 endpoint=%s status=%d", id, res.status))
 			_, _ = writeAIUpstreamResponse(conn, res.held)
 			_ = res.held.Body.Close()
+			// held body 已处置完,收回 attempt 生命周期(M1 返工)。
+			if res.cancelAttempt != nil {
+				res.cancelAttempt()
+			}
 			return
 		}
 
@@ -333,7 +377,25 @@ func forwardAIByoAttempt(conn net.Conn, req *http.Request, body []byte, baseURL,
 	if err != nil {
 		return aiForwardResult{err: err, configErr: true}
 	}
-	attemptReq, err := http.NewRequestWithContext(context.Background(), req.Method, target.String(), bytes.NewReader(body))
+	// attempt ctx 挂接客户端 conn 生命周期(对抗检查 M1:历史行为 Background
+	// 裸挂,上游挂死=槽位+goroutine 永久泄漏且够不着 ReportFailure)。net/http
+	// 契约:ctx 在 body 读完前 done,则头等待与 body 读全部随取消中断——
+	// 「客户端断开 → 中止 attempt → release 归还槽位」一条链打通。
+	ctx, cancel := context.WithCancel(context.Background())
+	// held 出口的 cancel 所有权移交调用方(M1 返工):held body 活过本函数
+	// (重试 drain/耗尽透传),defer cancel 会把缓冲外的 body 读全部掐死;
+	// 其余出口由下方 defer 收尾。
+	holdCancel := false
+	defer func() {
+		if !holdCancel {
+			cancel()
+		}
+	}()
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	go watchClientConn(conn, cancel, watchDone)
+
+	attemptReq, err := http.NewRequestWithContext(ctx, req.Method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return aiForwardResult{err: fmt.Errorf("构造上游请求失败: %w", err), configErr: true}
 	}
@@ -349,7 +411,10 @@ func forwardAIByoAttempt(conn net.Conn, req *http.Request, body []byte, baseURL,
 
 	resp, err := aiForwardClient.Do(attemptReq)
 	if err != nil {
-		return aiForwardResult{status: 0, err: err}
+		// Do 路径只信 ctx(返工 C1):错误链里的 ECONNRESET/EPIPE 必然是上游侧
+		// (本函数不碰客户端 conn,LB 杀 keep-alive 是常态)——判成客户端=
+		// 不计数不切候选=熔断失明+客户端裸断。
+		return aiForwardResult{status: 0, err: err, clientAborted: ctx.Err() != nil}
 	}
 
 	status := resp.StatusCode
@@ -359,17 +424,81 @@ func forwardAIByoAttempt(conn net.Conn, req *http.Request, body []byte, baseURL,
 	// 透传最后一次上游错误响应。其余 4xx 仍照旧直通(不重试不计数)。
 	if status == http.StatusTooManyRequests || status >= 500 ||
 		status == http.StatusUnauthorized || status == http.StatusPaymentRequired {
-		// 不透传(留着重试/收尾),body 保持打开交还调用方处置。
-		return aiForwardResult{status: status, held: resp}
+		// 不透传(留着重试/收尾),body 保持打开交还调用方处置;cancel 所有权
+		// 一并移交(见 aiForwardResult.cancelAttempt)。
+		holdCancel = true
+		return aiForwardResult{status: status, held: resp, cancelAttempt: cancel}
 	}
 
 	// 2xx/3xx/4xx(非 429):透传。
 	completed, werr := writeAIUpstreamResponse(conn, resp)
 	_ = resp.Body.Close()
 	if werr != nil {
-		return aiForwardResult{status: status, started: true, err: werr}
+		return aiForwardResult{status: status, started: true, err: werr,
+			clientAborted: isClientConnAbort(werr, ctx)}
 	}
 	return aiForwardResult{status: status, started: true, completed: completed}
+}
+
+// watchClientConn 监视客户端 conn 断开:EOF/复位即 cancel,让阻塞中的头等待
+// 与 body 读立刻中断。读侧用短期限轮询,attempt 结束(watchDone 关闭)即退出,
+// 不与 conn 归还后的正常生命周期竞争。客户端在等上游时又发数据(one-request-
+// per-conn 下不该发生)则放弃监视——读掉的 1 字节无法回退,按原语义走。
+func watchClientConn(conn net.Conn, cancel context.CancelFunc, watchDone <-chan struct{}) {
+	buf := make([]byte, 1)
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		n, err := conn.Read(buf)
+		select {
+		case <-watchDone:
+			_ = conn.SetReadDeadline(time.Time{})
+			return
+		default:
+		}
+		if n > 0 {
+			_ = conn.SetReadDeadline(time.Time{})
+			return
+		}
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			// EOF/连接复位:客户端已断开。
+			cancel()
+			return
+		}
+	}
+}
+
+// aiConnWriteError 打标「写向客户端 conn」的失败——isClientConnAbort 只对这一
+// 类做 EPIPE/ECONNRESET 客户端断开判定;上游侧错误(Do 失败/body 读失败)绝不
+// 进该类(C1 返工:读侧错误链里的 ECONNRESET 必然是上游的——LB 杀 keep-alive
+// 是常态,误判成客户端=不计数不切候选=熔断失明+客户端裸断)。
+type aiConnWriteError struct{ err error }
+
+func (e aiConnWriteError) Error() string { return e.err.Error() }
+func (e aiConnWriteError) Unwrap() error { return e.err }
+
+// isClientConnAbort 定类「写回客户端」失败来源(M2/C1 返工):ctx 已取消
+// (watcher 判定客户端断开),或错误是 aiConnWriteError 且底层为 EPIPE/ECONNRESET
+// (写客户端 broken pipe)。上游 body 读失败(ctx 未取消、无写标)不在此列——
+// 那是 endpoint 的病,必须计数(failover/熔断)。客户端断开不计入 endpoint
+// 健康链(M2:CLI 连按 ESC 三次把健康行误熔断的根因)。
+func isClientConnAbort(err error, ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	var cw aiConnWriteError
+	if errors.As(err, &cw) {
+		var opErr *net.OpError
+		if errors.As(cw.err, &opErr) {
+			return errors.Is(opErr.Err, syscall.EPIPE) || errors.Is(opErr.Err, syscall.ECONNRESET)
+		}
+	}
+	return false
 }
 
 // handleAIModelsRequest GET /v1/models 聚合:直接序列化 ModelsUnion,不转发。
@@ -440,7 +569,9 @@ var aiHopByHopHeaders = []string{
 // (watcher relay 的注入凭据,客户端自带的同名头是伪造,路由层是最后一跳,
 // 必须剥——BYO/builtin 两侧口径一致)。
 var aiSkipRequestHeaders = func() map[string]bool {
-	m := map[string]bool{"Host": true, "Content-Length": true, "Authorization-Inner": true, "X-Endpoint-Id": true}
+	// X-Api-Key:客户端配置文件里的真实平台 key(spec §13 保留形态)——
+	// 「本期不注入行 key」不等于「透传客户端 key」,透传=凭据外泄给第三方上游。
+	m := map[string]bool{"Host": true, "Content-Length": true, "Authorization-Inner": true, "X-Endpoint-Id": true, "X-Api-Key": true}
 	for _, h := range aiHopByHopHeaders {
 		m[h] = true
 	}
@@ -542,12 +673,27 @@ func writeAIUpstreamResponse(conn net.Conn, resp *http.Response) (completed bool
 	}
 	head.WriteString("\r\n")
 	if _, err := conn.Write(head.Bytes()); err != nil {
-		return false, err
+		return false, aiConnWriteError{err: err}
 	}
-	if _, err := io.Copy(conn, resp.Body); err != nil {
-		return false, err
+	// 手写读/写循环替代 io.Copy(C1 返工):Copy 把「上游 body 读失败」与
+	// 「客户端 conn 写失败」混进同一个 error,无法定类——上游中途 RST 会被
+	// 误判成客户端断开。读错误(含 ctx 取消)原样上抛按上游处置,写错误打
+	// aiConnWriteError 标按客户端处置。
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := conn.Write(buf[:n]); werr != nil {
+				return false, aiConnWriteError{err: werr}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return true, nil
+			}
+			return false, rerr
+		}
 	}
-	return true, nil
 }
 
 // writeAIResponseHeaders 写回上游响应头,剥逐跳头与框架头(重新定框)。

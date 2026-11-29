@@ -187,6 +187,12 @@ func (s *EndpointStore) Create(e *config.LLMEndpoint) error {
 	if strings.TrimSpace(e.Models) == "" {
 		e.Models = "[]"
 	}
+	// egress_kernel 是 Create 白名单外唯一随全行落库的列——不守这里,任何
+	// 未来直调 Create 的路径(导入/复制/QuickSetup)都能造出第二行出口,
+	// 击穿「全表至多一行=1」(唯一写入口=SetEgressKernel 事务)。
+	if e.EgressKernel {
+		return errors.New("llm_endpoint.egress_kernel 只能经 SetEgressKernel 事务设置")
+	}
 	if err := e.Validate(); err != nil {
 		return err
 	}

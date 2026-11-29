@@ -1320,6 +1320,35 @@ func TestEndpointService_SelectDoesNotReviveConcurrentDisable(t *testing.T) {
 	}
 }
 
+// ---- 对抗检查坐实(不变量 14):懒恢复锁内重读守卫必须识别锁存特征 -------------
+//
+// 「冷却刚到期的熔断快照 ‖ 并发 401 落锁存」交错:调用方快照(disabled+cooldown
+// 过期)放行进锁,窗口内 ReportFailure(401) 先落锁存(disabled+cooldown=0),
+// 恢复方锁内重读若不识别「disabled∧cooldown≤0」特征,会把锁存整行抹回 ok——
+// 死 key 重新进池。上面的 SelectDoesNotReviveConcurrentDisable 钉的是 5xx 计数
+// 路径(写入带 cooldown>now,被既有守卫挡住),锁存∧懒恢复交错零覆盖,这里补上。
+func TestEndpointService_RecoverDoesNotWipeConcurrentLatch(t *testing.T) {
+	svc, store := newEndpointTestHarness(t)
+	createEndpoint(t, store, anthropicEP("ep-latch", 10))
+
+	// store 当前态 = 401/402 锁存(disabled + 无冷却,绕池门控,永不自愈)。
+	markHealth(t, store, "ep-latch", storage.HealthUpdate{
+		Status: "disabled", Failures: 0, CooldownUntil: 0, RateLimitedUntil: 0, LastErr: "401 unauthorized",
+	})
+
+	// 调用方手里的快照 = 冷却刚到期的熔断行(recoverIfNeeded 的 designed
+	// operating point;真实交错=快照与锁内重读之间并发 401 落了锁存)。
+	now := time.Now().Unix()
+	stale := &config.LLMEndpoint{ID: "ep-latch", HealthStatus: "disabled", CooldownUntil: now - 1}
+	svc.recoverIfNeeded(stale, now)
+
+	got := mustGet(t, store, "ep-latch")
+	if got.HealthStatus != "disabled" || got.CooldownUntil != 0 {
+		t.Fatalf("懒恢复不得抹除并发落下的 401/402 锁存(不变量 14), got status=%q cooldown=%d",
+			got.HealthStatus, got.CooldownUntil)
+	}
+}
+
 // ---- quality fix:补充边界用例(Minor 5)--------------------------------------
 
 func TestEndpointService_AcquireGateRebuildOnLimitChange(t *testing.T) {

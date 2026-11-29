@@ -321,6 +321,12 @@ func (s *EndpointService) recoverIfNeeded(e *config.LLMEndpoint, now int64) {
 	if cur.HealthStatus == "ok" || cur.CooldownUntil > now || cur.RateLimitedUntil > now {
 		return // 已被并发路径处理(恢复/再摘除/再限流),不覆盖
 	}
+	if cur.HealthStatus != "ok" && cur.CooldownUntil <= 0 {
+		// 并发路径刚落 401/402 锁存(disabled∧无冷却):与快照预检同款特征,
+		// 懒恢复不得自愈(不变量 14)。漏这条=「过期熔断快照‖并发锁存」交错
+		// 把死 key 抹回 ok 重新进池。
+		return
+	}
 	if err := s.store.UpdateHealth(e.ID, storage.HealthUpdate{
 		Status: "ok", Failures: 0, CooldownUntil: 0, RateLimitedUntil: 0, LastErr: "",
 	}); err != nil {
