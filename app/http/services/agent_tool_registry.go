@@ -146,9 +146,36 @@ func buildAgentToolRegistry() *tools.Registry {
 			Handler: agentPeerExecPayload,
 		},
 		&tools.Tool{
+			// 统一互传入口(Phase 3 互传语义统一,2026-11-29):AI 只见「transfer
+			// (A→B)」,二选一、缺省侧=本机;fetch/push 二分从模型视野消失。
+			// registry 面描述压在 toolDescMaxLen(500) 内——完整版契约(含拒绝
+			// 处理引导)在 stdio/agentcore/bridge 面。
+			ID:    "peer_transfer_file",
+			Event: AgentPeerToolEventTransferFile,
+			Description: "Transfer a file between two devices, either direction: pull from another " +
+				"device onto this machine, or send from this machine to another. Provide exactly ONE " +
+				"of source_device_id / target_device_id — the omitted side is this machine. Two-other-" +
+				"device transfers are not supported. Device owners gate reads/writes via per-caller " +
+				"grants; a denial is reported, not retried. Returns a transfer_id; completion arrives " +
+				"via transfer progress events.",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"source_device_id": map[string]interface{}{"type": "string", "description": "Device to copy FROM; omit when the file is on this machine"},
+					"target_device_id": map[string]interface{}{"type": "string", "description": "Device to copy TO; omit when it should land on this machine"},
+					"source_path":      map[string]interface{}{"type": "string", "description": "Absolute path of the file on the source machine (its own local path when sending)"},
+				},
+				"required": []string{"source_path"},
+			},
+			Caps:    tools.Caps{ReadOnly: false, TimeoutMs: 65000, MaxOutputBytes: 32768},
+			Handler: agentPeerTransferFilePayload,
+		},
+		&tools.Tool{
+			// deprecated 别名(Phase 3):走旧 fetch 端点,存量调用方零感;
+			// 一个发布周期后随 Phase 4 退役。
 			ID:    "peer_fetch_file",
 			Event: AgentPeerToolEventFetchFile,
-			Description: "Queue an asynchronous file fetch from another device in the same account " +
+			Description: "[deprecated: use peer_transfer_file] Queue an asynchronous file fetch from another device in the same account " +
 				"into this machine's transfer inbox. The source device must have peer fetch enabled. " +
 				"Returns a transfer_id; completion arrives via transfer.progress events. Cancellation " +
 				"only aborts the local wait — the transfer may still complete; check the inbox before " +

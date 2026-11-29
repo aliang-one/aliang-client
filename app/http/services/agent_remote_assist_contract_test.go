@@ -49,6 +49,7 @@ import (
 //     故从未踩到这条路径);
 //  2. HOME→TempDir:newAgentAIManager 构造经 agentCoreJournalDir 读 $HOME/.aliang
 //     (本目录只记路径不开文件,隔离属纵深防御)。
+//
 // ai 管理器必须非 nil:disabled-gate 腿的 forceDisconnectRemote 会调
 // ai.closeAllWithReason(nil receiver 的 m.mu.Lock() 是裸 deref)。
 func newAssistContractHarness(t *testing.T) *assistHarness {

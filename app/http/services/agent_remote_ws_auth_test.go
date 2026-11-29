@@ -37,7 +37,7 @@ func newHandshakeTestService(t *testing.T) *AgentService {
 	svc.mu.Unlock()
 	svc.state.Enabled = true
 	svc.state.Registered = true
-		svc.storeForwardedCredential("Bearer stale_jwt")
+	svc.storeForwardedCredential("Bearer stale_jwt")
 	return svc
 }
 
@@ -71,7 +71,7 @@ func TestHandleHandshakeUnauthorizedHardInvalidLetsLoopExit(t *testing.T) {
 	remoteWSAuthRecovery = func(reason string) {
 		// 模拟 HardInvalid：刷新令牌被永久拒绝，本地会话被清。
 		svc.mu.Lock()
-				svc.storeForwardedCredential("")
+		svc.storeForwardedCredential("")
 		svc.mu.Unlock()
 	}
 	t.Cleanup(func() { remoteWSAuthRecovery = previous })

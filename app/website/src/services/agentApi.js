@@ -152,6 +152,35 @@ export async function setPeerDeviceGates(payload) {
   });
 }
 
+// --- 按调用方授权管理面(Phase 2 互传语义统一,2026-11-29) ---
+// 透传 agent 本地路由 /api/agent/peer/grants(GET 列表 / PUT 授予 /
+// DELETE 撤销),服务端真值=云端 /api/devices/{target}/peer-grants 三端点。
+// target 一律缺省=本机(管理的是「本机允许谁对我做什么」)。
+export async function getPeerGrants() {
+  return request('/api/agent/peer/grants', { method: 'GET' });
+}
+
+export async function putPeerGrant(callerDeviceId, scopes) {
+  if (!Array.isArray(scopes) || scopes.length === 0) {
+    throw new Error('peerGrants_emptyScopes');
+  }
+  return request('/api/agent/peer/grants', {
+    method: 'PUT',
+    body: JSON.stringify({ caller_device_id: callerDeviceId, scopes }),
+  });
+}
+
+export async function revokePeerGrant(callerDeviceId) {
+  return request(`/api/agent/peer/grants?caller_device_id=${encodeURIComponent(callerDeviceId)}`, {
+    method: 'DELETE',
+  });
+}
+
+// grants 管理区的 caller 候选列表:同账号设备(排除本机)。
+export async function getPeerDevices() {
+  return request('/api/agent/peer/devices', { method: 'GET' });
+}
+
 // --- mesh 节点转发网（仪表盘组网卡只读数据源；design §9）---
 // 配置写不走这两个端点——mesh 配置经既有 /api/config/customer 的
 // customer.mesh 段提交（Task 14 后端决策，避免 peer_mcp 两段式复杂度）。

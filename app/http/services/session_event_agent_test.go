@@ -37,7 +37,7 @@ func TestApplyLogoutSessionEventClearsForwardedIdentityAndAgentState(t *testing.
 
 	service := NewAgentService()
 	service.mu.Lock()
-		service.storeForwardedCredential("Bearer stale-access")
+	service.storeForwardedCredential("Bearer stale-access")
 	service.forwardedUserKey = "id:42"
 	service.state.Enabled = true
 	service.state.Registered = true
@@ -67,7 +67,7 @@ func TestApplyRefreshInvalidSessionEventClearsForwardedIdentityAndAgentState(t *
 
 	service := NewAgentService()
 	service.mu.Lock()
-		service.storeForwardedCredential("Bearer stale-access")
+	service.storeForwardedCredential("Bearer stale-access")
 	service.forwardedUserKey = "id:42"
 	service.state.Enabled = true
 	service.state.Registered = true

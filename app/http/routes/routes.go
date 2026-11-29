@@ -314,12 +314,17 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	register("/api/agent/tools", h.Agent.HandleTools, http.MethodGet)
 	register("/api/agent/protocol", h.Agent.HandleProtocol, http.MethodGet)
 	register("/api/agent/tools/launch", h.Agent.HandleLaunch, http.MethodPost)
-	// 设备互传本地触发（D13）：转发 PhoneServer POST /api/transfers
-	register("/api/agent/transfers", h.Agent.HandleTransferCreate, http.MethodPost)
+	// 设备互传本地触发端点(/api/agent/transfers)已于 2026-11-29 Phase 0 退役:
+	// 101327e4 的省设备头分支把云端形状围栏旁路成零闸任意 B→C 写通道,整条
+	// loopback 代理腿拆除。设备 AI 传输走 /api/agent/peer/transfer-file(受
+	// peer grants 管辖);仪表盘人工互传(未来)走浏览器直连 PhoneServer 用户分支。
 	// 设备互访本地面（peer-link / `aliang mcp` stdio 面的 HTTP 后端）：核心侧
 	// 透传到 user agent runtime（双注册教训：缺这里=404，2026-10-21 实测）。
 	register("/api/agent/peer/exec", h.Agent.HandlePeerExec, http.MethodPost)
 	register("/api/agent/peer/fetch-file", h.Agent.HandlePeerFetchFile, http.MethodPost)
+	// 统一互传入口(Phase 3 互传语义统一):二选一、缺省侧=本机,fetch/push 只是
+	// 方向;云端 grants/总闸按方向判定。fetch-file 旧端点保留(deprecated 别名)。
+	register("/api/agent/peer/transfer-file", h.Agent.HandlePeerTransferFile, http.MethodPost)
 	register("/api/agent/peer/devices", h.Agent.HandlePeerDevices, http.MethodGet)
 	register("/api/agent/peer/device-info", h.Agent.HandlePeerDeviceInfo, http.MethodGet)
 	register("/api/agent/peer/note", h.Agent.HandlePeerNote, http.MethodPost)
@@ -330,6 +335,8 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	register("/api/agent/openviking/apply", h.Agent.HandleOpenVikingApply, http.MethodPost)
 	// 设备门禁开关(GET 读本机现值,POST 部分更新落库)。
 	register("/api/agent/peer/gates", h.Agent.HandlePeerGates, http.MethodGet, http.MethodPost)
+	// 按调用方授权管理面(Phase 2):仪表盘 grants 区数据源,透传云端三端点。
+	register("/api/agent/peer/grants", h.Agent.HandlePeerGrants, http.MethodGet, http.MethodPut, http.MethodDelete)
 	// 远程协助总开关 gates(spec 2026-11-26-remote-assist-design §7.1):GET 读 /
 	// POST 写 remote_assist_enabled。真身在 user agent runtime,core 侧
 	// proxyIfNeeded 透传;双注册另一处 agentruntime/server.go(缺任一侧=404

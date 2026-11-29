@@ -80,7 +80,7 @@ func peerToolsTestEnv(t *testing.T, ts *peerToolsTestServer) *AgentService {
 	svc.mu.Lock()
 	svc.state.Registered = true
 	svc.state.DeviceID = "device-b"
-		svc.storeForwardedCredential("Bearer peer-test-token")
+	svc.storeForwardedCredential("Bearer peer-test-token")
 	svc.mu.Unlock()
 
 	origProvider := agentPeerServiceProvider
@@ -145,7 +145,7 @@ func TestDoAgentServerPOST_RequiresAuthAndRegistration(t *testing.T) {
 	svc := peerToolsTestEnv(t, ts)
 
 	svc.mu.Lock()
-		svc.storeForwardedCredential("")
+	svc.storeForwardedCredential("")
 	svc.mu.Unlock()
 	if _, err := svc.doAgentServerPOST(context.Background(), ts.srv.URL+"/x", nil); err == nil ||
 		!strings.Contains(err.Error(), "authorization") {
@@ -153,7 +153,7 @@ func TestDoAgentServerPOST_RequiresAuthAndRegistration(t *testing.T) {
 	}
 
 	svc.mu.Lock()
-		svc.storeForwardedCredential("Bearer x")
+	svc.storeForwardedCredential("Bearer x")
 	svc.state.Registered = false
 	svc.mu.Unlock()
 	if _, err := svc.doAgentServerPOST(context.Background(), ts.srv.URL+"/x", nil); err == nil ||
@@ -507,10 +507,11 @@ func TestAgentCorePeerTools_BridgeSharesHandlers(t *testing.T) {
 
 	m := &agentAIManager{coreJournal: newAgentCoreJournal(t.TempDir())}
 	tools := m.agentCorePeerTools(agentAIRun{sessionID: "sess-bridge"})
-	// 5 peer 互访 + 4 mesh 诊断读面(读面批 2026-11-20,后四件无注册表事件
+	// 6 peer 互访(Phase 3 统一互传 peer.transfer_file 加一,2026-11-29)
+	// + 4 mesh 诊断读面(读面批 2026-11-20,后四件无注册表事件
 	// 无 CLI bridge 面,见 agent_peer_tools.go mesh 常量块注释)。
-	if len(tools) != 9 {
-		t.Fatalf("tools = %d, want 9", len(tools))
+	if len(tools) != 10 {
+		t.Fatalf("tools = %d, want 10", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tool := range tools {
@@ -587,7 +588,7 @@ func TestDoAgentServerPOST_DedicatedClientWaitsPastEightSeconds(t *testing.T) {
 	svc.mu.Lock()
 	svc.state.Registered = true
 	svc.state.DeviceID = "device-b"
-		svc.storeForwardedCredential("Bearer t")
+	svc.storeForwardedCredential("Bearer t")
 	svc.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

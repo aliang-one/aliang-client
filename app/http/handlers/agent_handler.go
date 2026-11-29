@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -208,6 +207,50 @@ func (h *AgentHandler) HandlePeerExec(w http.ResponseWriter, r *http.Request) {
 	common.Success(w, map[string]interface{}{"result": text})
 }
 
+// HandlePeerTransferFile 统一互传入口(Phase 3 互传语义统一,2026-11-29):
+// POST /api/agent/peer/transfer-file {source_device_id?, target_device_id?,
+// source_path}——「二选一、缺省侧=本机」,fetch/push 只是方向陈述。形状预检
+// 在本地拦(不烧网络往返);授权(grants/总闸)/掩蔽/能力位校验全在服务端与
+// 两端 agent,这里不重复。peer_fetch_file 旧端点原样保留(deprecated 别名)。
+func (h *AgentHandler) HandlePeerTransferFile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		common.Error(w, http.StatusMethodNotAllowed, "Method not allowed", nil)
+		return
+	}
+	if h.proxyIfNeeded(w, r) {
+		return
+	}
+	defer r.Body.Close()
+	var payload struct {
+		SourceDeviceID string `json:"source_device_id"`
+		TargetDeviceID string `json:"target_device_id"`
+		SourcePath     string `json:"source_path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&payload); err != nil {
+		common.ErrorBadRequest(w, "Invalid peer transfer payload", nil)
+		return
+	}
+	source := strings.TrimSpace(payload.SourceDeviceID)
+	target := strings.TrimSpace(payload.TargetDeviceID)
+	if (source == "") == (target == "") {
+		common.ErrorBadRequest(w,
+			"exactly one of source_device_id / target_device_id is required; the omitted side is this machine", nil)
+		return
+	}
+	if strings.TrimSpace(payload.SourcePath) == "" {
+		common.ErrorBadRequest(w, "source_path is required", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	text, err := h.service.PeerTransferFileLocal(ctx, source, target, payload.SourcePath)
+	if err != nil {
+		common.Error(w, http.StatusBadGateway, err.Error(), nil)
+		return
+	}
+	common.Success(w, map[string]interface{}{"result": text})
+}
+
 func (h *AgentHandler) HandlePeerFetchFile(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		common.Error(w, http.StatusMethodNotAllowed, "Method not allowed", nil)
@@ -341,6 +384,69 @@ func (h *AgentHandler) HandlePeerGates(w http.ResponseWriter, r *http.Request) {
 	default:
 		// common.Error 收业务码（100-299），直传 http.StatusMethodNotAllowed 会被
 		// 映射成 500；此处须真实 405，同 HandlePeerMcp 的 http.Error 惯例。
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// HandlePeerGrants 按调用方授权管理面(Phase 2 互传语义统一,2026-11-29):
+// GET 读 target(缺省=本机)的 grants 列表;PUT 授予/更新 caller 的 scopes
+// (exec/fetch/transfer);DELETE 撤销 caller(查询参数 caller_device_id)。
+// 透传云端 /api/devices/{target}/peer-grants 三端点(已在线),形状预检本地拦。
+func (h *AgentHandler) HandlePeerGrants(w http.ResponseWriter, r *http.Request) {
+	if h.proxyIfNeeded(w, r) {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		ctx, cancel := context.WithTimeout(r.Context(), 14*time.Second)
+		defer cancel()
+		grants, err := h.service.PeerGrantsLocal(ctx, r.URL.Query().Get("target_device_id"))
+		if err != nil {
+			common.Error(w, http.StatusBadGateway, err.Error(), nil)
+			return
+		}
+		common.Success(w, grants)
+	case http.MethodPut:
+		var req struct {
+			TargetDeviceID string   `json:"target_device_id"`
+			CallerDeviceID string   `json:"caller_device_id"`
+			Scopes         []string `json:"scopes"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+			common.ErrorBadRequest(w, "Invalid request body", nil)
+			return
+		}
+		if strings.TrimSpace(req.CallerDeviceID) == "" {
+			common.ErrorBadRequest(w, "caller_device_id is required", nil)
+			return
+		}
+		if len(req.Scopes) == 0 {
+			common.ErrorBadRequest(w, "scopes must contain at least one of exec / fetch / transfer", nil)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		grant, err := h.service.PeerGrantSetLocal(ctx, req.TargetDeviceID, req.CallerDeviceID, req.Scopes)
+		if err != nil {
+			common.Error(w, http.StatusBadGateway, err.Error(), nil)
+			return
+		}
+		common.Success(w, grant)
+	case http.MethodDelete:
+		caller := strings.TrimSpace(r.URL.Query().Get("caller_device_id"))
+		if caller == "" {
+			common.ErrorBadRequest(w, "caller_device_id query parameter is required", nil)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		result, err := h.service.PeerGrantRevokeLocal(ctx, r.URL.Query().Get("target_device_id"), caller)
+		if err != nil {
+			common.Error(w, http.StatusBadGateway, err.Error(), nil)
+			return
+		}
+		common.Success(w, result)
+	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -1109,69 +1215,4 @@ func (h *AgentHandler) HandleSessionEvent(w http.ResponseWriter, r *http.Request
 	}
 	h.service.ApplySessionEvent(req.To, req.Reason)
 	common.Success(w, map[string]interface{}{"status": "ok"})
-}
-
-// HandleTransferCreate 本地触发设备互传（D13）：仪表盘/脚本 POST 本端点，
-// 本 handler 只做「字段透视 + 转发 PhoneServer POST /api/transfers」。路径
-// 解析、类型校验、能力位门禁（file_transfer_v1）都在服务端与两端 agent，
-// 这里不重复做——重复实现必然漂移。
-// POST /api/agent/transfers {source_path, target_device_id, filename?, is_directory_archive?}
-func (h *AgentHandler) HandleTransferCreate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		common.Error(w, http.StatusMethodNotAllowed, "Method not allowed", nil)
-		return
-	}
-	// 本地入口加固（审计 P2）：①强制 loopback——source_path 直读能力等于
-	// agent 进程权限（运营已移除读围栏），默认绑定 127.0.0.1 之外必须再兜
-	// 一层，--host 改绑时也拦得住；②拒绝跨源 Origin——浏览器对跨源 POST
-	// 恒带 Origin，text/plain 免预检的 CSRF 盲触发在此断掉；curl/脚本不带
-	// Origin 不受影响。
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err != nil ||
-		(host != "127.0.0.1" && host != "::1") {
-		common.Error(w, common.CodeForbidden, "Loopback only", nil)
-		return
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil {
-			common.Error(w, common.CodeForbidden, "Invalid origin", nil)
-			return
-		}
-		switch u.Hostname() {
-		case "127.0.0.1", "localhost", "::1":
-			// 本机仪表盘页面，放行
-		default:
-			common.Error(w, common.CodeForbidden, "Cross-origin requests are not allowed", nil)
-			return
-		}
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil {
-		common.ErrorBadRequest(w, "Invalid request body", nil)
-		return
-	}
-	var payload map[string]interface{}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		common.ErrorBadRequest(w, "Invalid JSON body", nil)
-		return
-	}
-	// 必填字段本地先拦一道，错误信息比服务端 404/400 更可读。
-	for _, field := range []string{"source_path", "target_device_id"} {
-		if v, _ := payload[field].(string); strings.TrimSpace(v) == "" {
-			common.ErrorBadRequest(w, "Missing required field: "+field, nil)
-			return
-		}
-	}
-	raw, err := h.service.CreateTransferViaServer(payload)
-	if err != nil {
-		writeAgentServiceError(w, "Create transfer failed", err)
-		return
-	}
-	// PhoneServer 成功响应已按 {data:...} 信封解包：原样透传 transfer 对象。
-	var transfer json.RawMessage
-	if err := json.Unmarshal(raw, &transfer); err != nil {
-		common.ErrorInternalServer(w, "Malformed transfer response", map[string]interface{}{"error": err.Error()})
-		return
-	}
-	common.Success(w, map[string]interface{}{"transfer": transfer})
 }

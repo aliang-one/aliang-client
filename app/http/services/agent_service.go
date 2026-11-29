@@ -2185,24 +2185,7 @@ func (s *AgentService) callAgentServer(method string, endpoint string, payload i
 	return s.callAgentServerWithAuthorization(method, endpoint, payload, effectiveAgentRegisterAuthHeader(authHeader))
 }
 
-// agentCallOptions 是 agent server 调用的逐路径选项(默认零值=既有行为)。
-//
-// omitDeviceIDHeader:不附加 X-Aliang-Device-ID。只给「本地互传代理」
-// (CreateTransferViaServer,body 含 target_device_id)用——云端 POST /api/transfers
-// 的形状围栏(PhoneServer transfers.ts)对「带设备头+target_device_id」必 400
-// device_fetch_target_forbidden(2026-10-30 起本地互传功能性死亡);服务端人工
-// 互传分支只验 JWT 属主,设备头非必需。其余 26 个调用方一律不动。
-type agentCallOptions struct {
-	omitDeviceIDHeader bool
-}
-
 func (s *AgentService) callAgentServerWithAuthorization(method string, endpoint string, payload interface{}, authHeader string) ([]byte, error) {
-	return s.callAgentServerOpts(method, endpoint, payload, authHeader, agentCallOptions{})
-}
-
-// callAgentServerOpts 是 callAgentServerWithAuthorization 的带选项形态(401
-// 续期/转发重试链原样保留,选项透传到每一次 doCallAgentServerOpts)。
-func (s *AgentService) callAgentServerOpts(method string, endpoint string, payload interface{}, authHeader string, opts agentCallOptions) ([]byte, error) {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		return nil, errors.New("agent server endpoint is empty")
@@ -2218,7 +2201,7 @@ func (s *AgentService) callAgentServerOpts(method string, endpoint string, paylo
 		return nil, agentChannelBackoffError{endpoint: sanitizeAgentEndpoint(endpoint)}
 	}
 
-	raw, err := s.doCallAgentServerOpts(method, endpoint, payload, authHeader, opts)
+	raw, err := s.doCallAgentServer(method, endpoint, payload, authHeader)
 	if err == nil {
 		agentChannelHealthInstance.recordSuccess(endpoint)
 		return raw, nil
@@ -2238,7 +2221,7 @@ func (s *AgentService) callAgentServerOpts(method string, endpoint string, paylo
 	// 效会话——同分钟内 status 同步(转发凭据)200 / inbox(进程 store)401
 	// 双实证。与被拒头不同 → 先用转发凭据重试一次;它也被拒才落入本地续期。
 	if forwarded := s.forwardedCredentialIfDifferent(rejectedAuth); forwarded != "" {
-		rawF, errF := s.doCallAgentServerOpts(method, endpoint, payload, forwarded, opts)
+		rawF, errF := s.doCallAgentServer(method, endpoint, payload, forwarded)
 		if errF == nil {
 			agentChannelHealthInstance.recordSuccess(endpoint)
 			logger.Info(fmt.Sprintf("[AGENT-CHANNEL] 401 recovered with forwarded credential endpoint=%s", sanitizeAgentEndpoint(endpoint)))
@@ -2253,7 +2236,7 @@ func (s *AgentService) callAgentServerOpts(method string, endpoint string, paylo
 	}
 	fresh, refreshErr := agentChannelRefreshHeader()
 	if refreshErr == nil && strings.TrimSpace(fresh) != "" && strings.TrimSpace(fresh) != strings.TrimSpace(authHeader) {
-		raw2, err2 := s.doCallAgentServerOpts(method, endpoint, payload, fresh, opts)
+		raw2, err2 := s.doCallAgentServer(method, endpoint, payload, fresh)
 		if err2 == nil {
 			agentChannelHealthInstance.recordSuccess(endpoint)
 			logger.Info(fmt.Sprintf("[AGENT-CHANNEL] 401 recovered after refresh endpoint=%s", sanitizeAgentEndpoint(endpoint)))
@@ -2286,12 +2269,11 @@ func (s *AgentService) callAgentServerOpts(method string, endpoint string, paylo
 	return nil, err
 }
 
+// doCallAgentServer 实际出站逻辑;设备身份头恒附(DeviceID 非空即设)——
+// 设备侧对 PhoneServer 的一切请求必须自报设备身份,任何「按路径省设备头」
+// 的选项形态都被禁止(2026-11-29 Phase 0 拆除 101327e4 的 omitDeviceIDHeader:
+// 它把形状围栏旁路成了零闸任意 B→C 写通道)。
 func (s *AgentService) doCallAgentServer(method string, endpoint string, payload interface{}, authHeader string) ([]byte, error) {
-	return s.doCallAgentServerOpts(method, endpoint, payload, authHeader, agentCallOptions{})
-}
-
-// doCallAgentServerOpts 是 doCallAgentServer 的带选项形态;实际出站逻辑在此。
-func (s *AgentService) doCallAgentServerOpts(method string, endpoint string, payload interface{}, authHeader string, opts agentCallOptions) ([]byte, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -2310,7 +2292,7 @@ func (s *AgentService) doCallAgentServerOpts(method string, endpoint string, pay
 	if authHeader != "" {
 		req.Header.Set("Authorization", authHeader)
 	}
-	if deviceID := strings.TrimSpace(s.state.DeviceID); deviceID != "" && !opts.omitDeviceIDHeader {
+	if deviceID := strings.TrimSpace(s.state.DeviceID); deviceID != "" {
 		req.Header.Set("X-Aliang-Device-ID", deviceID)
 	}
 	// Identity is carried solely by the standard `Authorization: <aliang JWT>`
