@@ -357,6 +357,15 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	// 同族),本层只透传。双注册另一处 routes.go(缺任一侧=404 透传,
 	// 2026-10-21 教训同族;/api/mesh 前缀 parity 护栏覆盖)。
 	mux.HandleFunc("POST /api/mesh/stun_probe", meshForward.ServeHTTP)
+	// 搭桥(NET-02 优化 A):acceptor/pinner/client 都住 core(配置写路径与
+	// mesh 身份密钥在 core 侧),56433 一律 forward-to-core。request 是局域网
+	// 面(凭据=帧签名);decide/requests/apply 是管理面,core 侧按 RemoteAddr
+	// 判回环——56433 整个 mux 包在 loopbackOnly 里,能到 forward 的必是本机
+	// 回环,core 放行不放宽边界。
+	mux.HandleFunc("POST /api/mesh/bridge/request", meshForward.ServeHTTP)
+	mux.HandleFunc("POST /api/mesh/bridge/decide", meshForward.ServeHTTP)
+	mux.HandleFunc("GET /api/mesh/bridge/requests", meshForward.ServeHTTP)
+	mux.HandleFunc("POST /api/mesh/bridge/apply", meshForward.ServeHTTP)
 }
 
 func loopbackOnly(next http.Handler) http.Handler {
