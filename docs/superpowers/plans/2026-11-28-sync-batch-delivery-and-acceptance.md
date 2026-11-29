@@ -681,3 +681,22 @@ plan §3 的真机步骤需要手机与 TUI 配合，这部分留给用户。能
 - `dev-d3dd4bf2` linux 跑 **1.1.10**，还有一台设备没升。
 - 0.196 的二进制在 14:41 被并行会话换成 1.1.161-local（含三债修复，
   `/api/agent/status` 带 `last_bound_user` 已核实）。
+
+### 9.7 NET-02 搭桥请求协议（2026-11-29，优化 A 三步）
+
+细化稿 §4A 的 A 项「搭桥请求与批准协议」，B 侧已完整落地（master `546e6735`）：
+
+| 步 | 提交 | 内容 |
+|---|---|---|
+| 1 帧格式 | `4d8c37a0` | `lanbeacon.BridgeRequestFields` + Ed25519 签名（与 beacon 同一把 mesh 身份）。签名域含 scopes，120s 时间窗，`BridgeReplayWindow` 按 device 严格递增防重放。未知/空 scope 签不了也验不过 |
+| 2 接收端 | `a0c3785c` | `POST /api/mesh/bridge/request`（局域网面，凭据=帧签名）。验签后按 AccountHash 分流：同账号自动批准，异账号进 pending（上限 64，TTL 10 分钟）。`decide`/`requests` 两个管理面端点走回环或 dashboard session |
+| 3a 钉扎 | `546e6735` | 批准即 `BridgePinner.Pin`：公钥追加进 `mesh_authorized_keys`（尾注释=device_id，幂等），申请 egress 的同时 `forward_enable=true`。走 `UpdateCommittedCustomerConfig` 同一条路径 |
+
+**还没做的**
+
+- 3b C 侧钉扎：C 拉到 approved 后，把 B 的 device_id + host_key 写进自己的 `mesh.peers`，设 `fallback.next_hop=B`。需要 C 侧的轮询客户端和 host_key 来源（beacon 的 `cert_fingerprint` 是 TLS 指纹，不是 SSH host key——要核实两者口径）。
+- B 侧 `BridgeRequest` 的 `MeshPubKey` 与 beacon 自报的公钥要交叉核对：现在只验帧签名，C 可以用一把和 beacon 不同的钥匙签。roster 核验（`MeshRosterEntryFor`）是带外权威，应该接进 `Ingest`。
+- 队列/授权表只驻内存，进程重启即清。
+- 优化 B（出口设备页）、C（下一跳页）、D（全量出口含 agent 云端通道）、E（连接复用）、F 的限速部分未动。
+
+**验收边界**：真机端到端（C 只许访问 B 的 LAN 地址、经 B 完成登录注册）需要专用测试机，现有设备（222.1/0.196/本机）都在日常使用，没做。
