@@ -635,6 +635,8 @@ export default {
           addr: peer?.addr || '',
           // 对端管理面口(beacon 新字段):搭桥请求要打到管理面,不是 mesh_port
           mgmt_port: Number(peer?.mgmt_port) || 0,
+          // 对端 SSH 入口实际口(mesh-exit 载体;0=未开 ssh_ingress)
+          ssh_port: Number(peer?.ssh_port) || 0,
           cert_fingerprint: fingerprint,
           last_seen_unix: peer?.last_seen_unix || 0,
           configured: configured.has(peer?.device_id),

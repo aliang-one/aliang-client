@@ -57,6 +57,22 @@ type BridgeTarget struct {
 	// MgmtPort B 的管理面监听口(beacon 新字段;0=B 旧版未广播,按 Addr 原样打)。
 	// 搭桥请求必须打到管理面——mesh_port 是代理载体口,server 形态的机器不开。
 	MgmtPort int `json:"mgmt_port,omitempty"`
+	// SSHPort B 的 SSH 入口实际监听口(beacon 新字段;0=B 未开 ssh_ingress
+	// 或旧版未广播)。peers.lan_addrs 用它——mesh-exit 载体是 SSH,不是 mesh_port。
+	SSHPort int `json:"ssh_port,omitempty"`
+}
+
+// lanAddrForPeer peers.lan_addrs 的口径:host 取自 Addr,端口优先 SSHPort,
+// 0 时保留 Addr 原端口(旧版兼容)。
+func (t BridgeTarget) lanAddrForPeer() string {
+	host := hostOnly(t.Addr)
+	if t.SSHPort > 0 && t.SSHPort <= 65535 {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		return net.JoinHostPort(host, strconv.Itoa(t.SSHPort))
+	}
+	return host
 }
 
 // bridgeEndpoint 把 Addr 的端口换成 MgmtPort(非 0 时),返回完整的请求 URL。
@@ -200,7 +216,7 @@ func (c *BridgeClient) pin(target BridgeTarget, scopes []string) error {
 	for i := range peers {
 		if strings.TrimSpace(peers[i].DeviceID) == target.DeviceID {
 			peers[i].HostKey = target.HostKeyFp
-			peers[i].LANAddrs = []string{hostOnly(target.Addr)}
+			peers[i].LANAddrs = []string{target.lanAddrForPeer()}
 			found = true
 			break
 		}
@@ -208,7 +224,7 @@ func (c *BridgeClient) pin(target BridgeTarget, scopes []string) error {
 	if !found {
 		peers = append(peers, config.MeshPeer{
 			DeviceID: target.DeviceID,
-			LANAddrs: []string{hostOnly(target.Addr)},
+			LANAddrs: []string{target.lanAddrForPeer()},
 			HostKey:  target.HostKeyFp,
 		})
 	}

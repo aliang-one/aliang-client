@@ -415,7 +415,13 @@ func buildSSHIngressRunConfig(effective *config.SSHIngressConfig) *sshin.RunConf
 		// 专用口哨兵映射(spec §6.4 修订):0 与旧默认 56442 一律=跟随统一口
 		// (RunConfig.Port=0,不自持监听);其他显式端口才开常驻专用口。存量
 		// 配置里的 56442 升级后不得凭空复活成专用口。
-		Port:           effectivePortForRunConfig(effective.Port),
+		//
+		// 例外(2026-11-29 NET-02 真机定谳):统一口 56432 的监听归代理启动管,
+		// 代理没开的机器(server 形态)56432 根本不监听——「跟随统一口」等于
+		// 入口挂在空气上,mesh-exit 永远到不了。代理关着时跟随口回退到专用
+		// 口 56442(bind 面仍是 ServiceBindHost,LAN 可达需显式 --host,姿态
+		// 不变)。代理开着则维持跟随,不动既有部署。
+		Port:           sshIngressPortForRuntime(effective.Port),
 		AuthorizedKeys: authorized,
 		MeshKeys:       meshKeys,
 		// ForwardGate 恒注入(读全局活值,nil 链=fail-closed,见上注释)。
@@ -459,6 +465,21 @@ func effectivePortForRunConfig(port uint16) uint16 {
 		return 0
 	}
 	return port
+}
+
+// sshIngressPortForRuntime 在 effectivePortForRunConfig 之上补一道运行态
+// 判定:跟随统一口(结果 0)且代理没开时,统一口不会起监听,回退到专用口
+// 56442。代理开着或配置了显式专用口时原样。
+func sshIngressPortForRuntime(port uint16) uint16 {
+	effective := effectivePortForRunConfig(port)
+	if effective != 0 {
+		return effective
+	}
+	cfg := config.GetGlobalConfig()
+	if cfg != nil && cfg.Customer != nil && cfg.Customer.Proxy.IsEnabled() {
+		return 0 // 统一口会起,维持跟随
+	}
+	return config.SSHIngressDefaultPort
 }
 
 // parseSSHIngressAuthorizedKeys 逐行解析 authorized_keys 行为公钥身份;

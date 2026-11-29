@@ -189,3 +189,20 @@ func TestBridgeTargetEndpointReplacesPort(t *testing.T) {
 		}
 	}
 }
+
+// peers.lan_addrs 端口优先 SSHPort(mesh-exit 载体是 SSH);0 时保留原端口。
+func TestBridgeTargetLANAddrUsesSSHPort(t *testing.T) {
+	cases := []struct {
+		name   string
+		target BridgeTarget
+		want   string
+	}{
+		{"replaces with ssh_port", BridgeTarget{Addr: "http://172.16.222.1:56432", SSHPort: 56442}, "172.16.222.1:56442"},
+		{"keeps when ssh_port is 0", BridgeTarget{Addr: "http://10.0.0.5:56432"}, "10.0.0.5:56432"},
+	}
+	for _, c := range cases {
+		if got := c.target.lanAddrForPeer(); got != c.want {
+			t.Errorf("%s: lan_addr = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

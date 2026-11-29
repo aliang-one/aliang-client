@@ -75,7 +75,12 @@ type beaconPayload struct {
 	// MgmtPort 本机管理面监听口(NET-02 搭桥):C 侧的搭桥请求要打到 B 的
 	// 管理面,不是 mesh_port(那是代理载体口,server 形态的机器上不开)。
 	// 0=未知(旧版广播/未配置),C 侧回落 mesh_port。
-	MgmtPort        int    `json:"mgmt_port,omitempty"`
+	MgmtPort int `json:"mgmt_port,omitempty"`
+	// SSHPort 本机 SSH 入口的实际监听口(mesh-exit 载体):跟随统一口时=
+	// 统一口 56432(代理开着)或专用口 56442(代理关着,2026-11-29 回退);
+	// 显式配置则=该口。0=ssh_ingress 未开。C 侧 peers.lan_addrs 用它,不用
+	// mesh_port。
+	SSHPort         int    `json:"ssh_port,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint"`
 	AccountHash     string `json:"account_hash,omitempty"`
 	MeshPubKey      string `json:"mesh_pub_key,omitempty"`
@@ -157,7 +162,10 @@ type LanPeerCandidate struct {
 	DeviceID string `json:"device_id"`
 	MeshPort int    `json:"mesh_port"`
 	// MgmtPort 对端管理面监听口(搭桥请求目标;0=对端旧版未广播)。
-	MgmtPort        int    `json:"mgmt_port,omitempty"`
+	MgmtPort int `json:"mgmt_port,omitempty"`
+	// SSHPort 对端 SSH 入口实际监听口(peers.lan_addrs 用它;0=对端未开
+	// ssh_ingress 或旧版未广播)。
+	SSHPort         int    `json:"ssh_port,omitempty"`
 	Addr            string `json:"addr"`
 	CertFingerprint string `json:"cert_fingerprint"`
 	AccountHash     string `json:"account_hash,omitempty"`
@@ -291,6 +299,24 @@ func (b *Beacon) ownAccountHash() string {
 // InjectCandidateForTests 测试缝:绕过 UDP 时序直插候选(跨包测试用,
 // beacon_test.go 同包直调 ingest)。sourceIP 与生产 readLoop 同语义——
 // addr 由来源 IP+mesh_port 组成。
+// sshPortForBeacon 本机 SSH 入口的实际监听口:与
+// services.sshIngressPortForRuntime 同口径(ssh_ingress 关=0;开:显式口/
+// 代理关着回退 56442/代理开着跟随统一口 56432)。
+func sshPortForBeacon() int {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil || cfg.Customer == nil || cfg.Customer.SSHIngress == nil || !cfg.Customer.SSHIngress.IsEnabled() {
+		return 0
+	}
+	port := cfg.Customer.SSHIngress.Port
+	if port == 0 || port == config.SSHIngressDefaultPort {
+		if cfg.Customer.Proxy.IsEnabled() {
+			return config.DefaultHTTPProxyPort
+		}
+		return int(config.SSHIngressDefaultPort)
+	}
+	return int(port)
+}
+
 // managementPortForBeacon 读本机管理面监听口的端口部分;解析失败回 0
 // (C 侧回落 mesh_port,旧版兼容)。
 func managementPortForBeacon() int {
@@ -536,6 +562,7 @@ func (b *Beacon) assemblePayload() beaconPayload {
 		DeviceID:        selfID,
 		MeshPort:        meshPort,
 		MgmtPort:        managementPortForBeacon(),
+		SSHPort:         sshPortForBeacon(),
 		CertFingerprint: fingerprint,
 		AccountHash:     accountHash,
 		MeshPubKey:      meshPubKey,
@@ -642,6 +669,7 @@ func (b *Beacon) ingest(data []byte, now time.Time, senderIP string) {
 			DeviceID:        p.DeviceID,
 			MeshPort:        p.MeshPort,
 			MgmtPort:        p.MgmtPort,
+			SSHPort:         p.SSHPort,
 			Addr:            addr,
 			CertFingerprint: p.CertFingerprint,
 			AccountHash:     p.AccountHash,

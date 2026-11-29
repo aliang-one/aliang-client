@@ -118,6 +118,24 @@ func setupIngressReconcileTest(t *testing.T) {
 	})
 }
 
+// 代理开着:统一口 56432 会起监听,跟随口维持跟随(不开专用口)——既有
+// 代理部署零变化。
+func TestSSHIngressPortFollowsUnifiedWhenProxyOn(t *testing.T) {
+	setupIngressReconcileTest(t)
+	on := true
+	cfg := config.GetGlobalConfig()
+	cfg.Customer.Proxy = &config.CustomerProxyConfig{Enable: &on, Type: "socks5", Server: "127.0.0.1:1080"}
+	config.SetGlobalConfig(cfg)
+	keyLine, _ := newSSHIngressTestKey(t)
+	rc := buildSSHIngressRunConfig(&config.SSHIngressConfig{AuthorizedKeys: []string{keyLine}})
+	if rc == nil {
+		t.Fatal("run config must be built")
+	}
+	if rc.Port != 0 {
+		t.Fatalf("proxy on: port = %d, want 0 (follow unified ingress)", rc.Port)
+	}
+}
+
 // TestSSHIngressReconcileStartsAndStops 走 customer_config_service 提交协调
 // 路径验证接线:enable(无端口)→统一口承载(专用口 Addr 空)+载荷公钥可认证;
 // 显式端口→另开常驻专用口(Addr 暴露);56442 哨兵→专用口收回(端到端归零);
@@ -128,13 +146,15 @@ func TestSSHIngressReconcileStartsAndStops(t *testing.T) {
 
 	keyLine, keySigner := newSSHIngressTestKey(t)
 
-	// enable:合法公钥、不带端口 → 统一口承载,专用口 Addr 空,认证贯通。
+	// enable:合法公钥、不带端口 → 代理没开,统一口 56432 不会起监听,
+	// 跟随口回退到专用口 56442(2026-11-29 NET-02 真机定谳:server 形态
+	// 的「跟随统一口」等于入口挂空气上);认证贯通。
 	commitIngressConfig(t, fmt.Sprintf(`{"customer":{"ssh_ingress":{"enable":true,"authorized_keys":[%q]}}}`, keyLine))
 	if !sshin.IsRunning() {
 		t.Fatal("ssh ingress must be running after enabling commit")
 	}
-	if got := sshin.Addr(); got != "" {
-		t.Fatalf("unified mode must not open dedicated listener, Addr = %q", got)
+	if got := sshin.Addr(); got != "127.0.0.1:56442" {
+		t.Fatalf("proxy off must fall back to dedicated 56442, Addr = %q", got)
 	}
 	if !ingressHandshakeOK(t, keySigner) {
 		t.Fatal("committed authorized key must authenticate via the injection seam")
@@ -150,13 +170,14 @@ func TestSSHIngressReconcileStartsAndStops(t *testing.T) {
 		t.Fatalf("Addr = %q, want dedicated port %d", sshin.Addr(), fixed)
 	}
 
-	// 56442 哨兵(旧默认):端到端归零 → 专用口收回,回归统一口承载。
+	// 56442 哨兵(旧默认):翻译层归零=跟随统一口;代理没开 → 运行态仍回退
+	// 专用口 56442(与不带端口同款),入口不中断。
 	commitIngressConfig(t, fmt.Sprintf(`{"customer":{"ssh_ingress":{"enable":true,"port":56442,"authorized_keys":[%q]}}}`, keyLine))
 	if !sshin.IsRunning() {
 		t.Fatal("sentinel port commit must keep ingress running")
 	}
-	if got := sshin.Addr(); got != "" {
-		t.Fatalf("56442 sentinel must withdraw dedicated listener, Addr = %q", got)
+	if got := sshin.Addr(); got != "127.0.0.1:56442" {
+		t.Fatalf("proxy off: sentinel must fall back to dedicated 56442, Addr = %q", got)
 	}
 
 	// disable(deep merge 只动 enable):期望停,注入缝拒收。
@@ -237,9 +258,10 @@ func TestBuildSSHIngressRunConfigUnparseableKeyDefense(t *testing.T) {
 	if len(rc.AuthorizedKeys) != 1 || len(rc.MeshKeys) != 1 {
 		t.Fatalf("unparseable lines must be skipped: authorized=%d mesh=%d, want 1/1", len(rc.AuthorizedKeys), len(rc.MeshKeys))
 	}
-	// 旧默认 56442 是哨兵:翻译层归零=跟随统一口(spec §6.4 修订)。
-	if rc.Port != 0 {
-		t.Fatalf("port = %d, want 0 (56442 sentinel maps to unified ingress)", rc.Port)
+	// 旧默认 56442 是哨兵:翻译层归零=跟随统一口(spec §6.4 修订);但本
+	// 用例的全局配置没开代理,统一口不会起,运行态回退到专用口 56442。
+	if rc.Port != config.SSHIngressDefaultPort {
+		t.Fatalf("port = %d, want %d (proxy off: sentinel falls back to dedicated)", rc.Port, config.SSHIngressDefaultPort)
 	}
 	// ForwardGate 恒注入(连接期读全局活值,nil 链=fail-closed);其取值
 	// 随全局配置而变,布尔断言归 TestBuildSSHIngressRunConfigForwardGateLiveView。
