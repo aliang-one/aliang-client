@@ -5,7 +5,9 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
+	"aliang.one/nursorgate/common/cache"
 	"aliang.one/nursorgate/common/logger"
 	"aliang.one/nursorgate/internal/panelwin"
 	"github.com/spf13/cobra"
@@ -47,6 +49,16 @@ func init() {
 }
 
 func runPanel(cmd *cobra.Command, args []string) error {
+	// 面板进程独立日志文件(2026-11-29 走查诊断):默认 logger 配置的文件
+	// 输出在本进程形态下未落盘(别名走查时 logs/ 目录无 panel 记录)——
+	// GUI 子系统进程 stdout 无控制台全丢,关键链(resize/失焦宽限/close
+	// 请求)的日志只有落盘才有取证价值。独立 aliang_panel.log 不与 core
+	// 混流;失败静默(stdout 兜底)。
+	if logDir, err := cache.GetCacheSubdir("logs"); err == nil {
+		cfg := logger.DefaultLogConfig()
+		cfg.FileLogPath = filepath.Join(logDir, "aliang_panel.log")
+		logger.SetLogConfig(cfg)
+	}
 	flags := cmd.Flags()
 	pageURL, _ := flags.GetString("url")
 	ax, _ := flags.GetInt("ax")

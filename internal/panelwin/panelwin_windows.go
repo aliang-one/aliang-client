@@ -306,7 +306,10 @@ func runPanelWindow(opts Options) error {
 	curX, curY, curW, curH := reX, reY, int(physW), int(physH)
 	applyHeight := func(logicalH float64) {
 		x, y, w, h := resizeWindowRect(curX, curY, curW, curH, logicalH, scale, opts.Side, workH)
+		logger.Info(fmt.Sprintf("panelwin: applyHeight logical=%.1f scale=%.2f side=%s cur=(%d,%d,%d,%d) -> new=(%d,%d,%d,%d)",
+			logicalH, scale, opts.Side, curX, curY, curW, curH, x, y, w, h))
 		if h <= 0 || (x == curX && y == curY && w == curW && h == curH) {
+			logger.Info("panelwin: applyHeight 跳过(退化值或矩形无变化)")
 			return // 退化值/无变化:零操作
 		}
 		procSetWindowPos.Call(
@@ -562,11 +565,13 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			panelEverActivated = true
 			// 焦点回来了:取消宽限退出(见 waInactive 分支)。
 			procKillTimer.Call(hwnd, panelExitGraceTimerID)
+			logger.Info("panelwin: WM_ACTIVATE 激活 → 取消宽限(武装失焦链)")
 		case waInactive:
 			if !panelEverActivated {
 				logger.Debug("panelwin: WM_ACTIVATE(WA_INACTIVE) 忽略(从未激活过,初始化期焦点抖动防误伤)")
 				return 0
 			}
+			logger.Info("panelwin: WM_ACTIVATE(WA_INACTIVE) → 挂失焦宽限 " + fmt.Sprint(panelExitGraceMs) + "ms")
 			// 失焦宽限期(2026-11-29 0.196 走查「再点托盘图标=重新打开」
 			// 根治):立即 PostQuitMessage 会在「点击托盘图标 → WA_INACTIVE
 			// 先到 → 面板秒退 → Click 的 toggle 判定看到死子 → 按开语义
@@ -583,6 +588,7 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		// 按失焦即退落地。wParam 非 timer ID 的一律放行(单 timer 下不会
 		// 发生,防御未来加 timer 时误吞)。
 		if wParam == panelExitGraceTimerID {
+			logger.Info("panelwin: 失焦宽限到期 → 退出(无人接管)")
 			procKillTimer.Call(hwnd, panelExitGraceTimerID)
 			procPostQuitMessage.Call(uintptr(ExitFocusLoss))
 		}
@@ -602,6 +608,7 @@ func panelWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		// 语义=请求关闭):清失焦宽限 timer(本次点击的 WA_INACTIVE 刚挂的
 		// ——close 请求接管退出,不等宽限到期)+ PostQuitMessage(0) 正常
 		// 关闭,窗口随进程退出消失(launcher 记 code=0 正常关闭零惩罚)。
+		logger.Info("panelwin: 收到 close 请求(WM_APP+1) → 取消宽限+退出")
 		procKillTimer.Call(hwnd, panelExitGraceTimerID)
 		procPostQuitMessage.Call(uintptr(ExitFocusLoss))
 		return 0
