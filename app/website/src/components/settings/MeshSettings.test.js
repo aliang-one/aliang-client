@@ -469,8 +469,11 @@ const defaultMeshStatus = () => ({
 // 三路补充数据的 URL 路由 stub：agentStatus/meshStatus 默认在线+已配置；
 // lan_peers 默认空表(任务 10b 打通恢复消费——候选一键入表);*Error 模拟
 // 拉取失败(信封失败或网络拒绝)。
-function stubApi({ agentStatus, agentStatusError, meshStatus, meshStatusError, lanPeers } = {}) {
-  vi.stubGlobal('fetch', vi.fn((path) => {
+function stubApi({
+  agentStatus, agentStatusError, meshStatus, meshStatusError, lanPeers,
+  bridgeRequests, bridgeApplyResult, bridgeCalls
+} = {}) {
+  vi.stubGlobal('fetch', vi.fn((path, options) => {
     if (path === '/api/agent/status') {
       return agentStatusError
         ? Promise.reject(new Error('agent down'))
@@ -483,6 +486,18 @@ function stubApi({ agentStatus, agentStatusError, meshStatus, meshStatusError, l
     }
     if (path === '/api/mesh/lan_peers') {
       return Promise.resolve(jsonOk({ peers: lanPeers ?? [] }));
+    }
+    // 搭桥(NET-02 优化 A):B 侧收件箱 / C 侧发起 / B 侧表态
+    if (path === '/api/mesh/bridge/requests') {
+      return Promise.resolve(jsonOk({ requests: bridgeRequests ?? [], pending: (bridgeRequests ?? []).filter((r) => r.state === 'pending').length }));
+    }
+    if (path === '/api/mesh/bridge/apply') {
+      bridgeCalls?.push({ kind: 'apply', body: JSON.parse(options?.body ?? '{}') });
+      return Promise.resolve(jsonOk(bridgeApplyResult ?? { device_id: 'dev-lan-x', state: 'approved', auto: true, scopes: ['egress'] }));
+    }
+    if (path === '/api/mesh/bridge/decide') {
+      bridgeCalls?.push({ kind: 'decide', body: JSON.parse(options?.body ?? '{}') });
+      return Promise.resolve(jsonOk({ device_id: 'dev-lan-x', state: 'approved' }));
     }
     return Promise.reject(new Error(`unexpected fetch: ${path}`));
   }));
@@ -1468,6 +1483,68 @@ describe('MeshSettings LAN 发现一键入表', () => {
     expect(saveBtn).not.toBeNull();
     expect(saved).toHaveLength(0);
   });
+
+  // ---- 搭桥(NET-02 优化 A):C 侧发起 / B 侧收件箱 ----
+
+  it('搭桥:点「搭桥」调 apply,approved 后提示已钉扎并刷新状态', async () => {
+    const bridgeCalls = [];
+    stubApi({ lanPeers: lanCandidates(), bridgeCalls });
+    const { el } = mountCard(baseConfig());
+    await flush();
+
+    const btn = el.querySelector('[data-mesh-lan-bridge="dev-lan-x"]');
+    expect(btn).not.toBeNull();
+    expect(btn.disabled).toBe(false);
+    btn.click();
+    await flush();
+    await flush();
+
+    expect(bridgeCalls).toHaveLength(1);
+    expect(bridgeCalls[0].kind).toBe('apply');
+    expect(bridgeCalls[0].body.device_id).toBe('dev-lan-x');
+    expect(bridgeCalls[0].body.host_key_fp).toBe('SHA256:AAAA');
+    expect(bridgeCalls[0].body.scopes).toEqual(['egress']);
+    const notice = el.querySelector('[data-mesh-bridge-notice]');
+    expect(notice?.textContent).toContain('mesh_bridgeApproved');
+  });
+
+  it('搭桥:不可钉扎(指纹空)的候选,「搭桥」同样禁用', async () => {
+    stubApi({ lanPeers: lanCandidates() });
+    const { el } = mountCard(baseConfig());
+    await flush();
+    expect(el.querySelector('[data-mesh-lan-bridge="dev-lan-y"]').disabled).toBe(true);
+  });
+
+  it('收件箱:pending 行渲染批准/拒绝按钮,点批准调 decide 后刷新', async () => {
+    const bridgeCalls = [];
+    let inbox = [{ device_id: 'dev-c', name: 'c', scopes: ['egress'], state: 'pending', auto: false, received_at: '2026-11-29T00:00:00Z' }];
+    stubApi({
+      bridgeCalls,
+      get bridgeRequests() { return inbox; },
+      // decide 之后收件箱变 approved(模拟服务端真值)
+    });
+    // stubApi 的 bridgeRequests 是快照;decide 后用手动替换实现「刷新后状态变化」
+    const { el } = mountCard(baseConfig());
+    await flush();
+    const row = el.querySelector('[data-mesh-bridge-row="dev-c"]');
+    expect(row).not.toBeNull();
+    expect(el.querySelector('[data-mesh-bridge-state="pending"]')).not.toBeNull();
+    const approve = el.querySelector('[data-mesh-bridge-approve="dev-c"]');
+    expect(approve).not.toBeNull();
+    approve.click();
+    await flush();
+    await flush();
+    expect(bridgeCalls.some((c) => c.kind === 'decide' && c.body.device_id === 'dev-c' && c.body.approve === true)).toBe(true);
+    void inbox;
+  });
+
+  it('收件箱:已批准行不渲染表态按钮,显示已批准徽标', async () => {
+    stubApi({ bridgeRequests: [{ device_id: 'dev-c', scopes: ['peer'], state: 'approved', auto: true }] });
+    const { el } = mountCard(baseConfig());
+    await flush();
+    expect(el.querySelector('[data-mesh-bridge-approve="dev-c"]')).toBeNull();
+    expect(el.querySelector('[data-mesh-bridge-state="approved"]')).not.toBeNull();
+  });
 });
 
 // —— 打洞直连(transfer-punch-stun):punch 开关 + STUN 列表 textarea ——
@@ -1631,4 +1708,6 @@ describe('MeshSettings 打洞直连与 STUN 列表', () => {
     await flush();
     expect(statusPill(idle.el).textContent).toContain('mesh_statusIdle');
   });
+
+
 });

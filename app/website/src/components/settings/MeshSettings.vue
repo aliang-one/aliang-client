@@ -330,17 +330,99 @@
               {{ row.pinnable ? t('mesh_lanDiscoveryPinnable') : t('mesh_lanDiscoveryUnpinned') }}
             </p>
           </div>
-          <span v-if="row.configured" class="text-xs font-medium text-slate-400" data-mesh-lan-configured>{{ t('mesh_lanDiscoveryConfigured') }}</span>
-          <button
-            v-else
-            class="inline-flex min-h-9 items-center justify-center rounded bg-primary px-3 text-xs font-medium text-white transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
-            :data-mesh-lan-add="row.device_id"
-            type="button"
-            :disabled="!row.pinnable || !row.addr || saving"
-            @click="addLanPeer(row)"
-          >
-            {{ t('mesh_lanDiscoveryAdd') }}
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <span v-if="row.configured" class="text-xs font-medium text-slate-400" data-mesh-lan-configured>{{ t('mesh_lanDiscoveryConfigured') }}</span>
+            <button
+              v-else
+              class="inline-flex min-h-9 items-center justify-center rounded border border-primary px-3 text-xs font-medium text-primary transition hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-60"
+              :data-mesh-lan-add="row.device_id"
+              type="button"
+              :disabled="!row.pinnable || !row.addr || saving"
+              @click="addLanPeer(row)"
+            >
+              {{ t('mesh_lanDiscoveryAdd') }}
+            </button>
+            <!-- 搭桥(NET-02 优化 A):向对方发签名请求,批准后服务端自动钉扎
+                 + 设 next_hop;与「添加」(本地手填钉扎,需再点保存)并存。 -->
+            <button
+              class="inline-flex min-h-9 items-center justify-center rounded bg-primary px-3 text-xs font-medium text-white transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
+              :data-mesh-lan-bridge="row.device_id"
+              type="button"
+              :disabled="!row.pinnable || !row.addr || saving || bridging === row.device_id"
+              @click="bridgeTo(row)"
+            >
+              {{ bridging === row.device_id ? t('mesh_lanDiscoveryRefresh') : t('mesh_lanDiscoveryBridge') }}
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="text-[11px] text-slate-400" data-mesh-lan-bridge-hint>{{ t('mesh_lanDiscoveryBridgeHint') }}</p>
+      <p
+        v-if="bridgeNotice"
+        class="rounded border px-3 py-2 text-xs"
+        :class="bridgeNoticeKind === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300' : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'"
+        data-mesh-bridge-notice
+      >{{ bridgeNotice }}</p>
+    </section>
+
+    <!-- 收到的搭桥请求(B 侧,NET-02 优化 A):其他设备请求经本机出网/互访。
+         批准走 decide 端点,服务端自动钉扎对方公钥 + 开 forward(申请出网的)。 -->
+    <section class="space-y-3" data-mesh-bridge-inbox>
+      <div class="flex items-center justify-between">
+        <div>
+          <h4 class="text-sm font-semibold text-slate-900 dark:text-white">{{ t('mesh_bridgeInboxTitle') }}</h4>
+          <p class="text-xs text-slate-500">{{ t('mesh_bridgeInboxHint') }}</p>
+        </div>
+        <button
+          class="inline-flex min-h-9 items-center gap-1 rounded border border-slate-300 px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          data-mesh-bridge-inbox-refresh
+          type="button"
+          :disabled="bridgeInboxLoading"
+          @click="loadBridgeInbox"
+        >
+          <span class="material-symbols-outlined text-sm">refresh</span>
+          {{ t('mesh_lanDiscoveryRefresh') }}
+        </button>
+      </div>
+      <p v-if="bridgeInboxError" class="text-xs text-rose-600" data-mesh-bridge-inbox-error>{{ t('mesh_bridgeInboxLoadFailed') }}</p>
+      <p v-else-if="!bridgeInbox.length" class="text-xs text-slate-400" data-mesh-bridge-inbox-empty>{{ t('mesh_bridgeInboxEmpty') }}</p>
+      <div v-else class="space-y-2">
+        <div
+          v-for="req in bridgeInbox"
+          :key="req.device_id"
+          class="flex flex-col gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-800 md:flex-row md:items-center md:justify-between"
+          :data-mesh-bridge-row="req.device_id"
+        >
+          <div class="min-w-0">
+            <p class="truncate font-mono text-xs text-slate-800 dark:text-slate-200">{{ req.device_id }}</p>
+            <p class="truncate text-[11px] text-slate-500">
+              {{ (req.scopes || []).map((s) => s === 'egress' ? t('mesh_bridgeScopeEgress') : t('mesh_bridgeScopePeer')).join(' · ') }}
+              <span v-if="req.auto"> · {{ t('mesh_bridgeAuto') }}</span>
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span
+              class="rounded px-2 py-0.5 text-[11px] font-medium"
+              :class="req.state === 'approved' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : req.state === 'rejected' ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400' : 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300'"
+              :data-mesh-bridge-state="req.state"
+            >{{ req.state === 'approved' ? t('mesh_bridgeStateApproved') : req.state === 'rejected' ? t('mesh_bridgeStateRejected') : t('mesh_bridgeStatePending') }}</span>
+            <template v-if="req.state === 'pending'">
+              <button
+                class="inline-flex min-h-9 items-center justify-center rounded bg-primary px-3 text-xs font-medium text-white transition hover:bg-primary/90 disabled:opacity-60"
+                :data-mesh-bridge-approve="req.device_id"
+                type="button"
+                :disabled="bridgeDeciding === req.device_id"
+                @click="decideBridge(req, true)"
+              >{{ t('mesh_bridgeApprove') }}</button>
+              <button
+                class="inline-flex min-h-9 items-center justify-center rounded border border-slate-300 px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                :data-mesh-bridge-reject="req.device_id"
+                type="button"
+                :disabled="bridgeDeciding === req.device_id"
+                @click="decideBridge(req, false)"
+              >{{ t('mesh_bridgeReject') }}</button>
+            </template>
+          </div>
         </div>
       </div>
     </section>
@@ -453,7 +535,7 @@
 </template>
 
 <script>
-import { getAgentStatus, getMeshStatus, getMeshLanPeers } from '../../services/agentApi';
+import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge } from '../../services/agentApi';
 import { useI18n } from '../../i18n';
 import { showErrorDialog } from '../../composables/useErrorDialog';
 import {
@@ -524,7 +606,16 @@ export default {
       // LAN 发现候选(任务 10b 打通):getMeshLanPeers 只读拉取,失败静默空表
       // (发现是增益面,失败不打断卡片其余功能)。
       lanPeers: [],
-      lanPeersLoading: false
+      lanPeersLoading: false,
+      // 搭桥(C 侧):正在发起的 device_id / 最近一次结果提示
+      bridging: '',
+      bridgeNotice: '',
+      bridgeNoticeKind: 'info',
+      // 收到的搭桥请求(B 侧)
+      bridgeInbox: [],
+      bridgeInboxLoading: false,
+      bridgeInboxError: false,
+      bridgeDeciding: ''
     };
   },
   computed: {
@@ -812,6 +903,7 @@ export default {
     this.loadRuntime();
     this.loadMeshStatus();
     this.loadLanPeers();
+    this.loadBridgeInbox();
     this.restoreNodePositions();
     // 全局 pointermove/up:拖拽跨出节点矩形仍跟手;卸载时移除（避免泄漏）
     this.boundPointerMove = (event) => this.onDragMove(event);
@@ -1041,6 +1133,67 @@ export default {
         lan_addrs: [row.addr],
         host_key: row.cert_fingerprint
       });
+    },
+
+    // 搭桥(NET-02 优化 A):发签名请求给对方。approved → 服务端已钉扎 +
+    // next_hop,刷新状态即可;pending → 等对方批准,提示用户。失败原样展示。
+    async bridgeTo(row) {
+      if (!row || !row.pinnable || !row.addr || this.bridging) {
+        return;
+      }
+      this.bridging = row.device_id;
+      this.bridgeNotice = '';
+      try {
+        const res = await applyMeshBridge(row);
+        if (res?.state === 'approved') {
+          this.bridgeNotice = this.t('mesh_bridgeApproved');
+          this.bridgeNoticeKind = 'ok';
+          // 服务端已钉扎 + 设 next_hop:刷新只读状态让状态条/peers 表对账
+          await this.loadMeshStatus();
+          await this.loadLanPeers();
+        } else if (res?.state === 'pending') {
+          this.bridgeNotice = this.t('mesh_bridgePending');
+          this.bridgeNoticeKind = 'info';
+        } else {
+          this.bridgeNotice = String(res?.state || 'unknown');
+          this.bridgeNoticeKind = 'info';
+        }
+      } catch (error) {
+        this.bridgeNotice = `${this.t('mesh_bridgeFailed')}: ${error?.message || error}`;
+        this.bridgeNoticeKind = 'info';
+      } finally {
+        this.bridging = '';
+      }
+    },
+
+    async loadBridgeInbox() {
+      this.bridgeInboxLoading = true;
+      this.bridgeInboxError = false;
+      try {
+        const body = await getMeshBridgeRequests();
+        this.bridgeInbox = Array.isArray(body?.requests) ? body.requests : [];
+      } catch {
+        this.bridgeInbox = [];
+        this.bridgeInboxError = true;
+      } finally {
+        this.bridgeInboxLoading = false;
+      }
+    },
+
+    async decideBridge(req, approve) {
+      if (!req || req.state !== 'pending' || this.bridgeDeciding) {
+        return;
+      }
+      this.bridgeDeciding = req.device_id;
+      try {
+        await decideMeshBridge(req.device_id, approve);
+        await this.loadBridgeInbox();
+      } catch {
+        // 表态失败:留在原态,刷新一次对账服务端真值
+        await this.loadBridgeInbox();
+      } finally {
+        this.bridgeDeciding = '';
+      }
     },
 
     // 提交载荷:整配置透传 + mesh 覆盖（ModelMappingSettings/SshIngressSettings

@@ -196,6 +196,37 @@ export async function getMeshLanPeers() {
   return request('/api/mesh/lan_peers', { method: 'GET' });
 }
 
+// --- 搭桥（NET-02 优化 A）---
+// POST /api/mesh/bridge/apply：本机（C）向候选里的出口设备（B）发起搭桥。
+// approved 时服务端已自动把 B 钉进 peers + next_hop，前端只需刷新状态；
+// pending 表示等 B 在它的仪表盘批准。请求体 = beacon 候选里的目标三元组。
+export async function applyMeshBridge(target) {
+  return request('/api/mesh/bridge/apply', {
+    method: 'POST',
+    body: JSON.stringify({
+      device_id: String(target?.device_id ?? ''),
+      addr: String(target?.addr ?? ''),
+      host_key_fp: String(target?.cert_fingerprint ?? ''),
+      name: String(target?.name ?? ''),
+      scopes: Array.isArray(target?.scopes) ? target.scopes : ['egress']
+    })
+  });
+}
+
+// GET /api/mesh/bridge/requests：本机作为出口设备（B）收到的搭桥请求
+// （pending 待批准 / approved / rejected）。
+export async function getMeshBridgeRequests() {
+  return request('/api/mesh/bridge/requests', { method: 'GET' });
+}
+
+// POST /api/mesh/bridge/decide：B 侧对 pending 请求表态。
+export async function decideMeshBridge(deviceId, approve) {
+  return request('/api/mesh/bridge/decide', {
+    method: 'POST',
+    body: JSON.stringify({ device_id: String(deviceId ?? ''), approve: Boolean(approve) })
+  });
+}
+
 // --- 文件访问授权（一次性预先授权 macOS 隐私目录） ---
 
 export async function getAgentFileAccess() {
