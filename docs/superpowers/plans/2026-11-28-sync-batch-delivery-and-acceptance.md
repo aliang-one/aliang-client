@@ -834,8 +834,17 @@ PS 全量 428 文件 / 3775 用例全绿（新列的测试顺手抓出参数错�
 
 **上线状态**
 
-- Go `v1.1.168-local` CI 跑完后装 222.1/0.196，验：Windows user-agent 采用 core
-  的 device_id 后 roster 200、自动批准触发；拒绝/撤销后 `mesh_authorized_keys`
-  对应键消失。
-- PhoneServer `meshid-r1` 镜像已推 registry，**但 aliangboard MCP 返回 Unauthorized，
-  没能切 deployment**。需要你那边刷新 MCP 凭据，或我直接 kubectl。
+- Go `v1.1.169-local`（含 master 编译修复 `41b962bb`——`53c0e335` 误带并行会话
+  未提交的 `assist.startSweep()` 调用，CI 全包 build failed；摘掉 4 行，DEBT-13
+  原样保留）已装 222.1 与 0.196，两台在线。
+- **roster 自愈抓出第五个缺陷**：222.1 升级后每 30s 触发「self missing from
+  roster; will re-upload」，重传 200 成功，下一轮拉回还是没有自己——死循环。
+  根因在 PhoneServer：`handleAgentMeshRoster` 把 self 滤掉了，与注释契约
+  「含自身;agent 自滤 self」相反。改为不滤（PS `840d3fb`），所有消费方都按
+  device_id 查，不会把 self 当对端。
+- PhoneServer `meshid-r2`（mesh_identity 持久化 + roster 含 self）镜像已推
+  registry，**但 aliangboard MCP 返回 Unauthorized，本机与 222.1 都无 kubeconfig，
+  没能切 deployment**。需要你刷新 MCP 凭据或提供 kubeconfig。
+- **DEBT-13 真机验证未完成**：0.196 当前是登出态（user-agent `registered=false`），
+  core 没有 JWT → 不推 auth sync → 不推 device_id。需要你在 0.196 重新登录，
+  然后看 user-agent 日志有没有 `adopt_core_device_id`、roster 是否 200。
