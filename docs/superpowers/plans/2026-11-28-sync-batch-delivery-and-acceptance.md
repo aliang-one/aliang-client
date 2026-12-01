@@ -816,3 +816,26 @@ ProgramData（原文件备份为 `.bak-dev6480`），core 重启后 roster 通�
 
 **验收**：Windows 新装 + 登录注册后，`mesh/status` 的 `device_id` 与平台 `devices`
 表登记的一致；roster 拉取 200；搭桥能自动批准。
+
+### 9.10 真机发现的四个问题，全部修掉（2026-12-02）
+
+用户指令「不留（ProgramData 覆盖）、暂不管正式出包，先解决发现的问题」。0.196 的
+ProgramData 身份已恢复为 `dev-6480f6bc`（原文件从 `.bak-dev6480` 还原）。
+
+| # | 问题 | 修法 | 提交 |
+|---|---|---|---|
+| 1 | **DEBT-13 Windows 身份分裂**：core(SYSTEM/ProgramData) 与 user-agent(用户会话/~/.aliang) 各持一份 identity，注册在用户态、mesh/roster 在 core，roster 404、自动批准失效 | core → user-agent 的 auth sync 多带 `X-Aliang-Core-Device-ID`；user-agent `AdoptCoreDeviceID`：未注册则采用（改写 identity 文件，保留 CreatedAt）；**已注册绑定属主则拒**（静默换 id = 把注册态撕成两半），只 Warn 不阻断 sync。installation 级身份归 core。Linux/macOS 两进程同用户，identity 同路径，命中同值幂等，零影响 | Go `53c0e335` |
+| 2 | **roster 不持久化**：PhoneServer `meshIdentity` 只驻内存，pod 重启即清；agent 靠签名去重不重传 → roster 永远空 | 两侧都修。agent：拉回 roster 后自身缺席/与本地不一致 → 清签名逼下轮重传（`rosterSelfStale` 纯函数）。服务端：`devices.mesh_identity` 持久化（PG+SQLite，`COALESCE(excluded, stored)` 防不带字段的 upsert 抹掉存量） | Go `1c1cbdee`，PS `d75b423` |
+| 3 | **C 侧要 apply 两次**：第一次 pending 就停，用户得再点一次 | `bridgeTo` pending 后每 3s 重发，最多 20 次；approved 刷新、超时/拒绝各有提示 | Go `e4fc2948` |
+| 4 | **B 侧孤儿键**：Pinner 只追加不清理，拒绝/对方 device_id 换了，旧公钥永远留在 `mesh_authorized_keys` | `BridgePinner.Unpin` 按行尾注释 device_id 精删；`Decide(reject)` 与新增 `Revoke` 触发；`POST /bridge/revoke` 双注册；前端已批准行渲染「撤销」 | Go `63851144` |
+
+**验证**：Go 侧 identity 8 / roster 8 / Pinner 6 / acceptor 11 / 前端 89 全绿；
+PS 全量 428 文件 / 3775 用例全绿（新列的测试顺手抓出参数错位）。
+
+**上线状态**
+
+- Go `v1.1.168-local` CI 跑完后装 222.1/0.196，验：Windows user-agent 采用 core
+  的 device_id 后 roster 200、自动批准触发；拒绝/撤销后 `mesh_authorized_keys`
+  对应键消失。
+- PhoneServer `meshid-r1` 镜像已推 registry，**但 aliangboard MCP 返回 Unauthorized，
+  没能切 deployment**。需要你那边刷新 MCP 凭据，或我直接 kubectl。
