@@ -354,10 +354,6 @@ func NewAgentService() *AgentService {
 	// PTY+观看扇出收摊),构造期一次性注入——照 webTerminal.onLock 先例,早
 	// 于任何流量;钩子是覆盖式设置无需幂等防。
 	s.wireAssistTerminalLeg()
-	// 远程协助时间终态的周期驱动器(审计 major #1:此前 Sweep 零调用,2h
-	// 上限/5min 过期只靠读路径懒扫)。照 webTerminal.startSweep 构造期惯例
-	// ——测试 harness 不经 NewAgentService,零 goroutine。
-	s.assist.startSweep()
 	s.ai.loadPendingTerminals()
 	// 审批请求投递 journal 回灌(L1,2026-11-01):上次进程未确认送达的审批
 	// 请求,注册成功后重放(服务端 intake 幂等)。
