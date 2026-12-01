@@ -14,6 +14,7 @@ package services
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	sshin "aliang.one/nursorgate/inbound/ssh"
 	gossh "golang.org/x/crypto/ssh"
 
+	"aliang.one/nursorgate/common/logger"
 	"aliang.one/nursorgate/processor/config"
 )
 
@@ -189,6 +191,50 @@ func fetchMeshRoster(s *AgentService, cfg *config.Config) {
 	meshRosterFetchedAt = time.Now()
 	meshRosterLastError = ""
 	meshRosterMu.Unlock()
+	// 自愈(2026-11-29 真机定谳):PhoneServer 的 meshIdentity 只驻内存,pod
+	// 重启即清;agent 侧 uploadMeshIdentity 靠签名去重,进程不重启就永远
+	// 「未变」不重传——roster 从此为空,所有自动批准失效。roster 含自身:
+	// 拉回来后发现自身缺席或与本机身份不一致,清掉去重签名逼下轮重传。
+	selfID := selfDeviceIDForRoster()
+	pubLine, hostFp := meshIdentityForRoster()
+	if reason := rosterSelfStale(next, selfID, pubLine, hostFp); reason != "" {
+		meshRosterMu.Lock()
+		meshIdentitySig = ""
+		meshRosterMu.Unlock()
+		logger.Info(fmt.Sprintf("[MESH-ROSTER] self %s; will re-upload mesh identity", reason))
+	}
+}
+
+// rosterSelfStale 判定服务端 roster 里本机条目是否需要重传:
+//   - 本机身份齐全(公钥+指纹都有)且 selfID 非空才判,否则返回空串
+//   - 条目缺席 → "missing from roster"
+//   - 条目的公钥或指纹与本机不一致 → "entry stale on server"
+//
+// 纯函数,便于单测;副作用(清签名)在调用方。
+func rosterSelfStale(roster map[string]meshRosterEntry, selfID, pubLine, hostFp string) string {
+	selfID = strings.TrimSpace(selfID)
+	pubLine = strings.TrimSpace(pubLine)
+	hostFp = strings.TrimSpace(hostFp)
+	if selfID == "" || pubLine == "" || hostFp == "" {
+		return ""
+	}
+	self, ok := roster[selfID]
+	if !ok {
+		return "missing from roster"
+	}
+	if strings.TrimSpace(self.PubKeyLine) != pubLine || strings.TrimSpace(self.HostKeyFp) != hostFp {
+		return "entry stale on server"
+	}
+	return ""
+}
+
+// selfDeviceIDForRoster 本机 device_id(roster 键);取不到返回空串(永不匹配)。
+func selfDeviceIDForRoster() string {
+	s := GetSharedAgentService()
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.CurrentDeviceID())
 }
 
 // recordMeshRosterFetchError 失败记账(保留旧缓存不动——fail-open with

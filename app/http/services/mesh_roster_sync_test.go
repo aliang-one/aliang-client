@@ -218,3 +218,33 @@ func TestMeshRosterSyncSkipsWithoutCredential(t *testing.T) {
 		t.Fatalf("无凭据跳过应保持未同步且不记错: %+v", st)
 	}
 }
+
+// roster 自愈(2026-11-29 真机定谳):PhoneServer 的 meshIdentity 驻内存,pod
+// 重启即清;agent 侧靠签名去重不重传 → roster 永远空。拉回 roster 后判自身
+// 缺席/不一致就该清签名逼重传。
+func TestRosterSelfStale(t *testing.T) {
+	const pub, fp = "ssh-ed25519 AAAA", "SHA256:bbbb"
+	cases := []struct {
+		name   string
+		roster map[string]meshRosterEntry
+		selfID string
+		want   string
+	}{
+		{"self missing", map[string]meshRosterEntry{}, "dev-a", "missing from roster"},
+		{"self present and fresh", map[string]meshRosterEntry{"dev-a": {PubKeyLine: pub, HostKeyFp: fp}}, "dev-a", ""},
+		{"pub mismatch", map[string]meshRosterEntry{"dev-a": {PubKeyLine: "ssh-ed25519 OTHER", HostKeyFp: fp}}, "dev-a", "entry stale on server"},
+		{"fp mismatch", map[string]meshRosterEntry{"dev-a": {PubKeyLine: pub, HostKeyFp: "SHA256:zzzz"}}, "dev-a", "entry stale on server"},
+		{"whitespace tolerant", map[string]meshRosterEntry{"dev-a": {PubKeyLine: " " + pub + " ", HostKeyFp: fp}}, "dev-a", ""},
+		{"no self id → never stale", map[string]meshRosterEntry{}, "", ""},
+	}
+	for _, c := range cases {
+		got := rosterSelfStale(c.roster, c.selfID, pub, fp)
+		if got != c.want {
+			t.Errorf("%s: rosterSelfStale = %q, want %q", c.name, got, c.want)
+		}
+	}
+	// 本机身份不齐(公钥空)不判——没东西可重传。
+	if got := rosterSelfStale(map[string]meshRosterEntry{}, "dev-a", "", fp); got != "" {
+		t.Errorf("no local pub must not flag stale, got %q", got)
+	}
+}
