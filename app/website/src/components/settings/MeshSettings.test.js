@@ -471,7 +471,7 @@ const defaultMeshStatus = () => ({
 // 拉取失败(信封失败或网络拒绝)。
 function stubApi({
   agentStatus, agentStatusError, meshStatus, meshStatusError, lanPeers,
-  bridgeRequests, bridgeApplyResult, bridgeCalls
+  bridgeRequests, bridgeApplyResult, bridgeApplyResults, bridgeCalls
 } = {}) {
   vi.stubGlobal('fetch', vi.fn((path, options) => {
     if (path === '/api/agent/status') {
@@ -493,7 +493,12 @@ function stubApi({
     }
     if (path === '/api/mesh/bridge/apply') {
       bridgeCalls?.push({ kind: 'apply', body: JSON.parse(options?.body ?? '{}') });
-      return Promise.resolve(jsonOk(bridgeApplyResult ?? { device_id: 'dev-lan-x', state: 'approved', auto: true, scopes: ['egress'] }));
+      // bridgeApplyResults:按调用序逐个返回(轮询用例);耗尽后重复最后一个。
+      const seq = bridgeApplyResults;
+      const result = Array.isArray(seq) && seq.length
+        ? seq[Math.min(bridgeCalls ? bridgeCalls.filter((c) => c.kind === 'apply').length - 1 : 0, seq.length - 1)]
+        : (bridgeApplyResult ?? { device_id: 'dev-lan-x', state: 'approved', auto: true, scopes: ['egress'] });
+      return Promise.resolve(jsonOk(result));
     }
     if (path === '/api/mesh/bridge/decide') {
       bridgeCalls?.push({ kind: 'decide', body: JSON.parse(options?.body ?? '{}') });
@@ -1506,6 +1511,39 @@ describe('MeshSettings LAN 发现一键入表', () => {
     expect(bridgeCalls[0].body.scopes).toEqual(['egress']);
     const notice = el.querySelector('[data-mesh-bridge-notice]');
     expect(notice?.textContent).toContain('mesh_bridgeApproved');
+  });
+
+  it('搭桥:第一次 pending 自动轮询,拿到 approved 后提示已钉扎', async () => {
+    vi.useFakeTimers();
+    try {
+      const bridgeCalls = [];
+      stubApi({
+        lanPeers: lanCandidates(),
+        bridgeCalls,
+        bridgeApplyResults: [
+          { device_id: 'dev-lan-x', state: 'pending', auto: false, scopes: ['egress'] },
+          { device_id: 'dev-lan-x', state: 'pending', auto: false, scopes: ['egress'] },
+          { device_id: 'dev-lan-x', state: 'approved', auto: false, scopes: ['egress'] }
+        ]
+      });
+      const { el } = mountCard(baseConfig());
+      await flush();
+      el.querySelector('[data-mesh-lan-bridge="dev-lan-x"]').click();
+      await flush();
+      expect(bridgeCalls.filter((c) => c.kind === 'apply')).toHaveLength(1);
+      expect(el.querySelector('[data-mesh-bridge-notice]')?.textContent).toContain('mesh_bridgePending');
+      // 推进两轮 3s 轮询
+      await vi.advanceTimersByTimeAsync(3000);
+      await flush();
+      await vi.advanceTimersByTimeAsync(3000);
+      await flush();
+      await vi.advanceTimersByTimeAsync(3000);
+      await flush();
+      expect(bridgeCalls.filter((c) => c.kind === 'apply')).toHaveLength(3);
+      expect(el.querySelector('[data-mesh-bridge-notice]')?.textContent).toContain('mesh_bridgeApproved');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('搭桥:不可钉扎(指纹空)的候选,「搭桥」同样禁用', async () => {

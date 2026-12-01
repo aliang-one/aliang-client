@@ -1141,6 +1141,8 @@ export default {
 
     // 搭桥(NET-02 优化 A):发签名请求给对方。approved → 服务端已钉扎 +
     // next_hop,刷新状态即可;pending → 等对方批准,提示用户。失败原样展示。
+    // 搭桥是两段式:C 发请求 → B 批准 → C 再发一次拿 approved 才钉扎。
+    // pending 后自动轮询(3s × 20 = 60s),不让用户再点一次「搭桥」。
     async bridgeTo(row) {
       if (!row || !row.pinnable || !row.addr || this.bridging) {
         return;
@@ -1148,7 +1150,15 @@ export default {
       this.bridging = row.device_id;
       this.bridgeNotice = '';
       try {
-        const res = await applyMeshBridge(row);
+        let res = await applyMeshBridge(row);
+        let attempts = 0;
+        while (res?.state === 'pending' && attempts < 20) {
+          this.bridgeNotice = this.t('mesh_bridgePending');
+          this.bridgeNoticeKind = 'info';
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          attempts += 1;
+          res = await applyMeshBridge(row);
+        }
         if (res?.state === 'approved') {
           this.bridgeNotice = this.t('mesh_bridgeApproved');
           this.bridgeNoticeKind = 'ok';
@@ -1156,7 +1166,10 @@ export default {
           await this.loadMeshStatus();
           await this.loadLanPeers();
         } else if (res?.state === 'pending') {
-          this.bridgeNotice = this.t('mesh_bridgePending');
+          this.bridgeNotice = this.t('mesh_bridgePendingTimeout');
+          this.bridgeNoticeKind = 'info';
+        } else if (res?.state === 'rejected') {
+          this.bridgeNotice = this.t('mesh_bridgeRejected');
           this.bridgeNoticeKind = 'info';
         } else {
           this.bridgeNotice = String(res?.state || 'unknown');

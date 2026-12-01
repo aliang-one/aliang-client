@@ -1202,6 +1202,8 @@ export default {
   mesh_bridgeApproved: '已搭桥：对方已批准，已钉扎并设为下一跳',
   mesh_bridgePending: '已发出搭桥请求，等待对方在仪表盘批准',
   mesh_bridgeFailed: '搭桥失败',
+  mesh_bridgePendingTimeout: '等待对方批准已超时（60 秒）。对方可在其仪表盘「收到的搭桥请求」里批准后再试',
+  mesh_bridgeRejected: '对方拒绝了这次搭桥请求',
   mesh_bridgeInboxTitle: '收到的搭桥请求',
   mesh_bridgeInboxHint: '其他设备请求经本机出网或互访。批准后自动钉扎对方公钥并打开「允许转发」（申请出网的请求）。',
   mesh_bridgeInboxEmpty: '暂无搭桥请求',

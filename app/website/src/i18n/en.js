@@ -1201,6 +1201,8 @@ export default {
   mesh_bridgeApproved: 'Bridged: approved, pinned and set as next hop',
   mesh_bridgePending: 'Request sent, waiting for approval on the other dashboard',
   mesh_bridgeFailed: 'Bridge failed',
+  mesh_bridgePendingTimeout: 'Timed out waiting for approval (60s). The owner can approve from "Incoming bridge requests" and you can retry',
+  mesh_bridgeRejected: 'The other device rejected this bridge request',
   mesh_bridgeInboxTitle: 'Incoming bridge requests',
   mesh_bridgeInboxHint: 'Other devices asking to egress or peer through this device. Approving pins their key and enables forwarding (for egress requests).',
   mesh_bridgeInboxEmpty: 'No bridge requests',
