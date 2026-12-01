@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
+	"aliang.one/nursorgate/common/logger"
 	"aliang.one/nursorgate/processor/config"
 )
 
@@ -110,5 +112,54 @@ func (p *BridgePinner) Pin(req BridgeRequest) error {
 	if _, err := p.cfg.UpdateCommittedCustomerConfig(payload); err != nil {
 		return fmt.Errorf("bridge pin: commit: %w", err)
 	}
+	return nil
+}
+
+// bridgeDeviceIDPattern device_id 形态(与 services.AdoptCoreDeviceID 同口径)。
+var bridgeDeviceIDPattern = regexp.MustCompile(`^dev-[A-Za-z0-9-]{1,128}$`)
+
+// Unpin 撤销钉扎:按 authorized_keys 行尾注释的 device_id 精删对应公钥。
+// 公钥本体可能轮换(同 device 换钥匙),只认注释。不存在时幂等返回 nil。
+// 其它键不动;device_id 畸形拒(防把注释匹配变成误删)。
+func (p *BridgePinner) Unpin(req BridgeRequest) error {
+	devID := strings.TrimSpace(req.DeviceID)
+	if !bridgeDeviceIDPattern.MatchString(devID) {
+		return fmt.Errorf("bridge unpin: malformed device_id %q", devID)
+	}
+	cfg := config.GetGlobalConfig()
+	if cfg == nil || cfg.Customer == nil {
+		return errors.New("bridge unpin: global config not initialized")
+	}
+	if cfg.Customer.SSHIngress == nil {
+		return nil
+	}
+	existing := cfg.Customer.SSHIngress.MeshAuthorizedKeys
+	var kept []string
+	removed := 0
+	for _, line := range existing {
+		// authorized_keys 行尾注释 = device_id(Pinner.Pin 写入形态)。只看
+		// 最后一个空白分隔段,公钥 b64 本体不含空格。
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && strings.TrimSpace(fields[len(fields)-1]) == devID {
+			removed++
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if removed == 0 {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"customer": map[string]any{
+			"ssh_ingress": map[string]any{"mesh_authorized_keys": kept},
+		},
+	})
+	if p.cfg == nil {
+		p.cfg = NewCustomerConfigService()
+	}
+	if _, err := p.cfg.UpdateCommittedCustomerConfig(payload); err != nil {
+		return fmt.Errorf("bridge unpin: commit: %w", err)
+	}
+	logger.Info(fmt.Sprintf("[MESH-BRIDGE] unpinned device=%s removed=%d", devID, removed))
 	return nil
 }

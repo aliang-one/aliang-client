@@ -504,6 +504,10 @@ function stubApi({
       bridgeCalls?.push({ kind: 'decide', body: JSON.parse(options?.body ?? '{}') });
       return Promise.resolve(jsonOk({ device_id: 'dev-lan-x', state: 'approved' }));
     }
+    if (path === '/api/mesh/bridge/revoke') {
+      bridgeCalls?.push({ kind: 'revoke', body: JSON.parse(options?.body ?? '{}') });
+      return Promise.resolve(jsonOk({ device_id: 'dev-c', state: 'rejected' }));
+    }
     return Promise.reject(new Error(`unexpected fetch: ${path}`));
   }));
 }
@@ -1574,6 +1578,22 @@ describe('MeshSettings LAN 发现一键入表', () => {
     await flush();
     expect(bridgeCalls.some((c) => c.kind === 'decide' && c.body.device_id === 'dev-c' && c.body.approve === true)).toBe(true);
     void inbox;
+  });
+
+  it('收件箱:已批准行渲染「撤销」,点击调 revoke 后刷新为已拒绝', async () => {
+    const bridgeCalls = [];
+    stubApi({
+      bridgeCalls,
+      bridgeRequests: [{ device_id: 'dev-c', scopes: ['peer'], state: 'approved', auto: true }]
+    });
+    const { el } = mountCard(baseConfig());
+    await flush();
+    const revoke = el.querySelector('[data-mesh-bridge-revoke="dev-c"]');
+    expect(revoke).not.toBeNull();
+    revoke.click();
+    await flush();
+    await flush();
+    expect(bridgeCalls.some((c) => c.kind === 'revoke' && c.body.device_id === 'dev-c')).toBe(true);
   });
 
   it('收件箱:已批准行不渲染表态按钮,显示已批准徽标', async () => {

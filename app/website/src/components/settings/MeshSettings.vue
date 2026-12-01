@@ -422,6 +422,14 @@
                 @click="decideBridge(req, false)"
               >{{ t('mesh_bridgeReject') }}</button>
             </template>
+            <button
+              v-else-if="req.state === 'approved'"
+              class="inline-flex min-h-9 items-center justify-center rounded border border-rose-300 px-3 text-xs font-medium text-rose-700 transition hover:bg-rose-50 disabled:opacity-60 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950"
+              :data-mesh-bridge-revoke="req.device_id"
+              type="button"
+              :disabled="bridgeDeciding === req.device_id"
+              @click="revokeBridge(req)"
+            >{{ t('mesh_bridgeRevoke') }}</button>
           </div>
         </div>
       </div>
@@ -535,7 +543,7 @@
 </template>
 
 <script>
-import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge } from '../../services/agentApi';
+import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge, revokeMeshBridge } from '../../services/agentApi';
 import { useI18n } from '../../i18n';
 import { showErrorDialog } from '../../composables/useErrorDialog';
 import {
@@ -1194,6 +1202,19 @@ export default {
         this.bridgeInboxError = true;
       } finally {
         this.bridgeInboxLoading = false;
+      }
+    },
+
+    async revokeBridge(req) {
+      if (!req || req.state !== 'approved' || this.bridgeDeciding) {
+        return;
+      }
+      this.bridgeDeciding = req.device_id;
+      try {
+        await revokeMeshBridge(req.device_id);
+      } finally {
+        await this.loadBridgeInbox();
+        this.bridgeDeciding = '';
       }
     },
 

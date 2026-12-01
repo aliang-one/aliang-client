@@ -137,3 +137,42 @@ func TestBridgePinnerRejectsMalformedKey(t *testing.T) {
 		t.Fatalf("nothing must be written: %v", got)
 	}
 }
+
+// 撤销/拒绝后要把对应公钥从 mesh_authorized_keys 删掉——按尾注释 device_id
+// 精确匹配(公钥本体可能轮换,只认注释)。存量其它键不动;不存在幂等。
+func TestBridgePinnerUnpinRemovesKeyByDeviceComment(t *testing.T) {
+	resetBridgePinnerTestEnv(t)
+	keepKey := realPubLine(t)
+	targetKey := realPubLine(t)
+	seedBridgePinnerConfig(t, []string{keepKey + " dev-keep", targetKey + " dev-c"}, false)
+	p := NewBridgePinner(NewCustomerConfigService())
+	if err := p.Unpin(BridgeRequest{DeviceID: "dev-c"}); err != nil {
+		t.Fatalf("Unpin: %v", err)
+	}
+	keys := config.GetGlobalConfig().Customer.SSHIngress.MeshAuthorizedKeys
+	if len(keys) != 1 || keys[0] != keepKey+" dev-keep" {
+		t.Fatalf("only dev-c key must be removed, got %v", keys)
+	}
+	// 幂等:再删一次不报错不变。
+	if err := p.Unpin(BridgeRequest{DeviceID: "dev-c"}); err != nil {
+		t.Fatalf("Unpin#2: %v", err)
+	}
+	if got := config.GetGlobalConfig().Customer.SSHIngress.MeshAuthorizedKeys; len(got) != 1 {
+		t.Fatalf("idempotent unpin changed keys: %v", got)
+	}
+}
+
+// 畸形 device_id 拒,不动配置。
+func TestBridgePinnerUnpinRejectsMalformedDeviceID(t *testing.T) {
+	resetBridgePinnerTestEnv(t)
+	seedBridgePinnerConfig(t, []string{realPubLine(t) + " dev-c"}, false)
+	p := NewBridgePinner(NewCustomerConfigService())
+	for _, bad := range []string{"", "dev-c extra", "not-dev"} {
+		if err := p.Unpin(BridgeRequest{DeviceID: bad}); err == nil {
+			t.Fatalf("malformed device_id %q must be rejected", bad)
+		}
+	}
+	if got := config.GetGlobalConfig().Customer.SSHIngress.MeshAuthorizedKeys; len(got) != 1 {
+		t.Fatalf("malformed unpin must not change keys: %v", got)
+	}
+}

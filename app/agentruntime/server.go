@@ -366,6 +366,7 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mesh/bridge/decide", meshForward.ServeHTTP)
 	mux.HandleFunc("GET /api/mesh/bridge/requests", meshForward.ServeHTTP)
 	mux.HandleFunc("POST /api/mesh/bridge/apply", meshForward.ServeHTTP)
+	mux.HandleFunc("POST /api/mesh/bridge/revoke", meshForward.ServeHTTP)
 }
 
 func loopbackOnly(next http.Handler) http.Handler {

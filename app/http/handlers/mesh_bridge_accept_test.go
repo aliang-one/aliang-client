@@ -272,3 +272,49 @@ func TestBridgeRequestResendKeepsDecidedState(t *testing.T) {
 		t.Fatalf("resend after reject must return rejected, got %q", resY.State)
 	}
 }
+
+// 拒绝触发 onReject(Unpin);Revoke 把 approved 翻 rejected 并触发 onReject,
+// 再 Revoke 幂等不重复触发。
+func TestBridgeDecideRejectAndRevokeFireUnpin(t *testing.T) {
+	peer := newBridgeTestPeer(t)
+	h, a := newBridgeTestHandler(t, "hash-own", nil, nil)
+	var rejected []string
+	a.SetOnReject(func(r BridgeRequest) error { rejected = append(rejected, r.DeviceID); return nil })
+	_ = h
+	now := time.Now().Unix()
+	if _, err := a.Ingest(peer.signedBody(t, "dev-x", "hash-other", []string{"egress"}, now), ""); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if _, err := a.Decide("dev-x", false); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+	if len(rejected) != 1 || rejected[0] != "dev-x" {
+		t.Fatalf("reject must fire unpin once: %v", rejected)
+	}
+	// 另一个设备:批准后撤销。
+	if _, err := a.Ingest(peer.signedBody(t, "dev-y", "hash-other", []string{"egress"}, now), ""); err != nil {
+		t.Fatalf("ingest dev-y: %v", err)
+	}
+	if _, err := a.Decide("dev-y", true); err != nil {
+		t.Fatalf("approve dev-y: %v", err)
+	}
+	if len(rejected) != 1 {
+		t.Fatalf("approve must not fire unpin: %v", rejected)
+	}
+	br, err := a.Revoke("dev-y")
+	if err != nil || br.State != "rejected" {
+		t.Fatalf("revoke: br=%+v err=%v", br, err)
+	}
+	if len(rejected) != 2 || rejected[1] != "dev-y" {
+		t.Fatalf("revoke must fire unpin: %v", rejected)
+	}
+	if _, err := a.Revoke("dev-y"); err != nil {
+		t.Fatalf("revoke#2 (idempotent): %v", err)
+	}
+	if len(rejected) != 2 {
+		t.Fatalf("idempotent revoke must not re-fire unpin: %v", rejected)
+	}
+	if _, err := a.Revoke("dev-nope"); err == nil {
+		t.Fatal("revoke unknown device must fail")
+	}
+}

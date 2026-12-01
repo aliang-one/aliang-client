@@ -1208,6 +1208,7 @@ export default {
   mesh_bridgeInboxEmpty: 'No bridge requests',
   mesh_bridgeApprove: 'Approve',
   mesh_bridgeReject: 'Reject',
+  mesh_bridgeRevoke: 'Revoke',
   mesh_bridgeAuto: 'Auto-approved (same account)',
   mesh_bridgeScopeEgress: 'Egress via me',
   mesh_bridgeScopePeer: 'Peer access',

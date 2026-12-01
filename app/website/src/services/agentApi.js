@@ -223,6 +223,14 @@ export async function getMeshBridgeRequests() {
   return request('/api/mesh/bridge/requests', { method: 'GET' });
 }
 
+// POST /api/mesh/bridge/revoke：B 侧撤销已批准的搭桥（公钥从 mesh_authorized_keys 删除）。
+export async function revokeMeshBridge(deviceId) {
+  return request('/api/mesh/bridge/revoke', {
+    method: 'POST',
+    body: JSON.stringify({ device_id: String(deviceId ?? '') })
+  });
+}
+
 // POST /api/mesh/bridge/decide：B 侧对 pending 请求表态。
 export async function decideMeshBridge(deviceId, approve) {
   return request('/api/mesh/bridge/decide', {

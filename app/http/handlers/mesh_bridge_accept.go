@@ -54,6 +54,9 @@ type BridgeAcceptor struct {
 	// 攻击者伪造 device_id + 自签一对钥匙就能冒同账号。nil=无 roster(未登录/
 	// 未拉取),任何请求都不自动批准,一律进 pending。
 	rosterLookup func(deviceID string) (pubLine string, ok bool)
+	// onReject 拒绝/撤销后的钩子:装配层注入 Unpin(把该 device 的公钥从
+	// mesh_authorized_keys 删掉)。nil=不处理。失败只记日志。
+	onReject func(req BridgeRequest) error
 }
 
 const (
@@ -240,10 +243,41 @@ func (a *BridgeAcceptor) Decide(deviceID string, approve bool) (*BridgeRequest, 
 		a.fireApproveLocked(r)
 	} else {
 		r.State = bridgeStateRejected
+		a.fireRejectLocked(r)
 	}
 	cp := *r
 	return &cp, nil
 }
+
+// Revoke 撤销一个已批准的请求:状态翻 rejected + 触发 Unpin。幂等:已 revoked
+// 直接返回当前态(不重复 Unpin)。不存在的 device 报错。
+func (a *BridgeAcceptor) Revoke(deviceID string) (*BridgeRequest, error) {
+	deviceID = strings.TrimSpace(deviceID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r, ok := a.byDevice[deviceID]
+	if !ok {
+		return nil, errBridgeNotPending
+	}
+	if r.State == bridgeStateApproved {
+		r.State = bridgeStateRejected
+		a.fireRejectLocked(r)
+	}
+	cp := *r
+	return &cp, nil
+}
+
+func (a *BridgeAcceptor) fireRejectLocked(br *BridgeRequest) {
+	if a.onReject == nil {
+		return
+	}
+	if err := a.onReject(*br); err != nil {
+		logger.Warn(fmt.Sprintf("[MESH-BRIDGE] unpin_after_reject_failed device=%s error=%v", br.DeviceID, err))
+	}
+}
+
+// SetOnReject 装配撤销钩子。须在开始接收请求前调用(非并发安全)。
+func (a *BridgeAcceptor) SetOnReject(fn func(BridgeRequest) error) { a.onReject = fn }
 
 // List 返回按到达序的全部请求副本。
 func (a *BridgeAcceptor) List() []BridgeRequest {
@@ -352,6 +386,37 @@ func (h *MeshHandler) HandleBridgeDecide(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	br, err := a.Decide(in.DeviceID, in.Approve)
+	if err != nil {
+		common.Error(w, common.CodeNotFound, err.Error(), nil)
+		return
+	}
+	common.Success(w, br)
+}
+
+// HandleBridgeRevoke POST /api/mesh/bridge/revoke —— B 侧撤销已批准的搭桥
+// (管理面,回环或 dashboard session)。请求后该 device 的公钥从
+// mesh_authorized_keys 删除。
+func (h *MeshHandler) HandleBridgeRevoke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !middleware.IsLoopbackRequest(r) && !middleware.RequireDashboardSession(w, r) {
+		return
+	}
+	a := h.bridge
+	if a == nil {
+		common.Error(w, common.CodeServiceUnavailable, "bridge acceptor not assembled", nil)
+		return
+	}
+	var in struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeRequestBodyLimit)).Decode(&in); err != nil {
+		common.Error(w, common.CodeBadRequest, "bad payload", nil)
+		return
+	}
+	br, err := a.Revoke(in.DeviceID)
 	if err != nil {
 		common.Error(w, common.CodeNotFound, err.Error(), nil)
 		return

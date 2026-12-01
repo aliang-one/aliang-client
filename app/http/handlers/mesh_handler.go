@@ -79,6 +79,9 @@ func newBridgeAcceptorWithPinner() *BridgeAcceptor {
 	a.SetOnApprove(func(req services.BridgeRequest) error {
 		return services.NewBridgePinner(nil).Pin(req)
 	})
+	a.SetOnReject(func(req services.BridgeRequest) error {
+		return services.NewBridgePinner(nil).Unpin(req)
+	})
 	return a
 }
 

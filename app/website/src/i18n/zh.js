@@ -1209,6 +1209,7 @@ export default {
   mesh_bridgeInboxEmpty: '暂无搭桥请求',
   mesh_bridgeApprove: '批准',
   mesh_bridgeReject: '拒绝',
+  mesh_bridgeRevoke: '撤销',
   mesh_bridgeAuto: '同账号自动批准',
   mesh_bridgeScopeEgress: '经我出网',
   mesh_bridgeScopePeer: '互访',
