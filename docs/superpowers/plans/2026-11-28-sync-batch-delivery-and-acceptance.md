@@ -845,6 +845,14 @@ PS 全量 428 文件 / 3775 用例全绿（新列的测试顺手抓出参数错�
 - PhoneServer `meshid-r2`（mesh_identity 持久化 + roster 含 self）镜像已推
   registry，**但 aliangboard MCP 返回 Unauthorized，本机与 222.1 都无 kubeconfig，
   没能切 deployment**。需要你刷新 MCP 凭据或提供 kubeconfig。
-- **DEBT-13 真机验证未完成**：0.196 当前是登出态（user-agent `registered=false`），
-  core 没有 JWT → 不推 auth sync → 不推 device_id。需要你在 0.196 重新登录，
-  然后看 user-agent 日志有没有 `adopt_core_device_id`、roster 是否 200。
+- **DEBT-13 真机验证通过**（`v1.1.171-local`，两台已装）。中间走了两步弯路：
+  - 「core 推」路径实测**无人触发**——222.1 日志实证 user-agent 每次 boot 都是
+    `boot_reconnect_fallback`，core 的 IPC `handleSyncAgentAuth` 没有调用方。
+    改为 user-agent 主动拉（`0a2c20bd`）。
+  - 拉路径又补两处（`8f9293fb`）：① Windows user-agent 由计划任务直接起
+    `aliang agent`，不经 core spawn 链，`ALIANG_SESSION_OWNER_ADDR` 为空 →
+    回落 `DefaultSessionOwnerAddr()`；② `/api/agent/status` 在 core 管理面恒
+    proxy 回 user-agent，拉它拿回自己的 status → 新增 core 专用
+    `GET /api/agent/core-identity`（不 proxy，56433 不注册，parity 例外）。
+  - 结果：0.196 user-agent identity `dev-57ccfaa0` → **`dev-6480f6bc`**（与 core
+    一致）；222.1 同值幂等，identity 不变。
