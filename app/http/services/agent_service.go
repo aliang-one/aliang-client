@@ -377,6 +377,9 @@ func NewAgentService() *AgentService {
 		// arm the fallback so a quiet session owner cannot leave the device
 		// offline forever.
 		s.setRemoteConnectionState(false, "starting", "awaiting session owner sync")
+		// DEBT-13:先对齐身份再 arm fallback——fallback 走 register,register
+		// 用 state.DeviceID,顺序反了就会用错身份注册。
+		_ = s.adoptCoreDeviceIDFromOwner()
 		s.ScheduleBootReconnectFallback()
 	}
 	return s
@@ -1767,6 +1770,57 @@ func (s *AgentService) AdoptCoreDeviceID(deviceID string) error {
 		logger.Warn(fmt.Sprintf("[AGENT-BOOT] adopt_core_device_id save_state_failed device_id=%s error=%v", deviceID, err))
 	}
 	logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_core_device_id device_id=%s (previous=%s)", deviceID, own))
+	return nil
+}
+
+// adoptCoreDeviceIDFromOwner 是 DEBT-13 的主落点(user-agent 侧主动拉)。
+//
+// 为什么不是「core 推」:core 形态的 auth sync 走 IPC handleSyncAgentAuth,
+// 但没有任何调用方——222.1 日志实证 user-agent 每次 boot 都是
+// boot_reconnect_fallback(「no session-owner sync received」)。推路径触发不了,
+// 拉路径不依赖 core 配合。
+//
+// 流程:user-agent 启动时 GET {ALIANG_SESSION_OWNER_ADDR}/api/agent/status,
+// 取 data.device_id(=core 的 installation 级身份),交给 AdoptCoreDeviceID
+// (已注册拒换/未注册采用,规则见该函数)。owner 地址未配 / 不可达 / 响应
+// 畸形 / 已注册被拒 → 一律静默降级(只记日志),绝不阻塞 boot——身份对齐是
+// 增益,不是启动前置。
+//
+// 超时 2s:owner 在回环,正常毫秒级;不给慢 owner 拖 boot 的机会。
+func (s *AgentService) adoptCoreDeviceIDFromOwner() error {
+	ownerBase := strings.TrimRight(strings.TrimSpace(os.Getenv(SessionOwnerAddrEnv)), "/")
+	if ownerBase == "" {
+		return nil
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(ownerBase + "/api/agent/status")
+	if err != nil {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner skipped reason=unreachable error=%v", err))
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner skipped reason=status_%d", resp.StatusCode))
+		return nil
+	}
+	var envelope struct {
+		Data struct {
+			DeviceID string `json:"device_id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&envelope); err != nil {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner skipped reason=malformed error=%v", err))
+		return nil
+	}
+	coreID := strings.TrimSpace(envelope.Data.DeviceID)
+	if coreID == "" {
+		return nil // core 尚未解析出 device_id(未注册首启):no-op
+	}
+	if err := s.AdoptCoreDeviceID(coreID); err != nil {
+		// 已注册被拒是预期态( Warn 级留痕,不升级为错误):两份注册态都有效
+		// 时由人工决定归哪边。
+		logger.Warn(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner rejected error=%v", err))
+	}
 	return nil
 }
 
