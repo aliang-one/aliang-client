@@ -393,12 +393,12 @@ func TestAgentDeviceIdentityAdoptFromOwnerEndpoint(t *testing.T) {
 
 	var ownerStatusCalls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/agent/status" {
+		if r.URL.Path != "/api/agent/core-identity" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 		atomic.AddInt32(&ownerStatusCalls, 1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"data":{"device_id":"dev-from-owner-777","status":"enabled"}}`))
+		_, _ = w.Write([]byte(`{"code":0,"data":{"device_id":"dev-from-owner-777"}}`))
 	}))
 	defer srv.Close()
 	t.Setenv(SessionOwnerAddrEnv, srv.URL)

@@ -779,6 +779,22 @@ func (h *AgentHandler) HandleSync(w http.ResponseWriter, r *http.Request) {
 	common.Success(w, h.service.Status())
 }
 
+// HandleCoreIdentity GET /api/agent/core-identity —— 仅 core(routes.go),
+// 56433 不注册(route parity 例外)。返回 core 进程的 installation 级
+// device_id,供 user-agent 启动时对齐身份(DEBT-13):/api/agent/status 在 core
+// 管理面恒 proxyIfNeeded 到 user-agent,user-agent 从 core 拉它会拿回自己。
+func (h *AgentHandler) HandleCoreIdentity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if services.IsUserAgentRuntime() {
+		common.Error(w, common.CodeNotFound, "not found", nil)
+		return
+	}
+	common.Success(w, map[string]any{"device_id": services.GetSharedAgentService().CurrentDeviceID()})
+}
+
 func (h *AgentHandler) HandleTools(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		common.Error(w, http.StatusMethodNotAllowed, "Method not allowed", nil)

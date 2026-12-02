@@ -1788,12 +1788,17 @@ func (s *AgentService) AdoptCoreDeviceID(deviceID string) error {
 //
 // 超时 2s:owner 在回环,正常毫秒级;不给慢 owner 拖 boot 的机会。
 func (s *AgentService) adoptCoreDeviceIDFromOwner() error {
+	// owner 地址:env 优先(core spawn 链注入);Windows 计划任务直接起
+	// `aliang agent` 时 env 为空,回落默认管理面地址(回环 56431,user-agent 与
+	// core 同机)。
 	ownerBase := strings.TrimRight(strings.TrimSpace(os.Getenv(SessionOwnerAddrEnv)), "/")
 	if ownerBase == "" {
-		return nil
+		ownerBase = DefaultSessionOwnerAddr()
 	}
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(ownerBase + "/api/agent/status")
+	// 必须打 core-identity(不 proxy):/api/agent/status 在 core 管理面恒
+	// proxyIfNeeded 到 user-agent,从这里拉会拿回自己的 status。
+	resp, err := client.Get(ownerBase + "/api/agent/core-identity")
 	if err != nil {
 		logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner skipped reason=unreachable error=%v", err))
 		return nil
