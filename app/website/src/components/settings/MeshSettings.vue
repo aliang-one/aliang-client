@@ -353,9 +353,21 @@
             >
               {{ bridging === row.device_id ? t('mesh_lanDiscoveryRefresh') : t('mesh_lanDiscoveryBridge') }}
             </button>
+            <!-- 入号(NET-02 §4 第三步):未登录时经这台出口设备完成登录。 -->
+            <button
+              v-if="!authAuthenticated"
+              class="inline-flex min-h-9 items-center justify-center rounded border border-emerald-600 px-3 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-950"
+              :data-mesh-lan-enroll="row.device_id"
+              type="button"
+              :disabled="!row.pinnable || !row.addr || saving || bridging === row.device_id"
+              @click="enrollVia(row)"
+            >
+              {{ t('mesh_lanDiscoveryEnroll') }}
+            </button>
           </div>
         </div>
       </div>
+      <p v-if="enrollNotice" class="text-xs text-rose-600" data-mesh-enroll-notice>{{ enrollNotice }}</p>
       <p class="text-[11px] text-slate-400" data-mesh-lan-bridge-hint>{{ t('mesh_lanDiscoveryBridgeHint') }}</p>
       <p
         v-if="bridgeNotice"
@@ -543,7 +555,8 @@
 </template>
 
 <script>
-import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge, revokeMeshBridge } from '../../services/agentApi';
+import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge, revokeMeshBridge, enrollViaMeshBridge } from '../../services/agentApi';
+import { useAuthStore } from '../../stores/auth';
 import { useI18n } from '../../i18n';
 import { showErrorDialog } from '../../composables/useErrorDialog';
 import {
@@ -623,10 +636,14 @@ export default {
       bridgeInbox: [],
       bridgeInboxLoading: false,
       bridgeInboxError: false,
-      bridgeDeciding: ''
+      bridgeDeciding: '',
+      enrollNotice: '',
     };
   },
   computed: {
+    authAuthenticated() {
+      return Boolean(useAuthStore().isAuthenticated);
+    },
     // 保存态 mesh（状态条只认已落盘的兜底,不信表单未保存的编辑值）
     configMesh() {
       return normalizeMeshConfig(this.config?.mesh);
@@ -1186,6 +1203,34 @@ export default {
       } catch (error) {
         this.bridgeNotice = `${this.t('mesh_bridgeFailed')}: ${error?.message || error}`;
         this.bridgeNoticeKind = 'info';
+      } finally {
+        this.bridging = '';
+      }
+    },
+
+    // 入号(NET-02 §4 第三步):经出口设备完成登录。成功 → 刷新登录态;
+    // B 无 session(409)/超时/拒绝 → 提示,前端回落到既有扫码登录。
+    async enrollVia(row) {
+      if (!row || !row.pinnable || !row.addr || this.bridging) {
+        return;
+      }
+      this.bridging = row.device_id;
+      this.enrollNotice = '';
+      try {
+        const res = await enrollViaMeshBridge(row);
+        if (res?.username) {
+          this.enrollNotice = '';
+          await useAuthStore().restoreAuthSession();
+          await this.loadMeshStatus();
+          await this.loadLanPeers();
+        }
+      } catch (error) {
+        const msg = String(error?.message || error);
+        this.enrollNotice = msg.includes('no website session')
+          ? this.t('mesh_enrollNoSession')
+          : msg.includes('timed out')
+            ? this.t('mesh_enrollTimeout')
+            : `${this.t('mesh_enrollFailed')}: ${msg}`;
       } finally {
         this.bridging = '';
       }

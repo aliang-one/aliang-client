@@ -393,6 +393,35 @@ func (h *MeshHandler) HandleBridgeDecide(w http.ResponseWriter, r *http.Request)
 	common.Success(w, br)
 }
 
+// HandleBridgeEnroll POST /api/mesh/bridge/enroll —— 入号流程 C 侧:在未登录
+// 的本机经已搭桥的出口设备完成登录。管理面(回环或 dashboard session):
+// 登录是本机属主的动作,不能由局域网随意触发。
+func (h *MeshHandler) HandleBridgeEnrollApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !middleware.IsLoopbackRequest(r) && !middleware.RequireDashboardSession(w, r) {
+		return
+	}
+	c := h.bridgeClient
+	if c == nil {
+		common.Error(w, common.CodeServiceUnavailable, "bridge client not assembled", nil)
+		return
+	}
+	var target services.BridgeTarget
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeRequestBodyLimit)).Decode(&target); err != nil {
+		common.Error(w, common.CodeBadRequest, "bad payload", nil)
+		return
+	}
+	info, err := c.EnrollViaBridge(r.Context(), target, 90*time.Second)
+	if err != nil {
+		common.Error(w, common.CodeBadRequest, err.Error(), nil)
+		return
+	}
+	common.Success(w, map[string]any{"user_id": info.ID, "username": info.Username})
+}
+
 // HandleBridgeRevoke POST /api/mesh/bridge/revoke —— B 侧撤销已批准的搭桥
 // (管理面,回环或 dashboard session)。请求后该 device 的公钥从
 // mesh_authorized_keys 删除。
@@ -422,6 +451,33 @@ func (h *MeshHandler) HandleBridgeRevoke(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	common.Success(w, br)
+}
+
+// HandleBridgeEnroll POST /api/mesh/bridge/enroll —— 入号流程 B 侧(NET-02
+// §4 第三步)。局域网面:凭据是请求里的 scan_code(一次性二维码内容),本机
+// 必须有官网 session 才能代确认。C 侧详见 services.EnrollViaExitDevice。
+func (h *MeshHandler) HandleBridgeEnroll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		ScanCode string `json:"scan_code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeRequestBodyLimit)).Decode(&in); err != nil {
+		common.Error(w, common.CodeBadRequest, "bad payload", nil)
+		return
+	}
+	state, err := services.EnrollViaExitDevice(in.ScanCode)
+	if err != nil {
+		code := common.CodeBadRequest
+		if strings.Contains(err.Error(), "no website session") {
+			code = common.CodeConflict
+		}
+		common.Error(w, code, err.Error(), nil)
+		return
+	}
+	common.Success(w, map[string]any{"state": state})
 }
 
 // HandleBridgeList GET /api/mesh/bridge/requests —— B 侧仪表盘读待批准
