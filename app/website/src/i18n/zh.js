@@ -1131,6 +1131,7 @@ export default {
   mesh_title: '节点组网',
   mesh_description: '多节点转发网：平台不可达时经 LAN／中继载体互转，离线兜底保底出口。',
   mesh_statusOnline: '在线',
+  mesh_statusExitOffline: '出口设备离线——本机在线但经它出网的链路已断，可换一台或等它恢复',
   mesh_statusOffline: '平台不可达',
   mesh_statusOfflineFallback: '平台流量代理生效中',
   mesh_statusDegraded: '状态获取失败',

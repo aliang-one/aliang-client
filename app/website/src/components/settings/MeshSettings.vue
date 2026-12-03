@@ -576,6 +576,7 @@ const NODE_STATE_COLORS = {
   online: '#22c55e',
   offlineFallback: '#f59e0b',
   offline: '#f59e0b',
+  exitOffline: '#ef4444',
   idle: '#94a3b8'
 };
 // 节点卡文案截断（2026-11-19 节点卡扩容改版）：超长 device_id/地址以 … 收尾，
@@ -691,11 +692,28 @@ export default {
       if (!this.runtimeOnline) {
         return fallbackArmed ? 'offlineFallback' : 'offline';
       }
+      // 验收④(NET-02):兜底已开但下一跳 beacon 过期(>15s,beacon 3s 一次)
+      // → 出口设备离线。优先于 online:此时本机 agent 在线,但出口断了,
+      // 页面必须明确说出来——否则用户以为「开着兜底」就有网。
+      if (fallbackArmed && this.exitDeviceOffline) {
+        return 'exitOffline';
+      }
       return 'online';
+    },
+    // 下一跳设备是否离线:按 beacon last_seen 判,不在 lan_peers 里(从未
+    // 广播过)也视为离线。
+    exitDeviceOffline() {
+      const nextHop = String(this.configMesh.fallback?.next_hop || '');
+      if (!nextHop) return false;
+      const peer = this.lanPeers.find((p) => p?.device_id === nextHop);
+      if (!peer) return true;
+      const age = Math.floor(Date.now() / 1000) - Number(peer.last_seen_unix || 0);
+      return age > 15;
     },
     statusLabel() {
       const map = {
         online: 'mesh_statusOnline',
+        exitOffline: 'mesh_statusExitOffline',
         offlineFallback: 'mesh_statusOfflineFallback',
         offline: 'mesh_statusOffline',
         degraded: 'mesh_statusDegraded',
@@ -707,6 +725,7 @@ export default {
     statusIcon() {
       const map = {
         online: 'check_circle',
+        exitOffline: 'router',
         offlineFallback: 'cloud_off',
         offline: 'cloud_off',
         degraded: 'error',
@@ -721,6 +740,9 @@ export default {
       }
       if (this.meshState === 'offlineFallback' || this.meshState === 'offline' || this.meshState === 'degraded') {
         return 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300';
+      }
+      if (this.meshState === 'exitOffline') {
+        return 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300';
       }
       return 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400';
     },

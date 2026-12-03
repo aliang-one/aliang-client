@@ -1130,6 +1130,7 @@ export default {
   mesh_title: 'Node Mesh',
   mesh_description: 'Multi-node forwarding mesh: relay via LAN/carrier when the platform is unreachable, with an offline fallback exit.',
   mesh_statusOnline: 'Online',
+  mesh_statusExitOffline: 'Exit device offline — this device is online but its egress link is down; pick another or wait',
   mesh_statusOffline: 'Platform unreachable',
   mesh_statusOfflineFallback: 'Platform traffic proxy active',
   mesh_statusDegraded: 'Status fetch failed',
