@@ -952,3 +952,30 @@ aliangboard 不通、PG 不可达，改从 222.1 的 SQLite 取用户 JWT 直接
 - 替代方案：只对 endpoint 配置里**实际出现的域名**生成 toNode 规则（C 已有 endpoint 列表）
 
 **待你拍板**：搭桥后 AI 流量走 B 的范围——(a) 全部非 LAN 流量默认走 B，(b) 只对 endpoint 里配置的域名走 B，(c) 不做，AI 仍走公网（原则 3 优先）。我倾向 (b)：可预期、不改全局默认、撤销时只删这几条。
+
+### 9.14 NET-02 验收① 通过——优化 D「全量出口」补齐（2026-12-04）
+
+用户登录 0.196 后跑验收①「C 只能访问 B 的 LAN 地址，登录/更新/AI 请求实际经 B
+出网」。删 0.196 默认路由只留 LAN，观察 agent 是否保持 online。**三轮修出三个缺口**：
+
+| 轮 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| v1.1.174 | 65s 后 `remote=False sync=server_unavailable` | agent 远程 WS 用 gorilla Dialer，`NetDialContext` 为 nil → 直连公网。只有 REST 走 `egress.PlatformClient` | 导出 `egress.PlatformDialContext`，注入 WS `NetDialContext`（`d1a46d2e`） |
+| v1.1.175 | WS 每 2s `dial_failed: peer source unavailable` | `egress.SetPeerSource` 只在 core/start 的 `WireMeshAssemblySeams` 接线；**user-agent 进程**没接 → 委托门 fail-loud | `egressPeer` 抽成包级 `EgressPeerFromConfig`；新增 `tunnel.WireUserAgentEgressPeer()`（LAN-only），`cmd/agent.go` 接线（`c04c6206`） |
+| v1.1.176 | WS 通了，roster 每 30s `dial tcp: lookup ws-v…` | `AgentService.client` 是裸 `&http.Client{}`，register/roster/inventory/transfers 全不走委托门，DNS 在 dial 之前就死 | 换成 `egress.PlatformClient(agentHTTPTimeout)`，域名直转给 B 代解析（`5f76a6ac`） |
+| **v1.1.177** | **全通** | | |
+
+**最终真机结果**（0.196，v1.1.177-local）
+
+```
+00:35:56 删默认路由，直连公网 FAIL
+00:37:06  roster success ← 经 B 代解析 + 代转发
+00:37:34  roster success ← 持续
+T+90      remote=True sync=online roster_synced=True err=空
+```
+
+这补上了细化稿 §4A 优化 D 的原话「DNS + 全部 TCP（**含 agent 云端通道**）经下一跳」——
+之前只做了「平台自身流量」那一半，agent 的 WS 和 REST 两块都漏了。
+
+**仍待办（N1）**：AI 请求（LLM 调用）经 B 需要产品决策（§9.13）；入号流程；
+优化 B/C/E/F；验收③④。
