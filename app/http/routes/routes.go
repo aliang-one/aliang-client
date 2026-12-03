@@ -306,6 +306,7 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	register("/api/agent/status", h.Agent.HandleStatus, http.MethodGet)
 	// core 专用(56433 不注册,route parity 例外):user-agent 启动时对齐身份用。
 	register("/api/agent/core-identity", h.Agent.HandleCoreIdentity, http.MethodGet)
+	register("/api/agent/sync-user-agent", h.Agent.HandleTriggerUserAgentSync, http.MethodPost)
 	register("/api/agent/sync", h.Agent.HandleSync, http.MethodPost)
 	register("/api/agent/enable", h.Agent.HandleEnable, http.MethodPost)
 	register("/api/agent/confirm-rebind", h.Agent.HandleConfirmRebind, http.MethodPost)

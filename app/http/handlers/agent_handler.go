@@ -795,6 +795,33 @@ func (h *AgentHandler) HandleCoreIdentity(w http.ResponseWriter, r *http.Request
 	common.Success(w, map[string]any{"device_id": services.GetSharedAgentService().CurrentDeviceID()})
 }
 
+// HandleTriggerUserAgentSync POST /api/agent/sync-user-agent —— 仅 core
+// (routes.go),56433 不注册(route parity 例外)。让 core 向 user-agent 重推一次
+// 凭据(RequestUserAgentStartupSync → POST 56433 /api/agent/sync 带
+// X-Aliang-User-Authorization)。
+//
+// 场景:user-agent 的转发凭据是进程内存态,单独重启(独立的 systemd 单元 /
+// 崩溃恢复)后为空,而 `start` 形态没有 IPC server 也没有 tray,没人触发
+// sync。user-agent boot 时调本端点自取。回环免 cookie(RemoteDashboardAccess
+// 中间件的回环分支);非回环 401。幂等:core 侧同 authHeader 合并。
+func (h *AgentHandler) HandleTriggerUserAgentSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if services.IsUserAgentRuntime() {
+		common.Error(w, common.CodeNotFound, "not found", nil)
+		return
+	}
+	if err := services.RequestUserAgentStartupSync("user_agent_boot"); err != nil {
+		// 没登录态时 requestLocalUserAgentSyncAfterAuth 会因 authHeader 空而
+		// 报错——那是「没东西可推」,不是故障,200 带说明让调用方静默。
+		common.Success(w, map[string]any{"synced": false, "reason": err.Error()})
+		return
+	}
+	common.Success(w, map[string]any{"synced": true})
+}
+
 func (h *AgentHandler) HandleTools(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		common.Error(w, http.StatusMethodNotAllowed, "Method not allowed", nil)

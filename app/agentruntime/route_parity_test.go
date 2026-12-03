@@ -24,9 +24,10 @@ var routeParityExceptions = map[string]string{
 	"/api/agent/session-event": "user-agent 专用，core 不代理",
 	// 仅 56431(core)：代理注册表读端点由 core 进程自答——proxies 实例与
 	// 状态都在 core（outbound registry），user-agent runtime 不跑代理注册表。
-	"/api/agent/core-identity": "core 专用，user-agent 启动时从此对齐 device_id（/api/agent/status 恒 proxy 回 user-agent）",
-	"/api/proxy/list":          "core 专用，代理注册表数据在 core 进程",
-	"/api/proxy/get":           "core 专用，代理注册表数据在 core 进程",
+	"/api/agent/core-identity":   "core 专用，user-agent 启动时从此对齐 device_id（/api/agent/status 恒 proxy 回 user-agent）",
+	"/api/agent/sync-user-agent": "core 专用，user-agent 单独重启后从此自取凭据（start 形态无 IPC/tray 触发 sync）",
+	"/api/proxy/list":            "core 专用，代理注册表数据在 core 进程",
+	"/api/proxy/get":             "core 专用，代理注册表数据在 core 进程",
 }
 
 func TestAgentRouteParityBetweenCoreAndUserAgent(t *testing.T) {

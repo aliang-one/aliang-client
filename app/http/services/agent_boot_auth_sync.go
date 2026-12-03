@@ -2,6 +2,9 @@ package services
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -45,17 +48,41 @@ var newCoreAuthSyncClient = func() (coreAuthSyncSender, error) {
 }
 
 func (s *AgentService) requestCoreAuthSyncBoot() error {
+	// 路径一:IPC(core 命令形态有 socket;tray 走的就是这条)。
 	client, err := newCoreAuthSyncClient()
+	if err == nil {
+		resp, sendErr := client.Send(ipc.ActionSyncAgentAuth, ipc.SyncAgentAuthArgs{Reason: "agent_boot"})
+		_ = client.Close()
+		if sendErr == nil {
+			if !resp.OK {
+				return errors.New("core rejected sync_agent_auth: " + resp.Error)
+			}
+			return nil
+		}
+		err = sendErr
+	}
+	// 路径二:HTTP 回环(start 形态没有 IPC server——Linux `aliang` 无参数即
+	// start,222.1 部署实证 dial /run/aliang-core.sock: no such file)。
+	httpErr := requestCoreTriggerUserAgentSync()
+	if httpErr != nil {
+		return fmt.Errorf("ipc: %v; http: %w", err, httpErr)
+	}
+	return nil
+}
+
+// requestCoreTriggerUserAgentSync 调 core 管理面的 POST /api/agent/sync-user-agent。
+func requestCoreTriggerUserAgentSync() error {
+	ownerBase := strings.TrimRight(strings.TrimSpace(os.Getenv(SessionOwnerAddrEnv)), "/")
+	if ownerBase == "" {
+		ownerBase = DefaultSessionOwnerAddr()
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(ownerBase+"/api/agent/sync-user-agent", "application/json", nil)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-	resp, err := client.Send(ipc.ActionSyncAgentAuth, ipc.SyncAgentAuthArgs{Reason: "agent_boot"})
-	if err != nil {
-		return err
-	}
-	if !resp.OK {
-		return errors.New("core rejected sync_agent_auth: " + resp.Error)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
 	}
 	return nil
 }

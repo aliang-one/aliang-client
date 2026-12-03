@@ -2,6 +2,8 @@ package services
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"aliang.one/nursorgate/internal/ipc"
@@ -49,19 +51,39 @@ func TestRequestCoreAuthBootCoreSkippedIsNotError(t *testing.T) {
 	}
 }
 
-// IPC 不可达 / core 拒绝 → 返回错误(调用方只 Warn,不阻塞 boot)。
-func TestRequestCoreAuthSyncBootFailures(t *testing.T) {
+// IPC 不可达(start 形态无 socket)→ 回落 HTTP:owner 不可达时才报错。
+func TestRequestCoreAuthSyncBootFallsBackToHTTP(t *testing.T) {
 	orig := newCoreAuthSyncClient
+	newCoreAuthSyncClient = func() (coreAuthSyncSender, error) { return nil, errors.New("dial: no such file") }
 	t.Cleanup(func() { newCoreAuthSyncClient = orig })
 
-	newCoreAuthSyncClient = func() (coreAuthSyncSender, error) { return nil, errors.New("dial: no such file") }
+	// owner 指向死端口 → 两条路径都失败,返回错误(调用方只 Warn)。
+	t.Setenv(SessionOwnerAddrEnv, "http://127.0.0.1:1")
 	if err := (&AgentService{}).requestCoreAuthSyncBoot(); err == nil {
-		t.Fatal("ipc unreachable must surface an error")
+		t.Fatal("both paths down must surface an error")
 	}
 
+	// owner 指向 stub HTTP(200) → 回落成功。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/agent/sync-user-agent" || r.Method != http.MethodPost {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"synced":true}}`))
+	}))
+	defer srv.Close()
+	t.Setenv(SessionOwnerAddrEnv, srv.URL)
+	if err := (&AgentService{}).requestCoreAuthSyncBoot(); err != nil {
+		t.Fatalf("http fallback must succeed: %v", err)
+	}
+}
+
+// core 拒绝(IPC OK=false)→ 返回错误,不再回落(IPC 通了就是 core 的答复)。
+func TestRequestCoreAuthSyncBootCoreReject(t *testing.T) {
+	orig := newCoreAuthSyncClient
 	newCoreAuthSyncClient = func() (coreAuthSyncSender, error) {
 		return &stubSyncClient{resp: &ipc.Response{OK: false, Error: "boom"}}, nil
 	}
+	t.Cleanup(func() { newCoreAuthSyncClient = orig })
 	if err := (&AgentService{}).requestCoreAuthSyncBoot(); err == nil {
 		t.Fatal("core rejection must surface an error")
 	}
