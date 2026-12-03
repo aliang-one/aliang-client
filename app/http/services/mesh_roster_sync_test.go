@@ -248,3 +248,56 @@ func TestRosterSelfStale(t *testing.T) {
 		t.Errorf("no local pub must not flag stale, got %q", got)
 	}
 }
+
+// 止血上限:连续 stale 超过 3 轮后不再清签名(不再重传),升级一条 Warn;
+// roster 恢复正常后 streak 归零。真机:服务端旧版滤 self 时一天刷 3480 条。
+func TestRosterSelfStaleGivesUpAfterMaxStreak(t *testing.T) {
+	meshRosterMu.Lock()
+	meshIdentitySig = "sig"
+	meshRosterSelfStaleStreak = 0
+	meshRosterMu.Unlock()
+	t.Cleanup(func() {
+		meshRosterMu.Lock()
+		meshRosterSelfStaleStreak = 0
+		meshRosterMu.Unlock()
+	})
+
+	// 前 3 轮:每次清签名、streak 递增。
+	for i := 1; i <= meshRosterSelfStaleMaxStreak; i++ {
+		meshRosterMu.Lock()
+		meshIdentitySig = "sig"
+		meshRosterMu.Unlock()
+		applyMeshRosterSelfHeal(map[string]meshRosterEntry{}, "dev-a", "ssh-ed25519 AAAA", "SHA256:bbbb")
+		meshRosterMu.Lock()
+		gotSig, gotStreak := meshIdentitySig, meshRosterSelfStaleStreak
+		meshRosterMu.Unlock()
+		if gotSig != "" {
+			t.Fatalf("round %d: signature must be cleared for re-upload, got %q", i, gotSig)
+		}
+		if gotStreak != i {
+			t.Fatalf("round %d: streak = %d", i, gotStreak)
+		}
+	}
+	// 第 4 轮:达上限,签名保留(不重传),streak 不再递增。
+	meshRosterMu.Lock()
+	meshIdentitySig = "sig"
+	meshRosterMu.Unlock()
+	applyMeshRosterSelfHeal(map[string]meshRosterEntry{}, "dev-a", "ssh-ed25519 AAAA", "SHA256:bbbb")
+	meshRosterMu.Lock()
+	gotSig, gotStreak := meshIdentitySig, meshRosterSelfStaleStreak
+	meshRosterMu.Unlock()
+	if gotSig != "sig" {
+		t.Fatalf("past cap: signature must be kept (no re-upload), got %q", gotSig)
+	}
+	if gotStreak != meshRosterSelfStaleMaxStreak+1 {
+		t.Fatalf("past cap: streak should be cap+1 (give-up marker), got %d", gotStreak)
+	}
+	// roster 恢复:streak 归零。
+	applyMeshRosterSelfHeal(map[string]meshRosterEntry{"dev-a": {PubKeyLine: "ssh-ed25519 AAAA", HostKeyFp: "SHA256:bbbb"}}, "dev-a", "ssh-ed25519 AAAA", "SHA256:bbbb")
+	meshRosterMu.Lock()
+	gotStreak = meshRosterSelfStaleStreak
+	meshRosterMu.Unlock()
+	if gotStreak != 0 {
+		t.Fatalf("healthy roster must reset streak, got %d", gotStreak)
+	}
+}
