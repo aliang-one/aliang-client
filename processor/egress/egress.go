@@ -189,6 +189,15 @@ var platformTransport = func() *http.Transport {
 	return tr
 }()
 
+// PlatformDialContext 是 platformDialContext 的导出形态,供非 http.Transport
+// 的拨号方使用——agent 的远程 WS(gorilla Dialer.NetDialContext)是独立
+// dialer,此前只看 ProxyFromEnvironment,委托门开着也不走下一跳:REST(登录/
+// roster)经 B 出去了,WS 长连接仍直连公网,断网即死(2026-12-04 NET-02 验收①
+// 真机:删默认路由后 agent 65s 内掉线)。
+func PlatformDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return platformDialContext(ctx, network, addr)
+}
+
 // PlatformClient 返回自身流量(登录/用量/更新等平台调用)统一出口的
 // HTTP 客户端:Timeout 语义与裸 http.Client 一致,由调用方传入;底层
 // Transport 共享,出口链路判定见 platformDialContext。
