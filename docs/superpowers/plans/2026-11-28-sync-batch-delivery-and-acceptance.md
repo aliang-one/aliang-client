@@ -979,3 +979,26 @@ T+90      remote=True sync=online roster_synced=True err=空
 
 **仍待办（N1）**：AI 请求（LLM 调用）经 B 需要产品决策（§9.13）；入号流程；
 优化 B/C/E/F；验收③④。
+
+### 9.15 阻塞全部解除（2026-12-04）
+
+用户给了 k8s master（172.16.111.100）的登录，授权直接操作。
+
+**aliangboard 恢复**：登进 master 用 `/etc/kubernetes/admin.conf` 查 AliangBoard 的
+SQLite（pod `/app/data/aliangboard.db`），`clusters` 表只有用户新建的 `cc3b1046`
+（kubeconfig 认证），两个 API key 仍指向已删的 `3fdaf9fa`。把两个 key 重绑到
+`cc3b1046`、删临时记录、重启 pod → `rollout_status` 恢复。
+（中途插过一条 token 认证的临时 cluster，探测后确认用户建的能用，已删。）
+
+**PhoneServer 部署**：`kubectl set image` 切到 `aliang-20261203-sync-r1`，含：
+`d75b423` mesh_identity 持久化 / `840d3fb` roster 含 self / `ace99ff` offline grace 5s /
+`f68a8d1` 终态事件。PG 迁移验证 `mesh_identity` 列已建。
+
+**roster 闭环验证**：
+- 222.1 的 mesh_identity 落库（`has_mesh=t`）
+- 222.1 今天 0 条 `self missing`（昨天累计 3480 条）——死循环彻底停
+
+**又修一个**（`73558b0a`）：自愈放弃后没有恢复路径——222.1 已处于放弃态，
+服务端修好了它也永远不重传。改为放弃后每 10 轮（≈5min）探测一次。
+
+**现在的状态**：Go 两台 v1.1.178-local；PhoneServer sync-r1 在线；aliangboard 可用。
