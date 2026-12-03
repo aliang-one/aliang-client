@@ -902,3 +902,36 @@ aliangboard 不通、PG 不可达，改从 222.1 的 SQLite 取用户 JWT 直接
 **REST 面验不了的（走 WS 实时帧）**：SYNC-16 工具名称/计时、SYNC-13 网页半开连接探活、SYNC-05 恢复后审批卡补齐、SYNC-03 手机 300ms 回前台。这几项要么真机，要么用 WS 客户端脚本模拟手机。
 
 **待部署**：PhoneServer `ace99ff`（offline grace 5s）、`840d3fb`（roster 含 self）、`d75b423`（mesh_identity 持久化）——aliangboard 集群凭据未恢复。
+
+### 9.12 验收收口（2026-12-04）
+
+**修了并真机验证的**
+
+| 项 | 证据 |
+|---|---|
+| user-agent 单独重启自愈 | 222.1：restart→20s online，日志 `boot_auth_sync converged` |
+| roster 自愈止血 | 222.1：`attempt 1/3→2/3→3/3→giving up`，之后静默 |
+| DEBT-13 身份对齐 | 0.196：core 与 user-agent 都是 `dev-6480f6bc` |
+| SYNC-07 幂等 / SYNC-16 长命令 / SYNC-09 改名 / SYNC-03 恢复 | 见 §9.11 |
+
+**PhoneServer 待部署**（镜像 `aliang-20261203-sync-r1` 已在 registry，含以下 + 并行会话的 admin 修复）
+- `d75b423` mesh_identity 持久化
+- `840d3fb` roster 响应含 self
+- `ace99ff` agent 单次断开 offline grace 15s→5s（SYNC-04）
+- `f68a8d1` ai.status cancelled 家族补事件/pipeline/audit（SYNC-06）
+
+**唯一阻塞：aliangboard API key 的 clusterId 失效**
+- 症状从 `Unauthorized`（集群凭据被 apiserver 拒）变成了 `集群不存在(API key 绑定的集群已删除?)`
+- SSH 工具正常（`read_server_ledger` 返回数据）→ key 本身有效，只是 `api_keys.clusterId` 指向被删的 cluster 记录
+- 代码：`mcp.mjs:214 SELECT * FROM clusters WHERE id=keyRow.clusterId`
+- **恢复**：AliangBoard 平台管理 → API Keys → 把本 key 重新绑到新集群（或新建 key）。绑完 `update_image` 一条命令即切。
+
+**需要你操作的**
+1. AliangBoard 重绑 key → 我部署 PhoneServer
+2. 0.196 重新登录 → 跑 NET-02 验收①（只能访问 B 的 LAN 地址完成登录注册）和 roster 200 验证
+3. 手机跑 plan §3 的 WS 项（SYNC-16 工具计时 / SYNC-13 探活 / SYNC-05 审批卡恢复）
+
+**主线余量**（N1 搭桥入网）
+- 入号流程（设备端+云端+官网+手机）：未动，NET-02 验收①③
+- 优化 B/C（出口设备页/下一跳页的前端）、D（agent 云端通道走下一跳）、E（连接复用）、F（限速）：未动
+- NET-02 验收④（出口离线提示）：未做
