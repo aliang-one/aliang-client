@@ -843,8 +843,18 @@ PS 全量 428 文件 / 3775 用例全绿（新列的测试顺手抓出参数错�
   「含自身;agent 自滤 self」相反。改为不滤（PS `840d3fb`），所有消费方都按
   device_id 查，不会把 self 当对端。
 - PhoneServer `meshid-r2`（mesh_identity 持久化 + roster 含 self）镜像已推
-  registry，**但 aliangboard MCP 返回 Unauthorized，本机与 222.1 都无 kubeconfig，
-  没能切 deployment**。需要你刷新 MCP 凭据或提供 kubeconfig。
+  registry，**未能切 deployment**。
+  - **aliangboard 诊断（2026-12-03）**：不是 MCP key 的问题——直接 curl
+    `aboard.liang.home/mcp` 的 `initialize` 返回 200，`tools/call` 返回
+    `{"text":"Unauthorized","isError":true}`。按 `api-key-tools.mjs:146-174`
+    的链路，工具调用先用**集群级凭据**（`clusters.authHeader`）签 SA token
+    再调 API；`Unauthorized` 在签 token 之前就冒出来（`can_i` 都过不去），
+    即 **aliangboard 存的 k8s 集群凭据被 apiserver 拒了**——集群凭据轮换或
+    过期。所有走 aliangboard 的 K8s 工具全部不可用，与 namespace 权限无关。
+  - PhoneServer 仓没有 CI/CD（`deploy/k8s/deployment.yaml` 只是清单，靠
+    aliangboard 手动 apply）；本机、222.1 都无 kubeconfig。
+  - **需要你**：在 aliangboard 平台管理里重新接入 k8s 集群（刷新凭据），然后
+    我切 `meshid-r2`。222.1 日志在此之前每 30s 一条 `self missing from roster`。
 - **DEBT-13 真机验证通过**（`v1.1.171-local`，两台已装）。中间走了两步弯路：
   - 「core 推」路径实测**无人触发**——222.1 日志实证 user-agent 每次 boot 都是
     `boot_reconnect_fallback`，core 的 IPC `handleSyncAgentAuth` 没有调用方。
