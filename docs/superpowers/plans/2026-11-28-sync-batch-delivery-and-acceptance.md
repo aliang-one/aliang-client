@@ -890,3 +890,15 @@ aliangboard 不通、PG 不可达，改从 222.1 的 SQLite 取用户 JWT 直接
 **观察到未处理**：agentcore 续聊时以 `role=user, origin=None` 注入一条 323 字的
 上下文说明（「You are continuing an Aliang remote agent AI chat session…」），
 存进 messages。手机拉历史会不会显示成一条用户消息，要看 RN 端是否按 origin 过滤。
+
+**续验（同日）**
+
+| 条目 | 结果 |
+|---|---|
+| SYNC-09 改名多端同步 | PATCH 后立即重读一致，列表视图一致 ✅ |
+| SYNC-03 恢复 | stop→start agent 后 **17.5s 自动恢复 online** ✅（可优化：user-agent 侧 15s boot grace 在 start 形态下是纯等待，它明知没人推） |
+| SYNC-06 电脑开跑中途断连 | agent 中途被杀 → `run_state=cancelled, phase=completed` 状态收口正确 ✅；**但 events 最后一条仍是 `Run started status=running`，没有终态帧**——手机看事件流会以为还在跑 ❌。RUN-01 的 `runTerminatedBy` 只修了 `run_state` 字段，事件流没补「Run interrupted」。需单独修 |
+
+**REST 面验不了的（走 WS 实时帧）**：SYNC-16 工具名称/计时、SYNC-13 网页半开连接探活、SYNC-05 恢复后审批卡补齐、SYNC-03 手机 300ms 回前台。这几项要么真机，要么用 WS 客户端脚本模拟手机。
+
+**待部署**：PhoneServer `ace99ff`（offline grace 5s）、`840d3fb`（roster 含 self）、`d75b423`（mesh_identity 持久化）——aliangboard 集群凭据未恢复。
