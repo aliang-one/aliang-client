@@ -1002,3 +1002,34 @@ SQLite（pod `/app/data/aliangboard.db`），`clusters` 表只有用户新建的
 服务端修好了它也永远不重传。改为放弃后每 10 轮（≈5min）探测一次。
 
 **现在的状态**：Go 两台 v1.1.178-local；PhoneServer sync-r1 在线；aliangboard 可用。
+
+### 9.16 入号流程闭环——NET-02 验收①③ 通过（2026-12-04）
+
+细化稿 §4「第三步:入号」:复用扫码登录,不用摄像头。
+
+| 侧 | 实现 |
+|---|---|
+| B 侧 | `services.EnrollViaExitDevice` + `POST /api/mesh/bridge/enroll`(局域网面,同 bridge/request)。收 scan_code,用**自己的官网 session** 代调 `/auth/scan/scan` + `/auth/scan/confirm`——B 扮演「扫码确认的手机」。无 session → 409 |
+| C 侧 | `services.EnrollViaBridge` + `POST /api/mesh/bridge/enroll-apply`(管理面)。① scan/init 拿 device_code+scan_code(经 B 出网)→ ② scan_code 交 B → ③ 轮询 status,authorized 时 `ActivateToken` |
+| 前端 | LAN 发现区块未登录时「一键入号」;成功 `restoreAuthSession`;B 无 session/超时/拒绝各有提示,回落既有扫码 |
+
+安全边界(细化稿「B 看不到 C 的令牌」):B 只拿 scan_code(一次性二维码内容),
+device_code 从不离开 C;③ 的 TLS 经 B 端到端转发。与手机扫同一二维码权限一致。
+
+**真机结果**(0.196=C,222.1=B,v1.1.180-local)
+
+```
+C: 01:43:33 enroll scan_init device_code=<len 67> via exit dev-78671e4e
+B: 17:43:46 enroll confirmed on exit device (scan_code consumed)
+C: 01:43:58 enroll completed user=liangsqrt@163.com
+   → ENROLL OK (33s), registered=True remote=True sync=online
+```
+
+B 侧闸验证:坏 code → 400;合法假 code → 打到官网 `404 scan code not found`
+(证明 session/URL/调用链全通);LAN 来源可达(白名单生效)。
+
+**修了一个超时**:BridgeClient http 超时 8s → 30s(enroll 要 B 代调官网两次,
+慢时每次 4s+)。
+
+**N1 余量**:优化 B/C 页面(出口设备页/下一跳页的完整版)、验收④(出口离线提示)、
+AI 请求经 B(待决策)。
