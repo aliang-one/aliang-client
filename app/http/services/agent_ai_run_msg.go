@@ -90,7 +90,9 @@ func (m *agentAIManager) runUserMessage(session *agentAISession, runID, messageI
 		model:                   session.model,
 		effort:                  session.effort,
 		approvalMode:            session.approvalMode,
-		contextWindow:           session.contextWindow,
+		// [1m] 后缀自动推导:手机没显式给窗口时,模型自带 1M 窗口就是上限
+		// (否则内核 200k 兜底,1M 模型 150k 就开始压缩)。显式滑杆恒优先。
+		contextWindow:           agentCoreContextWindowFor(session.model, session.contextWindow),
 		maxTokens:               session.maxTokens,
 		disabledMCPServers:      session.disabledMCPServers,
 		disabledSkills:          session.disabledSkills,

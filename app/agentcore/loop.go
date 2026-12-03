@@ -429,6 +429,10 @@ type runner struct {
 	// compactFailures 是本 run **连续**自动压缩失败次数（成功清零），达
 	// compactFailureLimit 后本 run 永久禁用自动压缩。
 	compactFailures int
+	// compactIneffective 是本 run **连续**「压缩收益不足」次数（有效压缩清零）。
+	// 见 compactIneffectiveLimit：本地估算远小于上游实测时，压缩切分点按低估
+	// 算、几乎删不动——那种"成功"不算成功（2026-12-03 LQ 空转熔炉定案）。
+	compactIneffective int
 	// turnFrameEmitted 记录本回合是否已经向 writer 发过事件帧。上下文超限
 	// 压缩重跑只在「本回合零帧」时才安全（否则会重复推送）。每回合在
 	// streamTurn 入口重置。
@@ -706,7 +710,7 @@ func (r *runner) maybeAutoCompact(ctx context.Context) {
 	// 连续失败达上限：本 run 不再自动压缩（翻转时的那条日志在失败分支打）。
 	// 成功路径不设次数配额——压缩多少次由任务决定（通宵任务几十次是常态），
 	// 病理由失败侧的 compactFailureLimit 与冷却兜住。
-	if r.compactFailures >= compactFailureLimit {
+	if r.autoCompactDisabled() {
 		return
 	}
 	// 冷却期：跳过判定，不烧摘要请求。
@@ -715,12 +719,30 @@ func (r *runner) maybeAutoCompact(ctx context.Context) {
 		return
 	}
 	threshold := window * autoCompactRatioNum / autoCompactRatioDen
-	measured := EstimateTokens(r.history)
+	localEst := EstimateTokens(r.history)
+	measured := localEst
 	if r.contextTokens > measured {
 		measured = r.contextTokens
 	}
 	if measured < threshold {
 		return
+	}
+
+	// 估算失真校正（2026-12-03 LQ 空转熔炉治本）：上游实测远大于本地估算时，
+	// 本地估算不可信——按它算切分点，尾部预算（窗口 1/4）几乎罩住全部历史，
+	// 压缩"成功"却删不动，下回合实测又超阈值，无限空转。这里把压缩用的窗口
+	// 按 实测/估算 比例缩小，让「真实窗口的 1/4 尾部」语义在失真坐标系里依然
+	// 成立（缩窗后尾部预算 = window/4 × 估算/实测 ≈ 实测口径的真实尾部）。
+	compactWindow := window
+	if r.contextTokens > localEst && localEst > 0 {
+		scaled := int(float64(window) * float64(localEst) / float64(r.contextTokens))
+		if scaled < window/8 {
+			scaled = window / 8 // 保底：再失真也不把尾部压到不足窗口 1/32
+		}
+		if scaled < compactTailRatioDen {
+			scaled = compactTailRatioDen
+		}
+		compactWindow = scaled
 	}
 
 	// 压缩进度 → 宿主活性帧：压缩期是零 delta 的长静默（8192 token 的慢
@@ -734,7 +756,9 @@ func (r *runner) maybeAutoCompact(ctx context.Context) {
 			}
 		}))
 	}
-	compacted, info, err := Compact(ctx, r.compactConfig(), r.history, "auto", compactOpts...)
+	cfg := r.compactConfig()
+	cfg.ContextWindow = compactWindow
+	compacted, info, err := Compact(ctx, cfg, r.history, "auto", compactOpts...)
 	if err != nil {
 		if errors.Is(err, ErrNothingToCompact) {
 			return
@@ -750,9 +774,31 @@ func (r *runner) maybeAutoCompact(ctx context.Context) {
 			r.compactCooldown, err, r.sid())
 		return
 	}
+	// 收益闸（兜底）：按「真正从历史里删掉的 tokens」判定，不看 PostTokens——
+	// 摘要写得啰嗦是合法的（结构上确实删了旧前缀），吃掉收益的是「切分点几乎
+	// 没切到东西」。删除不足 PreTokens 的 10% 不是压缩，是空转：历史不替换、
+	// contextTokens 不重置（保住上游真值，下回合判定依旧成立）、进冷却；
+	// 连续两次无收益则本 run 禁用。治本靠上面的缩窗，这里挡住缩窗也救不动的
+	// 残余形态（典型：最后一条巨型消息把尾部预算整个吃掉，切分点只删到零头）。
+	tailTokens := EstimateTokens(compacted[1:]) // [0] 是摘要消息
+	removedTokens := info.PreTokens - tailTokens
+	if removedTokens*10 < info.PreTokens {
+		r.compactIneffective++
+		r.compactFailures = 0
+		if r.compactIneffective >= compactIneffectiveLimit {
+			r.logf("agentcore: 自动压缩连续 %d 次收益不足（%d tokens 仅删除 %d，<10%%），本次运行不再自动压缩 session=%s",
+				r.compactIneffective, info.PreTokens, removedTokens, r.sid())
+			return
+		}
+		r.compactCooldown = compactIneffectiveCooldownTurns
+		r.logf("agentcore: 自动压缩收益不足（%d tokens 仅删除 %d，<10%%），跳过接下来 %d 个回合再试 session=%s",
+			info.PreTokens, removedTokens, r.compactCooldown, r.sid())
+		return
+	}
 	// 成功即清零失败与冷却：偶发一次失败不该影响后续的压缩节奏。
 	r.compactFailures = 0
 	r.compactCooldown = 0
+	r.compactIneffective = 0
 	r.autoCompacts++
 	r.history = compacted
 	r.contextTokens = info.PostTokens
@@ -765,6 +811,13 @@ func (r *runner) maybeAutoCompact(ctx context.Context) {
 	if r.cfg.Hooks.OnCompact != nil {
 		r.cfg.Hooks.OnCompact(compacted, info)
 	}
+}
+
+// autoCompactDisabled 报告本 run 是否已禁用自动压缩：失败侧（连续失败达
+// compactFailureLimit）或空转侧（连续无收益达 compactIneffectiveLimit）。
+func (r *runner) autoCompactDisabled() bool {
+	return r.compactFailures >= compactFailureLimit ||
+		r.compactIneffective >= compactIneffectiveLimit
 }
 
 // effectiveContextWindow 返回本 run 实际可用的上下文窗口：配置值与「上游

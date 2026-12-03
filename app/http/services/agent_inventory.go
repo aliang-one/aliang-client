@@ -710,7 +710,11 @@ func collectAgentVibeSessions(scanDirs []string) []models.AgentVibeSession {
 	if droppedOld := len(sessions) - len(kept); droppedOld > 0 {
 		// Info 级:窗口出清是常态但「会话去哪了」必须可在生产日志里得到答案
 		// (/api/logs 只收 INFO+,Debug 在生产不可见——2026-11-26 验收时定的可观测缺口)。
-		logger.Info(fmt.Sprintf("[AGENT-INVENTORY] vibe_sessions_window_dropped dropped=%d window_days=%d", droppedOld, int(agentVibeRecentWindow/(24*time.Hour))))
+		// 计数不变不重复说(2026-12-03):收集周期约 20s,相同的 dropped 每轮
+		// 刷 Info 是纯噪音;计数变化(落窗/回窗)才报,观测目标不丢。
+		if agentVibeWindowDropLogShouldEmit(droppedOld) {
+			logger.Info(fmt.Sprintf("[AGENT-INVENTORY] vibe_sessions_window_dropped dropped=%d window_days=%d", droppedOld, int(agentVibeRecentWindow/(24*time.Hour))))
+		}
 	}
 	sessions = kept
 	sort.Slice(sessions, func(i, j int) bool {
@@ -728,6 +732,27 @@ func collectAgentVibeSessions(scanDirs []string) []models.AgentVibeSession {
 		logger.Warn(fmt.Sprintf("[AGENT-INVENTORY] claude_jsonl_walk_dropped dropped=%d cap=%d", claudeDropped, agentVibeSessionFileScanLimit))
 	}
 	return sessions
+}
+
+// agentVibeWindowDropLogShouldEmit 窗口出清日志的边沿触发:计数相对上次记录
+// 发生变化(含首次、归零后再增长)才放行,不变即吞。并发面:collect 单调用点,
+// 原子量足够。
+var agentVibeWindowDropLogLast atomic.Int32
+
+func agentVibeWindowDropLogShouldEmit(dropped int) bool {
+	for {
+		last := agentVibeWindowDropLogLast.Load()
+		if int32(dropped) == last {
+			return false
+		}
+		if agentVibeWindowDropLogLast.CompareAndSwap(last, int32(dropped)) {
+			return true
+		}
+	}
+}
+
+func resetAgentVibeWindowDropLogForTest() {
+	agentVibeWindowDropLogLast.Store(-1)
 }
 
 // truncateAgentVibeSessionsFair 是清单两处截断(collectAgentVibeSessions 与

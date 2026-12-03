@@ -25,6 +25,26 @@ func clampAgentAIContextWindow(v int) int {
 	return v
 }
 
+// agentCoreContextWindowFor 解析会话的实际上下文窗口:手机显式滑杆优先;未
+// 显式给窗口时,模型名带 [1m](大小写不敏感)后缀 = 模型自带 1M 窗口,直接
+// 当上限——否则内核按 200k 兜底,1M 模型被当 200k 用,150k 就开始自动压缩
+// (2026-12-03 用户报「为什么这么多上下文自动压缩」的直接成因之一)。
+// 返回 0 = 未设置,调用方沿用内核兜底。explicit 走会话里已存的值——那是在
+// 入口(session_flow)clamp 过的,这里不再二次 clamp(测试直填的小窗口必须
+// 保真,二次 clamp 会把 10k 抬到 100k,尾部预算罩住全部历史,压缩空转)。
+// 出站模型名剥后缀在内核 client 层(agentcore.stripModelContextSuffix),
+// 这里只管窗口推导。
+func agentCoreContextWindowFor(model string, explicit int) int {
+	if explicit > 0 {
+		return explicit
+	}
+	m := strings.TrimSpace(model)
+	if len(m) >= 4 && strings.EqualFold(m[len(m)-4:], "[1m]") {
+		return agentAIContextWindowMax
+	}
+	return 0
+}
+
 // agentAIMaxTokensMin/Max bound the per-conversation output cap.
 //
 // 下限取 1024：再低连一个中等大小的工具调用参数都写不完，只会制造

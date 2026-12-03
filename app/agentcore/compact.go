@@ -60,6 +60,19 @@ const (
 	// （那条路不经本判定，不受禁用影响）。
 	compactFailureLimit = 3
 
+	// compactIneffectiveLimit 是本 run **连续**「压缩收益不足」（删除 <10%）
+	// 的次数上限。空转比失败更隐蔽：Compact 报成功、上下文实际没变小，下回合
+	// 实测又超阈值，再压一次——每回合白烧一次全窗口摘要请求（2026-12-03 LQ
+	// 实录 4 分钟 6 次）。连续两次仍无收益说明按比例缩窗也救不动，本 run 禁用
+	// 自动压缩。
+	compactIneffectiveLimit = 2
+
+	// compactIneffectiveCooldownTurns 是一次收益不足的压缩后跳过自动压缩判定
+	// 的回合数。比失败冷却（3）更长：无收益的压缩烧的是全窗口摘要请求，而
+	// 且 contextTokens 已保真（不重置），下回合必然再次触发——冷却必须盖过
+	// 「实测涨回阈值」的速度。
+	compactIneffectiveCooldownTurns = 8
+
 	// compactRenderEntryMaxChars 限制单条消息进摘要请求的长度：一条巨大的
 	// 工具输出不该吃掉整个摘要预算。
 	compactRenderEntryMaxChars = 8000

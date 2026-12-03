@@ -317,6 +317,17 @@ func (s *AgentService) Shutdown() {
 	if s == nil {
 		return
 	}
+	// 远程协助终局(T4,审计 major:进程退出链不落终态/零上行/不收观看扇出
+	// ——5s HTTP 排空窗内客户端/观看页仍渲染「协助进行中」)。排序在 ai 收口
+	// 之前:EndAndSignal 上行经 currentRemoteWriter,此刻远端 WS 尚未拆除
+	// (Shutdown 不触 forceDisconnectRemote),帧有真实送达机会;上行最长挂
+	// agentRemoteRegistrationWait(5s,有界)。EndAndSignal→runPendingHooks→
+	// assistOnEnded 自动联动:终态+PTY 关+观看端 assist.end(Task 7 契约);
+	// 随后的 terminal.closeAll 幂等覆盖残漏。
+	s.assistEndForProcessExit()
+	if s.assist != nil {
+		s.assist.DrainViewsForShutdown()
+	}
 	if s.ai != nil {
 		s.ai.closeAllWithReason("agent_shutdown")
 	}
@@ -2439,9 +2450,13 @@ func (s *AgentService) doCallAgentServer(method string, endpoint string, payload
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		logger.Warn(fmt.Sprintf("[AGENT-BOOT] agent_server_call non_2xx method=%s endpoint=%s status=%d", method, sanitizeAgentEndpoint(endpoint), resp.StatusCode))
 		if resp.StatusCode == http.StatusUnauthorized {
-			if authHeader != "" {
-				return nil, agentUserAuthRejectedError{status: resp.StatusCode, body: string(raw)}
-			}
+			// 2026-12-03 transfer inbox 死循环终案:空 auth 头(store 空、转发
+			// 凭据在)的 401 曾落成 agentServerStatusError——整条恢复链(转发
+			// 凭据重试→本地续期→owner 通知)被短路,inbox 每 20-40s 刷 401
+			// 永不恢复。服务端的 401 就是凭据拒绝,与请求方带没带头无关:
+			// 恒判 authRejected,进恢复链。register 路径语义不变(两类错误
+			// 经 classifyRegisterFailure 同判 false=Registered=false)。
+			return nil, agentUserAuthRejectedError{status: resp.StatusCode, body: string(raw)}
 		}
 		return nil, agentServerStatusError{status: resp.StatusCode, body: string(raw)}
 	}
@@ -3210,6 +3225,20 @@ func (s *AgentService) assistEndForDisable() {
 	// 关闸是本地权威决策,不该被网络状态否决。
 	if _, err := s.assist.EndAndSignal(AssistEndClient); err != nil && !errors.Is(err, ErrAssistNothingToEnd) {
 		logger.Warn(fmt.Sprintf("[ASSIST] end for disable failed error=%v", err))
+	}
+}
+
+// assistEndForProcessExit 进程退出终局(T4):active/requested 会话按
+// device_restart 收口并上行。刻意不复用 assistEndForConnectionDown——那条
+// 注释承诺「上行预期失败,目标仅本地收敛」;本路径跑在 Shutdown 里,此刻
+// 远端 WS 尚未拆除,帧有真实送达机会(与连接级路径语义相反,注释须各自
+// 保真)。idle 时 EndAndSignal 返 ErrAssistNothingToEnd,幂等吞。
+func (s *AgentService) assistEndForProcessExit() {
+	if s.assist == nil {
+		return
+	}
+	if _, err := s.assist.EndAndSignal(AssistEndDeviceRestart); err != nil && !errors.Is(err, ErrAssistNothingToEnd) {
+		logger.Warn(fmt.Sprintf("[ASSIST] end for process exit failed error=%v", err))
 	}
 }
 

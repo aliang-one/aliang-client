@@ -1022,7 +1022,8 @@ func (m *agentAIManager) handleAgentCoreCompactCommand(session *agentAISession, 
 	mode := session.mode
 	model := session.model
 	effort := session.effort
-	contextWindow := session.contextWindow
+	// 与 run 路径同源:[1m] 后缀自动推导(显式滑杆恒优先)。
+	contextWindow := agentCoreContextWindowFor(model, session.contextWindow)
 	originSocket := session.originSocket
 	surface := session.surface
 	history := append([]agentAIMessage(nil), session.history...)

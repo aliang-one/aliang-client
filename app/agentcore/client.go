@@ -594,6 +594,9 @@ func retryDelay(attempt int, lastErr error) time.Duration {
 
 // streamOnce 是单次尝试。
 func (c *Client) streamOnce(ctx context.Context, req *MessagesRequest, onEvent func(StreamEvent) error) error {
+	// [1m] 上下文后缀只在宿主内部有意义(窗口推导/journal 标识),出站必须剥掉
+	// ——云网关不认识这个本地约定(2026-12-03 用户拍板)。
+	req.Model = stripModelContextSuffix(req.Model)
 	body, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("agentcore: 序列化请求失败: %w", err)
@@ -887,4 +890,16 @@ func translateEvent(ev *sseEvent) ([]StreamEvent, error) {
 		return nil, nil
 	}
 	return nil, nil
+}
+
+// stripModelContextSuffix 剥掉模型名的 [1m]/[1M] 上下文窗口后缀(大小写不敏感,
+// 只剥尾部)。该后缀是宿主侧「1M 上下文窗口」的本地约定标签,驱动窗口推导与
+// journal 标识;云网关不认识它,带着出站要么 model_not_found 要么路由错行
+// (2026-12-03 用户拍板:线上模型名一律不带后缀)。
+func stripModelContextSuffix(model string) string {
+	m := strings.TrimSpace(model)
+	if len(m) >= 4 && strings.EqualFold(m[len(m)-4:], "[1m]") {
+		return strings.TrimSpace(m[:len(m)-4])
+	}
+	return m
 }
