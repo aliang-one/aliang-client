@@ -99,23 +99,51 @@
                hiddenOptionIds（Task 14）:该会话在挂交互卡的 option_id 集合,
                透传给 markdown 的静态围栏卡做防双份隐藏比对。 -->
           <template v-else-if="msg.role === 'assistant' && msg.status !== 'error'">
-            <!-- 思考过程(2026-11-05):agentcore 推理走 ai.thinking,此前
-                 整段被 default 丢弃,思考阶段仪表盘全程隐形。running 时
-                 默认展开随流滚动,结束收起为可展开摘要。纯文本插值防注入。 -->
-            <details
-              v-if="msg.thinking"
-              class="mb-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800/60"
-              :open="msg.status === 'running'"
-            >
-              <summary class="cursor-pointer select-none font-medium text-slate-400 dark:text-slate-500">
-                <span
-                  v-if="msg.status === 'running'"
-                  class="mr-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary align-middle"
-                ></span>{{ msg.status === 'running' ? t('chat_thinkingRunning') : t('chat_thinkingDone') }}
-              </summary>
-              <div class="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap leading-relaxed text-slate-400 dark:text-slate-500">{{ msg.thinking }}</div>
-            </details>
-            <ChatMarkdown :content="msg.content" :hidden-option-ids="hiddenOptionIds" :timing-message="msg" />
+            <!-- thinking 分段(2026-12-03):「思考→正文→再思考」按 textStart 锚点
+                 把各思考段插进正文对应位置——新思考出现在最新正文下方,不再全部
+                 粘在顶部一块(用户报症状)。锚点失序/缺分段时整组退旧布局
+                 (单 details 在上 + 单 md 在下),绝不撕裂正文。 -->
+            <template v-if="thinkingLayout.length">
+              <template v-for="(part, i) in thinkingLayout" :key="`part-${i}`">
+                <details
+                  v-if="part.kind === 'thinking'"
+                  class="mb-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800/60"
+                  :open="msg.status === 'running'"
+                >
+                  <summary class="cursor-pointer select-none font-medium text-slate-400 dark:text-slate-500">
+                    <span
+                      v-if="msg.status === 'running'"
+                      class="mr-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary align-middle"
+                    ></span>{{ msg.status === 'running' ? t('chat_thinkingRunning') : t('chat_thinkingDone') }}
+                  </summary>
+                  <div class="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap leading-relaxed text-slate-400 dark:text-slate-500">{{ part.text }}</div>
+                </details>
+                <ChatMarkdown
+                  v-else
+                  :content="part.text"
+                  :hidden-option-ids="hiddenOptionIds"
+                  :timing-message="msg"
+                />
+              </template>
+            </template>
+            <!-- 旧布局:整段思考在上(单 details)+ 正文在下(单 md)。无分段/
+                 分段降级时走这里;分段布局跳过本块。 -->
+            <template v-else>
+              <details
+                v-if="msg.thinking"
+                class="mb-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800/60"
+                :open="msg.status === 'running'"
+              >
+                <summary class="cursor-pointer select-none font-medium text-slate-400 dark:text-slate-500">
+                  <span
+                    v-if="msg.status === 'running'"
+                    class="mr-1 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary align-middle"
+                  ></span>{{ msg.status === 'running' ? t('chat_thinkingRunning') : t('chat_thinkingDone') }}
+                </summary>
+                <div class="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap leading-relaxed text-slate-400 dark:text-slate-500">{{ msg.thinking }}</div>
+              </details>
+              <ChatMarkdown :content="msg.content" :hidden-option-ids="hiddenOptionIds" :timing-message="msg" />
+            </template>
             <!-- 图片附件缩略图条（assistant 侧预留，任何角色带图均渲染）。 -->
             <ChatAttachmentStrip
               v-if="msg.attachments && msg.attachments.length"
@@ -172,6 +200,47 @@ const { t } = useI18n();
 // 或遗留无状态）的展示文本：剥 aliang-options 围栏，正文原样保留。done/running
 // 泡走 ChatMarkdown（其 render() 内已无条件 strip），此处是纯文本侧的对偶。
 const plainContent = computed(() => stripAliangOptionsForPlainText(props.msg?.content));
+
+// thinking 分段布局(2026-12-03):thinkingSegs[{text,textStart}] 按 textStart
+// (该思考段开始时的正文偏移)切开正文,产出 [thinking/text] 交替序列——思考
+// 块插在正文对应位置。校验律:segs 必须按 textStart 严格升序、首段 textStart
+// ≥0、末段 textStart ≤ 正文长度、各 text 段的 ``` 围栏计数平衡(思考段插进
+// 未闭合代码围栏中间会把 markdown 撕成两段杂块,2026-12-03 二评 F3);任一
+// 失序/越界/围栏撕裂整组退旧布局([]),绝不撕裂正文。单思考段+单正文段且
+// 思考在最前 = 旧布局同构,回旧分支(md 的 timing 上报与记忆化行为完全同旧;
+// 单段@0 是 segs 尾部追加下的唯一稳态,不存在中段插段路径——对账替换必清
+// segs,分支翻转重挂的折叠态损失面因此只剩「新思考段追加」一形,可接受)。
+function fenceBalanced(text) {
+  let count = 0;
+  let idx = text.indexOf('```');
+  while (idx >= 0) {
+    count++;
+    idx = text.indexOf('```', idx + 3);
+  }
+  return count % 2 === 0;
+}
+const thinkingLayout = computed(() => {
+  const segs = props.msg?.thinkingSegs;
+  const content = typeof props.msg?.content === 'string' ? props.msg.content : '';
+  if (!Array.isArray(segs) || !segs.length) return [];
+  let prev = 0;
+  const parts = [];
+  for (const seg of segs) {
+    const at = seg?.textStart;
+    if (!Number.isFinite(at) || at < prev || at > content.length) return [];
+    if (at > prev) parts.push({ kind: 'text', text: content.slice(prev, at) });
+    parts.push({ kind: 'thinking', text: typeof seg?.text === 'string' ? seg.text : '' });
+    prev = at;
+  }
+  if (prev < content.length) parts.push({ kind: 'text', text: content.slice(prev) });
+  // 单思考段+单正文段且思考在最前 = 旧布局同构,回旧分支(保 timing 上报)。
+  if (parts.length === 2 && parts[0].kind === 'thinking') return [];
+  // 任一正文段围栏不平衡(思考锚点插进未闭合 ``` 中间):整组退旧布局。
+  for (const p of parts) {
+    if (p.kind === 'text' && !fenceBalanced(p.text)) return [];
+  }
+  return parts;
+});
 
 // 系统条 testid 按 note 种类分流（Task 14 新增 option_cancelled；未知种类
 // 退审批取消条形态，与既有 run_notice/approval_cancelled 同族）。

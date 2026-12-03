@@ -442,6 +442,23 @@ export function conversationForStorage(conv) {
   // deviceTranscript 不落盘（评审折叠项）：重开设备会话有 5 分钟 TTL+详情
   // 分页重拉兜底，防大转录长期占 localStorage。
   delete copy.deviceTranscript;
+  // thinkingSegs 不落盘（2026-12-03 评审#4）：[].text 与泡内 thinking 字段
+  // 全量互为拷贝,长推理会话下 localStorage 体积翻倍;且重载后一遇快照对账
+  // 定谳替换即被清——落盘价值有限。重载退旧布局(thinking 在上/正文在下),
+  // 内容不丢。
+  if (Array.isArray(copy.messages)) {
+    copy.messages = copy.messages.map((m) => {
+      if (m && Array.isArray(m.thinkingSegs)) {
+        const mc = { ...m };
+        delete mc.thinkingSegs;
+        return mc;
+      }
+      return m;
+    });
+  }
+  // thinkingTurnSeq 同为瞬态:跨页后旧泡无分段,序号从 0 重计即可(分段键
+  // 只在同泡内消费,跨页不延续)。
+  delete copy.thinkingTurnSeq;
   // running/runActive 是「进行中」僵尸的著名持有者（2026-11-18 定案）：两
   // flag 的唯一复位点是 endRunWindow（仅 ai.done/ai.error 调用），关窗/断线
   // 期间持久化的会话重进页会恢复出永动的「进行中」且无任何自愈通道。权威
@@ -781,6 +798,14 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
             && (anchorTexts.length > (c || '').length
               || (typeof c === 'string' && c.startsWith(anchorTexts)))) {
             candidate.content = anchorTexts;
+            // thinking 分段锚点(textStart=直播时的正文长度)在整体替换后失配
+            // (2026-12-03):journal 权威正文 ≠ 直播正文,旧锚点插序会撕裂正文。
+            // 清分段 → 渲染退回「思考在上/正文在下」旧布局(thinking 字段保
+            // 留,内容不丢)。流式增长的对齐不替换则不清(见下方 alignedLive)。
+            if (Array.isArray(candidate.thinkingSegs) && candidate.thinkingSegs.length) {
+              candidate.thinkingSegs = [];
+              result.changed = true;
+            }
             result.changed = true;
           }
           // error 洗白律·锚回合（症状1修复 2026-11-26）：「红壳+成功正文」形态
@@ -4189,6 +4214,11 @@ export function useAliangChat() {
         // /置 runActive——他会话的 run 不得污染活跃会话（旧实现只抬不造）。
         if (matchedById) {
           beginRunWindow(conv, now(), { ownPending: isOwnSendInFlight(conv), turnMessageId: e.message_id || '' });
+          // thinking 分段的回合序号(2026-12-03):内核每回合独立计块号,同一 run
+          // 的下一回合会重发 item_id=tb0——不加回合序号,两回合的同号思考段
+          // 会在前端合并成一段(用户报的「新思考粘在旧思考底部」)。回合序号
+          // 只在 thinking 分段键里消费,会话级单调。
+          conv.thinkingTurnSeq = (conv.thinkingTurnSeq || 0) + 1;
           // 外来回合快照拉取：run.started 不携带提问行，订阅握手回包（快照）
           // 是网页拿到外来 user 行的唯一载体——本端命中即补订阅（inFlight 守卫
           // 下对本端在途流无副作用）。旧泡关账随 persist 落盘。
@@ -4210,10 +4240,39 @@ export function useAliangChat() {
         // 整段推理走 ai.thinking(不带进 journal text),此前落 default 被
         // 静默丢弃——思考阶段(经常数十秒)仪表盘全程隐形,用户看到的是
         // 「始终没有正在输出的对话」。挂进气泡的 thinking 字段随流渲染。
+        // 分段(2026-12-03 用户报症状):分段键 = run序|message_id|item_id 三元。
+        // 契约(agent_ai_stream_text_test.go:238 钉死):item_id 是「每条
+        // assistant message 内的块号」,块号每回合归零——同 run 的「思考→正文
+        // →(工具)→再思考」两回合发 msg_1/tb0 与 msg_2/tb0,区分权威是
+        // message_id(每回合换新);ai.run.started 每 run 只发一次,thinkingTurnSeq
+        // 只兜 codex(itemId 每 item 唯一但 message_id 恒定,三元键同样不并段)
+        // 与 opencode(无 item_id,退化单段追加,旧行为)。active:false 收口帧
+        // 无 delta,只归位不产文本。textStart=该段开始时的正文长度,渲染据此
+        // 把思考块插进正文对应位置。
         const asst = ensureAssistantBubble(conv, now());
         if (!asst) break;
         const delta = e.delta || '';
-        if (delta) asst.thinking = (asst.thinking || '') + delta;
+        if (delta) {
+          asst.thinking = (asst.thinking || '') + delta;
+          const segId = `${conv.thinkingTurnSeq || 0}|${e.message_id || ''}|${e.item_id || ''}`;
+          let segs = asst.thinkingSegs;
+          if (!Array.isArray(segs) || !segs.length) {
+            segs = [];
+            asst.thinkingSegs = segs;
+            // 落库历史泡(快照/重载恢复)无分段:本 run 首个思考帧起建时,
+            // 该泡正文里的既有内容一概视作「本 run 之前的正文」——首段锚
+            // 点 = 当前正文长度,而不是 0(否则已出的正文会被当作思考之后
+            // 的内容,插序撕裂)。
+            segs.push({ id: segId, text: delta, textStart: asst.content.length });
+          } else {
+            const seg = segs[segs.length - 1];
+            if (seg && seg.id === segId) {
+              seg.text += delta;
+            } else {
+              segs.push({ id: segId, text: delta, textStart: asst.content.length });
+            }
+          }
+        }
         scrollToBottom();
         break;
       }
