@@ -278,7 +278,7 @@ func TestRosterSelfStaleGivesUpAfterMaxStreak(t *testing.T) {
 			t.Fatalf("round %d: streak = %d", i, gotStreak)
 		}
 	}
-	// 第 4 轮:达上限,签名保留(不重传),streak 不再递增。
+	// 第 4 轮(cap):清签名做最后一次重传 + Warn,streak 递增到 cap+1。
 	meshRosterMu.Lock()
 	meshIdentitySig = "sig"
 	meshRosterMu.Unlock()
@@ -286,11 +286,35 @@ func TestRosterSelfStaleGivesUpAfterMaxStreak(t *testing.T) {
 	meshRosterMu.Lock()
 	gotSig, gotStreak := meshIdentitySig, meshRosterSelfStaleStreak
 	meshRosterMu.Unlock()
-	if gotSig != "sig" {
-		t.Fatalf("past cap: signature must be kept (no re-upload), got %q", gotSig)
+	if gotSig != "" {
+		t.Fatalf("at cap: signature must be cleared for the final re-upload, got %q", gotSig)
 	}
 	if gotStreak != meshRosterSelfStaleMaxStreak+1 {
-		t.Fatalf("past cap: streak should be cap+1 (give-up marker), got %d", gotStreak)
+		t.Fatalf("at cap: streak should be cap+1, got %d", gotStreak)
+	}
+	// 之后 cap+1..cap+9 轮:签名保留(静默)。
+	for i := 1; i < meshRosterSelfStaleRetryEvery; i++ {
+		meshRosterMu.Lock()
+		meshIdentitySig = "sig"
+		meshRosterMu.Unlock()
+		applyMeshRosterSelfHeal(map[string]meshRosterEntry{}, "dev-a", "ssh-ed25519 AAAA", "SHA256:bbbb")
+		meshRosterMu.Lock()
+		gotSig = meshIdentitySig
+		meshRosterMu.Unlock()
+		if gotSig != "sig" {
+			t.Fatalf("round cap+%d: must stay silent (sig kept), got %q", i, gotSig)
+		}
+	}
+	// cap+10 轮:周期性探测,再清一次签名。
+	meshRosterMu.Lock()
+	meshIdentitySig = "sig"
+	meshRosterMu.Unlock()
+	applyMeshRosterSelfHeal(map[string]meshRosterEntry{}, "dev-a", "ssh-ed25519 AAAA", "SHA256:bbbb")
+	meshRosterMu.Lock()
+	gotSig = meshIdentitySig
+	meshRosterMu.Unlock()
+	if gotSig != "" {
+		t.Fatalf("periodic probe round: signature must be cleared, got %q", gotSig)
 	}
 	// roster 恢复:streak 归零。
 	applyMeshRosterSelfHeal(map[string]meshRosterEntry{"dev-a": {PubKeyLine: "ssh-ed25519 AAAA", HostKeyFp: "SHA256:bbbb"}}, "dev-a", "ssh-ed25519 AAAA", "SHA256:bbbb")

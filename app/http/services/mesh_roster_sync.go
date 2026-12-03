@@ -221,11 +221,21 @@ func applyMeshRosterSelfHeal(roster map[string]meshRosterEntry, selfID, pubLine,
 	// 不兼容」,再刷只是噪音。停止重传、升级 Warn 留痕,直到 roster 恢复正常
 	// (streak 归零)或进程重启。重传次数耗尽不影响 roster 其余条目的消费。
 	if meshRosterSelfStaleStreak >= meshRosterSelfStaleMaxStreak {
-		if meshRosterSelfStaleStreak == meshRosterSelfStaleMaxStreak {
-			meshRosterSelfStaleStreak++
-			logger.Warn(fmt.Sprintf("[MESH-ROSTER] self %s persists after %d re-uploads; giving up until roster recovers (server side may not persist mesh identity)", reason, meshRosterSelfStaleMaxStreak))
+		// 放弃后不是永久:服务端可能修好了(升级/持久化上线),每 meshRosterSelfStaleRetryEvery
+		// 轮(≈5min)探一次。否则放弃状态没有恢复路径——222.1 真机:v1.1.177 的
+		// 止血已放弃,PhoneServer 随后部署了持久化,agent 却永远不再重传。
+		if (meshRosterSelfStaleStreak-meshRosterSelfStaleMaxStreak)%meshRosterSelfStaleRetryEvery != 0 {
+			meshRosterSelfStaleStreak++ // 静默轮也计数,否则永远停在 cap+1 探不到
+			meshRosterMu.Unlock()
+			return
 		}
+		if meshRosterSelfStaleStreak == meshRosterSelfStaleMaxStreak {
+			logger.Warn(fmt.Sprintf("[MESH-ROSTER] self %s persists after %d re-uploads; probing every %d rounds until roster recovers", reason, meshRosterSelfStaleMaxStreak, meshRosterSelfStaleRetryEvery))
+		}
+		meshRosterSelfStaleStreak++
+		meshIdentitySig = ""
 		meshRosterMu.Unlock()
+		logger.Info(fmt.Sprintf("[MESH-ROSTER] self %s; periodic re-upload probe (round %d past cap)", reason, meshRosterSelfStaleStreak-meshRosterSelfStaleMaxStreak))
 		return
 	}
 	meshRosterSelfStaleStreak++
@@ -236,6 +246,9 @@ func applyMeshRosterSelfHeal(roster map[string]meshRosterEntry, selfID, pubLine,
 
 // meshRosterSelfStaleMaxStreak 自愈连续触发的上限(轮)。见 applyMeshRoster 尾注。
 const meshRosterSelfStaleMaxStreak = 3
+
+// meshRosterSelfStaleRetryEvery 放弃后的探测周期(轮,×30s ≈ 5min)。
+const meshRosterSelfStaleRetryEvery = 10
 
 // rosterSelfStale 判定服务端 roster 里本机条目是否需要重传:
 //   - 本机身份齐全(公钥+指纹都有)且 selfID 非空才判,否则返回空串
