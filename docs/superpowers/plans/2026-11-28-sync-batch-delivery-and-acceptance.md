@@ -1033,3 +1033,19 @@ B 侧闸验证:坏 code → 400;合法假 code → 打到官网 `404 scan code n
 
 **N1 余量**:优化 B/C 页面(出口设备页/下一跳页的完整版)、验收④(出口离线提示)、
 AI 请求经 B(待决策)。
+
+### 9.17 验收④ 通过——出口离线提示（2026-12-04）
+
+前端 `exitDeviceOffline`:兜底已开且下一跳 beacon `last_seen` >15s(或不在 lan_peers)
+→ 状态条红「出口设备离线——本机在线但经它出网的链路已断,可换一台或等它恢复」。
+优先于 online:此时 agent 在线但没网,必须说出来。
+
+**真机**(停 222.1 core = B 离线):0.196 的 lan_peers 里 B 消失 → 判 exitOffline;
+C agent `remote=False sync=server_unavailable`——页面与事实一致。B 恢复后 40s 内
+C 自动回 online(beacon age=1s)。
+
+**验证脚本的坑**:PowerShell `Get-Date -UFormat %s` 比 Unix epoch 多 8 小时(时区
+bug),用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()` 才对。前端 JS `Date.now()`
+不受影响。
+
+**N1 余量**:优化 B/C 页面完整版(出口设备页/下一跳页)、AI 请求经 B(待决策)。
