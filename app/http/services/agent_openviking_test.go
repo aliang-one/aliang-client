@@ -296,8 +296,13 @@ func TestOpenVikingManagedMintsViaCredentialEndpoint(t *testing.T) {
 	defer credSrv.Close()
 	home := t.TempDir()
 	old := config.GetGlobalConfig()
+	// 2026-12-04 基址改 AgentBaseURL:credential 端点在 PhoneServer
+	// (agent_server 面),不在官网 Go 后端(api_server 面)。
 	config.SetGlobalConfig(&config.Config{
-		Core:     &config.CoreConfig{APIServer: credSrv.URL},
+		Core: &config.CoreConfig{
+			APIServer:   "https://backend.example.invalid",
+			AgentServer: credSrv.URL,
+		},
 		Customer: &config.CustomerConfig{OpenViking: &config.OpenVikingConfig{Enabled: boolPtr(true)}},
 	})
 	t.Cleanup(func() { config.SetGlobalConfig(old) })
@@ -323,6 +328,32 @@ func TestOpenVikingManagedMintsViaCredentialEndpoint(t *testing.T) {
 		if s, _ := v.(string); s != "" && !strings.HasPrefix(s, "Bearer ") {
 			t.Fatalf("认证头必须 Bearer 形态: %q", s)
 		}
+	}
+}
+
+// 2026-12-04 基址缺陷回归钉:credential 调用必须走 AgentBaseURL
+// (PhoneServer 面),不得回落 APIBaseURL(官网 Go 后端没有该路由,拨错
+// 恒 404——172.16.0.112/LQ 客户机 core log 实锤)。
+func TestOpenVikingCredentialDialsAgentServerNotAPIServer(t *testing.T) {
+	home := t.TempDir()
+	old := config.GetGlobalConfig()
+	config.SetGlobalConfig(&config.Config{
+		Core: &config.CoreConfig{
+			APIServer:   "https://backend.example.invalid",     // 被打到这里=回归
+			AgentServer: "https://agentserver.example.invalid", // 拨不出去=真值在错误信息里
+		},
+		Customer: &config.CustomerConfig{OpenViking: &config.OpenVikingConfig{Enabled: boolPtr(true)}},
+	})
+	t.Cleanup(func() { config.SetGlobalConfig(old) })
+	err := ensureOpenVikingLocked(home)
+	if err == nil {
+		t.Fatal("不可达端点必须返回跳过语义错误")
+	}
+	if strings.Contains(err.Error(), "backend.example.invalid") {
+		t.Fatalf("credential 调用不得拨 api_server(官网后端无此路由): %v", err)
+	}
+	if !strings.Contains(err.Error(), "agentserver.example.invalid") {
+		t.Fatalf("credential 调用应拨 agent_server: %v", err)
 	}
 }
 
