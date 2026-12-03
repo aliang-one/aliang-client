@@ -866,3 +866,27 @@ PS 全量 428 文件 / 3775 用例全绿（新列的测试顺手抓出参数错�
     `GET /api/agent/core-identity`（不 proxy，56433 不注册，parity 例外）。
   - 结果：0.196 user-agent identity `dev-57ccfaa0` → **`dev-6480f6bc`**（与 core
     一致）；222.1 同值幂等，identity 不变。
+
+### 9.11 SYNC 验收：服务端 API 视角跑通（2026-12-03）
+
+aliangboard 不通、PG 不可达，改从 222.1 的 SQLite 取用户 JWT 直接调 PhoneServer
+用户 API——这就是手机 App 的视角，能看设备/会话/消息/发起回合。
+
+**先修了两个阻塞项（都是真机跑出来的）**
+
+| 缺陷 | 现象 | 修法 | 提交 |
+|---|---|---|---|
+| agent 单次断开 offline 延迟 | `systemctl stop agent` 后 `agent_connected` 2s 翻 false，但 `status→offline` **23.8s**（验收要 10s） | 每次 agent WS close 都套用 15s boot grace（那是给服务端重启的）。拆成 `ALIANG_AGENT_OFFLINE_GRACE_MS` 默认 5s → ≈7s | PS `ace99ff`（待部署） |
+| **user-agent 单独重启永远没凭据** | `systemctl restart aliang-agent` 后 `no_user_authorization`，平台视角永久离线 | 凭据是进程内存态，唯一补给是 core 推，触发方只有 tray/登录 hook。user-agent boot 时主动要：IPC 优先（core 命令形态），**HTTP 回落** `POST /api/agent/sync-user-agent`（start 形态无 IPC server，222.1 实证） | Go `dd0ac4ae` + `17fbb780`，v1.1.174-local 真机验证：重启→20s 自愈 |
+
+**跑通的指标**（v1.1.174-local on 222.1）
+
+| 条目 | 结果 |
+|---|---|
+| SYNC-07 发送幂等 | 同 `client_request_id` 重试 → `replayed:true`，同一 `message_id`/`run_id`，只开跑一次 ✅ |
+| SYNC-16 长命令 | `sleep 20 && echo SYNC16_DONE` → 助手原样返回 ✅；send→running 6.5s，→completed 36.9s |
+| SYNC-16 工具可见 | **REST 面验不了**——工具事件走 WS 实时帧，messages 里只有 user/assistant 文本。需真机 |
+
+**观察到未处理**：agentcore 续聊时以 `role=user, origin=None` 注入一条 323 字的
+上下文说明（「You are continuing an Aliang remote agent AI chat session…」），
+存进 messages。手机拉历史会不会显示成一条用户消息，要看 RN 端是否按 origin 过滤。
