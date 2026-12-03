@@ -354,10 +354,6 @@ func NewAgentService() *AgentService {
 	// PTY+观看扇出收摊),构造期一次性注入——照 webTerminal.onLock 先例,早
 	// 于任何流量;钩子是覆盖式设置无需幂等防。
 	s.wireAssistTerminalLeg()
-	// 远程协助时间终态的周期驱动器(审计 major #1:此前 Sweep 零调用,2h
-	// 上限/5min 过期只靠读路径懒扫)。照 webTerminal.startSweep 构造期惯例
-	// ——测试 harness 不经 NewAgentService,零 goroutine。
-	s.assist.startSweep()
 	s.ai.loadPendingTerminals()
 	// 审批请求投递 journal 回灌(L1,2026-11-01):上次进程未确认送达的审批
 	// 请求,注册成功后重放(服务端 intake 幂等)。
@@ -381,6 +377,9 @@ func NewAgentService() *AgentService {
 		// arm the fallback so a quiet session owner cannot leave the device
 		// offline forever.
 		s.setRemoteConnectionState(false, "starting", "awaiting session owner sync")
+		// DEBT-13:先对齐身份再 arm fallback——fallback 走 register,register
+		// 用 state.DeviceID,顺序反了就会用错身份注册。
+		_ = s.adoptCoreDeviceIDFromOwner()
 		s.ScheduleBootReconnectFallback()
 	}
 	return s
@@ -1771,6 +1770,62 @@ func (s *AgentService) AdoptCoreDeviceID(deviceID string) error {
 		logger.Warn(fmt.Sprintf("[AGENT-BOOT] adopt_core_device_id save_state_failed device_id=%s error=%v", deviceID, err))
 	}
 	logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_core_device_id device_id=%s (previous=%s)", deviceID, own))
+	return nil
+}
+
+// adoptCoreDeviceIDFromOwner 是 DEBT-13 的主落点(user-agent 侧主动拉)。
+//
+// 为什么不是「core 推」:core 形态的 auth sync 走 IPC handleSyncAgentAuth,
+// 但没有任何调用方——222.1 日志实证 user-agent 每次 boot 都是
+// boot_reconnect_fallback(「no session-owner sync received」)。推路径触发不了,
+// 拉路径不依赖 core 配合。
+//
+// 流程:user-agent 启动时 GET {ALIANG_SESSION_OWNER_ADDR}/api/agent/status,
+// 取 data.device_id(=core 的 installation 级身份),交给 AdoptCoreDeviceID
+// (已注册拒换/未注册采用,规则见该函数)。owner 地址未配 / 不可达 / 响应
+// 畸形 / 已注册被拒 → 一律静默降级(只记日志),绝不阻塞 boot——身份对齐是
+// 增益,不是启动前置。
+//
+// 超时 2s:owner 在回环,正常毫秒级;不给慢 owner 拖 boot 的机会。
+func (s *AgentService) adoptCoreDeviceIDFromOwner() error {
+	// owner 地址:env 优先(core spawn 链注入);Windows 计划任务直接起
+	// `aliang agent` 时 env 为空,回落默认管理面地址(回环 56431,user-agent 与
+	// core 同机)。
+	ownerBase := strings.TrimRight(strings.TrimSpace(os.Getenv(SessionOwnerAddrEnv)), "/")
+	if ownerBase == "" {
+		ownerBase = DefaultSessionOwnerAddr()
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	// 必须打 core-identity(不 proxy):/api/agent/status 在 core 管理面恒
+	// proxyIfNeeded 到 user-agent,从这里拉会拿回自己的 status。
+	resp, err := client.Get(ownerBase + "/api/agent/core-identity")
+	if err != nil {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner skipped reason=unreachable error=%v", err))
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner skipped reason=status_%d", resp.StatusCode))
+		return nil
+	}
+	var envelope struct {
+		Data struct {
+			DeviceID string `json:"device_id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&envelope); err != nil {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner skipped reason=malformed error=%v", err))
+		return nil
+	}
+	coreID := strings.TrimSpace(envelope.Data.DeviceID)
+	if coreID == "" {
+		return nil // core 尚未解析出 device_id(未注册首启):no-op
+	}
+	if err := s.AdoptCoreDeviceID(coreID); err != nil {
+		// 已注册被拒是预期态( Warn 级留痕,不升级为错误):两份注册态都有效
+		// 时由人工决定归哪边。
+		logger.Warn(fmt.Sprintf("[AGENT-BOOT] adopt_from_owner rejected error=%v", err))
+	}
 	return nil
 }
 

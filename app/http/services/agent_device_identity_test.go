@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"aliang.one/nursorgate/common/cache"
@@ -380,5 +381,86 @@ func TestAgentDeviceIdentityAdoptRejectsMalformed(t *testing.T) {
 	svc.mu.Unlock()
 	if got != own {
 		t.Fatalf("malformed adopt must not change id: %q", got)
+	}
+}
+
+// DEBT-13 落点二:core 从不主动推 auth sync(222.1 日志实证 user-agent 每次
+// boot_reconnect_fallback,core 的 handleSyncAgentAuth 无人调用),「core 推」
+// 路径触发不了。改为 user-agent 启动时主动 GET owner 的 /api/agent/status 拿
+// core 的 device_id 再 Adopt。
+func TestAgentDeviceIdentityAdoptFromOwnerEndpoint(t *testing.T) {
+	setupAgentIdentityTestEnv(t)
+
+	var ownerStatusCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/agent/core-identity" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		atomic.AddInt32(&ownerStatusCalls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"device_id":"dev-from-owner-777"}}`))
+	}))
+	defer srv.Close()
+	t.Setenv(SessionOwnerAddrEnv, srv.URL)
+
+	svc := NewAgentService()
+	if err := svc.adoptCoreDeviceIDFromOwner(); err != nil {
+		t.Fatalf("adoptCoreDeviceIDFromOwner: %v", err)
+	}
+	if atomic.LoadInt32(&ownerStatusCalls) != 1 {
+		t.Fatalf("owner status called %d times, want 1", ownerStatusCalls)
+	}
+	svc.mu.Lock()
+	got := svc.state.DeviceID
+	svc.mu.Unlock()
+	if got != "dev-from-owner-777" {
+		t.Fatalf("device_id = %q, want dev-from-owner-777", got)
+	}
+	// 跨重启持久
+	svc2 := NewAgentService()
+	svc2.mu.Lock()
+	id2 := svc2.resolveDeviceIDLocked()
+	svc2.mu.Unlock()
+	if id2 != "dev-from-owner-777" {
+		t.Fatalf("adopted id not persisted: %q", id2)
+	}
+}
+
+// owner 不可达 / 没配 owner 地址 / 响应畸形:静默跳过,不报错不阻塞 boot。
+func TestAgentDeviceIdentityAdoptFromOwnerDegrades(t *testing.T) {
+	setupAgentIdentityTestEnv(t)
+
+	// 没配地址
+	t.Setenv(SessionOwnerAddrEnv, "")
+	svc := NewAgentService()
+	if err := svc.adoptCoreDeviceIDFromOwner(); err != nil {
+		t.Fatalf("no owner addr must be a no-op, got %v", err)
+	}
+
+	// 先解析出本机自生成的 id,后面所有降级路径都不得改它
+	svc.mu.Lock()
+	own := svc.resolveDeviceIDLocked()
+	svc.mu.Unlock()
+
+	// 地址不可达(回环死端口)
+	t.Setenv(SessionOwnerAddrEnv, "http://127.0.0.1:1")
+	if err := svc.adoptCoreDeviceIDFromOwner(); err != nil {
+		t.Fatalf("unreachable owner must degrade silently, got %v", err)
+	}
+
+	// 响应畸形
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`not json`))
+	}))
+	defer srv.Close()
+	t.Setenv(SessionOwnerAddrEnv, srv.URL)
+	if err := svc.adoptCoreDeviceIDFromOwner(); err != nil {
+		t.Fatalf("malformed owner response must degrade silently, got %v", err)
+	}
+	svc.mu.Lock()
+	got := svc.state.DeviceID
+	svc.mu.Unlock()
+	if got != own {
+		t.Fatalf("device_id must stay own generated id %q, got %q", own, got)
 	}
 }

@@ -834,8 +834,35 @@ PS 全量 428 文件 / 3775 用例全绿（新列的测试顺手抓出参数错�
 
 **上线状态**
 
-- Go `v1.1.168-local` CI 跑完后装 222.1/0.196，验：Windows user-agent 采用 core
-  的 device_id 后 roster 200、自动批准触发；拒绝/撤销后 `mesh_authorized_keys`
-  对应键消失。
-- PhoneServer `meshid-r1` 镜像已推 registry，**但 aliangboard MCP 返回 Unauthorized，
-  没能切 deployment**。需要你那边刷新 MCP 凭据，或我直接 kubectl。
+- Go `v1.1.169-local`（含 master 编译修复 `41b962bb`——`53c0e335` 误带并行会话
+  未提交的 `assist.startSweep()` 调用，CI 全包 build failed；摘掉 4 行，DEBT-13
+  原样保留）已装 222.1 与 0.196，两台在线。
+- **roster 自愈抓出第五个缺陷**：222.1 升级后每 30s 触发「self missing from
+  roster; will re-upload」，重传 200 成功，下一轮拉回还是没有自己——死循环。
+  根因在 PhoneServer：`handleAgentMeshRoster` 把 self 滤掉了，与注释契约
+  「含自身;agent 自滤 self」相反。改为不滤（PS `840d3fb`），所有消费方都按
+  device_id 查，不会把 self 当对端。
+- PhoneServer `meshid-r2`（mesh_identity 持久化 + roster 含 self）镜像已推
+  registry，**未能切 deployment**。
+  - **aliangboard 诊断（2026-12-03）**：不是 MCP key 的问题——直接 curl
+    `aboard.liang.home/mcp` 的 `initialize` 返回 200，`tools/call` 返回
+    `{"text":"Unauthorized","isError":true}`。按 `api-key-tools.mjs:146-174`
+    的链路，工具调用先用**集群级凭据**（`clusters.authHeader`）签 SA token
+    再调 API；`Unauthorized` 在签 token 之前就冒出来（`can_i` 都过不去），
+    即 **aliangboard 存的 k8s 集群凭据被 apiserver 拒了**——集群凭据轮换或
+    过期。所有走 aliangboard 的 K8s 工具全部不可用，与 namespace 权限无关。
+  - PhoneServer 仓没有 CI/CD（`deploy/k8s/deployment.yaml` 只是清单，靠
+    aliangboard 手动 apply）；本机、222.1 都无 kubeconfig。
+  - **需要你**：在 aliangboard 平台管理里重新接入 k8s 集群（刷新凭据），然后
+    我切 `meshid-r2`。222.1 日志在此之前每 30s 一条 `self missing from roster`。
+- **DEBT-13 真机验证通过**（`v1.1.171-local`，两台已装）。中间走了两步弯路：
+  - 「core 推」路径实测**无人触发**——222.1 日志实证 user-agent 每次 boot 都是
+    `boot_reconnect_fallback`，core 的 IPC `handleSyncAgentAuth` 没有调用方。
+    改为 user-agent 主动拉（`0a2c20bd`）。
+  - 拉路径又补两处（`8f9293fb`）：① Windows user-agent 由计划任务直接起
+    `aliang agent`，不经 core spawn 链，`ALIANG_SESSION_OWNER_ADDR` 为空 →
+    回落 `DefaultSessionOwnerAddr()`；② `/api/agent/status` 在 core 管理面恒
+    proxy 回 user-agent，拉它拿回自己的 status → 新增 core 专用
+    `GET /api/agent/core-identity`（不 proxy，56433 不注册，parity 例外）。
+  - 结果：0.196 user-agent identity `dev-57ccfaa0` → **`dev-6480f6bc`**（与 core
+    一致）；222.1 同值幂等，identity 不变。

@@ -44,6 +44,9 @@ var (
 	meshSyncInFlight    atomic.Bool
 	meshSyncStarted     sync.Once
 	meshIdentitySig     string // 上送去重签名(公钥行+NUL+host fp;变化才 POST)
+	// meshRosterSelfStaleStreak 自愈连续触发计数(见 applyMeshRoster 尾注):
+	// 达上限后停止重传直到 roster 恢复正常。
+	meshRosterSelfStaleStreak int
 )
 
 // meshRosterSyncInterval 同步节流周期(评审:发现即重启不可接受,同理发现
@@ -195,15 +198,44 @@ func fetchMeshRoster(s *AgentService, cfg *config.Config) {
 	// 重启即清;agent 侧 uploadMeshIdentity 靠签名去重,进程不重启就永远
 	// 「未变」不重传——roster 从此为空,所有自动批准失效。roster 含自身:
 	// 拉回来后发现自身缺席或与本机身份不一致,清掉去重签名逼下轮重传。
-	selfID := selfDeviceIDForRoster()
 	pubLine, hostFp := meshIdentityForRoster()
-	if reason := rosterSelfStale(next, selfID, pubLine, hostFp); reason != "" {
-		meshRosterMu.Lock()
-		meshIdentitySig = ""
-		meshRosterMu.Unlock()
-		logger.Info(fmt.Sprintf("[MESH-ROSTER] self %s; will re-upload mesh identity", reason))
-	}
+	applyMeshRosterSelfHeal(next, selfDeviceIDForRoster(), pubLine, hostFp)
 }
+
+// applyMeshRosterSelfHeal 是 applyMeshRoster 的自愈尾段(拆出便于单测)。
+// roster 已写入 meshRosterCache 之后调用;内部自锁 meshRosterMu。
+func applyMeshRosterSelfHeal(roster map[string]meshRosterEntry, selfID, pubLine, hostFp string) {
+	next := roster
+	reason := rosterSelfStale(next, selfID, pubLine, hostFp)
+	meshRosterMu.Lock()
+	if reason == "" {
+		if meshRosterSelfStaleStreak > 0 {
+			logger.Info(fmt.Sprintf("[MESH-ROSTER] self entry healthy again after %d stale rounds", meshRosterSelfStaleStreak))
+		}
+		meshRosterSelfStaleStreak = 0
+		meshRosterMu.Unlock()
+		return
+	}
+	// 止血上限(2026-12-03 真机:服务端旧版滤 self 时自愈每 30s 空转,一天 3480 条):
+	// 连续 3 轮重传后服务端仍判 stale,说明不是「没传」而是「传了收不下/版本
+	// 不兼容」,再刷只是噪音。停止重传、升级 Warn 留痕,直到 roster 恢复正常
+	// (streak 归零)或进程重启。重传次数耗尽不影响 roster 其余条目的消费。
+	if meshRosterSelfStaleStreak >= meshRosterSelfStaleMaxStreak {
+		if meshRosterSelfStaleStreak == meshRosterSelfStaleMaxStreak {
+			meshRosterSelfStaleStreak++
+			logger.Warn(fmt.Sprintf("[MESH-ROSTER] self %s persists after %d re-uploads; giving up until roster recovers (server side may not persist mesh identity)", reason, meshRosterSelfStaleMaxStreak))
+		}
+		meshRosterMu.Unlock()
+		return
+	}
+	meshRosterSelfStaleStreak++
+	meshIdentitySig = ""
+	meshRosterMu.Unlock()
+	logger.Info(fmt.Sprintf("[MESH-ROSTER] self %s; will re-upload mesh identity (attempt %d/%d)", reason, meshRosterSelfStaleStreak, meshRosterSelfStaleMaxStreak))
+}
+
+// meshRosterSelfStaleMaxStreak 自愈连续触发的上限(轮)。见 applyMeshRoster 尾注。
+const meshRosterSelfStaleMaxStreak = 3
 
 // rosterSelfStale 判定服务端 roster 里本机条目是否需要重传:
 //   - 本机身份齐全(公钥+指纹都有)且 selfID 非空才判,否则返回空串
