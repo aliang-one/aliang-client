@@ -582,6 +582,43 @@ func TestHandleAssistServiceFrameHeaderStrip(t *testing.T) {
 	}
 }
 
+func TestHandleAssistServiceSetCookieStripped(t *testing.T) {
+	// Set-Cookie 响应腿剥净(审计 major #10):镜像代理不把上游(=本进程
+	// dashboard)签发的 24h 管理 cookie 带进观看端 origin 的 cookie jar——
+	// 凭据渗漏+同名单顶掉观看端自身会话。请求方向 Cookie 照旧透传(镜像
+	// cookie 往返鉴权依赖它),本测试只钉响应方向。Content-Type 等其余头
+	// 照常透传,防「白名单过度」把正常响应头剥残。
+	h, _ := newAssistSessionHandler(t)
+	header := make(http.Header)
+	header.Set("Content-Type", "text/css")
+	header.Set("Set-Cookie", "aliang_dashboard_session=leak; Path=/; Max-Age=86400; HttpOnly")
+	header.Add("Set-Cookie", "second=val")
+	up := newAssistServiceUpstream(t, header, ".a{}")
+	h.service.SetRemoteAssistEnabled(true)
+	cookie := mintDashboardCookie(t)
+
+	r1 := httptest.NewRecorder()
+	h.HandleAssistRequest(r1, webTerminalGateRequest(http.MethodPost, "/api/agent/assist/request", `{"message":"x"}`, cookie))
+	if r1.Code != 200 {
+		t.Fatalf("申请应 200, got %d", r1.Code)
+	}
+	rec := httptest.NewRecorder()
+	h.HandleAssistServiceProxy(rec, assistServiceRequest("/assist/service/assets/styles.css", cookie))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("放行应 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Values("Set-Cookie"); len(got) != 0 {
+		t.Fatalf("Set-Cookie 应响应腿剥净(两条全剥), got %v", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/css" {
+		t.Fatalf("Content-Type 应照常透传, got %q", got)
+	}
+	if got := rec.Body.String(); got != ".a{}" {
+		t.Fatalf("体应透传, got %q", got)
+	}
+	_ = up
+}
+
 func TestHandleAssistServiceFrameOnlyCSPDropped(t *testing.T) {
 	// 纯 frame-ancestors 的 CSP 摘空 → 整头删除(空值 CSP 是畸形头)。
 	header := make(http.Header)

@@ -232,7 +232,7 @@ describe('useAssist 观看 WS', () => {
     expect(a.frames.value.some((f) => f.type === 'assist.end')).toBe(true);
   });
 
-  it('意外断开 → 800ms 后重连,最多 2 次', () => {
+  it('意外断开 → 800ms 后重连,最多 2 次快档,之后降级 30s 慢速档', () => {
     vi.useFakeTimers();
     const a = useAssist();
     a.watchWs.connect();
@@ -248,11 +248,14 @@ describe('useAssist 观看 WS', () => {
     vi.advanceTimersByTime(800);
     expect(FakeWebSocket.instances.length).toBe(3);
 
-    // 第三次断开超出重连预算:不再新建
+    // 第三次断开超出快档预算:不再立即新建(防风暴),但进入 30s 慢速档
+    // —— active 会话未终,观看端不得永久「已断开」(审计 major #7)。
     FakeWebSocket.instances[2].onclose({ code: 1011 });
     vi.advanceTimersByTime(2000);
     expect(FakeWebSocket.instances.length).toBe(3);
-    expect(a.watchStatus.value).toBe('closed');
+    vi.advanceTimersByTime(30000 - 2000);
+    expect(FakeWebSocket.instances.length).toBe(4);
+    expect(a.watchStatus.value).toBe('connecting');
   });
 
   it('assist.end + close1000 是唯一终态:不再重连', () => {
@@ -287,11 +290,12 @@ describe('useAssist 观看 WS', () => {
     flap(FakeWebSocket.instances[1]);
     vi.advanceTimersByTime(800);
     expect(FakeWebSocket.instances.length).toBe(3);
-    // 第 3 次:预算已耗尽 → 不再新建(旧实现 open 归零会无限重连)
+    // 第 3 次:预算已耗尽 → 快档不再新建(旧实现 open 归零会无限重连);
+    // 但 30s 慢速档兜底,风暴在 800ms 窗内被扼杀而活性不丢
     flap(FakeWebSocket.instances[2]);
     vi.advanceTimersByTime(50000);
-    expect(FakeWebSocket.instances.length).toBe(3);
-    expect(a.watchStatus.value).toBe('closed');
+    expect(FakeWebSocket.instances.length).toBe(4);
+    expect(a.watchStatus.value).toBe('connecting');
   });
 
   it('connect 清空上一会话残留帧', () => {

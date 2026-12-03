@@ -265,6 +265,13 @@ func (h *AgentHandler) proxyAssistService(w http.ResponseWriter, r *http.Request
 	}
 	defer resp.Body.Close()
 	copyAgentProxyHeaders(w.Header(), resp.Header)
+	// Set-Cookie 响应腿剥净(审计 major #10):上游是本机 dashboard 真身,登录
+	// /刷新 API 会签发 aliang_dashboard_session(24h Path=/)——经代理透传会
+	// 被观看端浏览器写进观看 origin 的 cookie jar(凭据渗漏+同名单顶掉观看端
+	// 自身会话)。请求方向 Cookie 照旧透传(镜像 cookie 往返鉴权依赖它),只
+	// 掐响应方向;dashboard→runtime 透传腿(proxyToUserAgentClient)不动——
+	// 那边 Set-Cookie 是登录流程必需。
+	w.Header().Del("Set-Cookie")
 	stripAssistFrameHeaders(w.Header())
 	w.WriteHeader(resp.StatusCode)
 	if _, err := io.Copy(w, resp.Body); err != nil {

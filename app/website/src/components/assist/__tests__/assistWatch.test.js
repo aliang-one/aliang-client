@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   termInstances: [],
   ro: { instances: [] },
   replayers: [],
+  rrwebConstructShouldThrow: false,
 }));
 
 // xterm 假体:记录 opts/open/write/clear/dispose;read-only 断言取 opts.disableStdin。
@@ -61,6 +62,9 @@ vi.mock('@xterm/addon-fit', () => ({
 vi.mock('rrweb', () => ({
   Replayer: class {
     constructor(initialEvents, config) {
+      if (mocks.rrwebConstructShouldThrow) {
+        throw new Error('mocked construct failure');
+      }
       this.initialEvents = initialEvents;
       this.config = config;
       this.added = [];
@@ -71,10 +75,10 @@ vi.mock('rrweb', () => ({
         style: {},
         setAttribute(k, v) { this.attrs[k] = v; },
       };
-      this.wrapper = { style: {} };
+      this.wrapper = document.createElement('div');
       mocks.replayers.push(this);
     }
-    startLive() { this.liveStarted = true; }
+    startLive(ts) { this.liveStarted = true; this.liveBaseline = ts; }
     addEvent(ev) { this.added.push(ev); }
     destroy() { this.destroyed = true; }
   },
@@ -265,8 +269,10 @@ describe('AssistWatchPage 断线重连续屏', () => {
     await vi.advanceTimersByTimeAsync(800);
     FakeWebSocket.instances[2].onclose({ code: 1011 });
     await vi.advanceTimersByTimeAsync(800);
-    expect(a.watchStatus.value).toBe('closed');
-    expect(FakeWebSocket.instances.length).toBe(3); // 预算耗尽,不再新建
+    // B4 慢速档:预算耗尽不再立即新建,但 30s 慢速档兜底——watchStatus 恒
+    // 「connecting」(慢速重试挂起),不再有永久 closed 死态。
+    expect(a.watchStatus.value).toBe('connecting');
+    expect(FakeWebSocket.instances.length).toBe(3); // 快档耗尽,30s 档未到
 
     // 获批 → 必须新建一条活连接,否则空白终端不可恢复
     a.state.value = 'active';
@@ -443,6 +449,10 @@ describe('AssistWatchPage P2 rrweb Replayer 接帧', () => {
     expect(rp.config.liveMode).toBe(true);
     expect(rp.initialEvents).toEqual([]); // live 惯例:空初始化,startLive 后 addEvent
     expect(rp.liveStarted).toBe(true);
+    // startLive 未来 baseline 契约(A1 测试网钉死):生产传 Date.now()+1h,
+    // 让中继事件全走 rrweb isSync 同步分支实时落地;漏传/过去值会让增量进
+    // timer 队列按捕获时距延迟应用(审计「startLive 三伤」缺陷类)。
+    expect(rp.liveBaseline).toBeGreaterThan(Date.now());
     // 注入顺序 = [合成 Meta, 快照](Meta 决定 iframe 尺寸,缺了恒 display:none)
     expect(rp.added.length).toBe(2);
     expect(rp.added[0].type).toBe(4);
@@ -737,6 +747,95 @@ describe('AssistWatchPage P3 尺寸恢复 + 按宽缩放', () => {
     expect(sizer.style.height).toBe('800px');
     // 新 Meta 尺寸也写进了 iframe(尺寸真源跟随)
     expect(rp.iframe.style.width).toBe('500px');
+  });
+
+  it('mousemove 增量 → 自绘指针叠加层位移(F1:rrweb 自带指针 live 下不渲染)', async () => {
+    const { m, sock } = await mountActive();
+    send(sock, { type: 'assist.rr.event', session_id: 's1', data: JSON.stringify(rrMeta()) });
+    send(sock, { type: 'assist.rr.event', session_id: 's1', data: JSON.stringify(rrFullSnap()) });
+    await bootFlush();
+    const rp = mocks.replayers[0];
+    const overlay = rp.wrapper.querySelector('[data-testid="assist-watch-page-mouse"]');
+    expect(overlay).toBeTruthy(); // 构造成功即装配
+    expect(overlay.style.display).toBe('none'); // 首个鼠标事件前隐藏
+
+    send(sock, {
+      type: 'assist.rr.event', session_id: 's1',
+      data: JSON.stringify({ type: 3, timestamp: Date.now(), data: { source: 1, x: 300, y: 200 } }),
+    });
+    await nextTick();
+    // 坐标=录制端文档坐标直写(wrapper transform 承担缩放,零换算)
+    expect(overlay.style.left).toBe('300px');
+    expect(overlay.style.top).toBe('200px');
+    expect(overlay.style.display).toBe('block');
+
+    // 按下态:MouseInteraction Down → boxShadow 切换
+    send(sock, {
+      type: 'assist.rr.event', session_id: 's1',
+      data: JSON.stringify({ type: 3, timestamp: Date.now(), data: { source: 2, type: 2, x: 301, y: 201, id: 1 } }),
+    });
+    await nextTick();
+    expect(overlay.style.left).toBe('301px');
+    expect(overlay.style.boxShadow).toContain('rgba(37, 99, 235');
+  });
+
+  it('ViewportResize(source 4)→ 尺寸真源第二通道刷新 + 立即重施加布局(F2)', async () => {
+    const { m, sock } = await mountActive();
+    send(sock, { type: 'assist.rr.event', session_id: 's1', data: JSON.stringify(rrMeta()) });
+    send(sock, { type: 'assist.rr.event', session_id: 's1', data: JSON.stringify(rrFullSnap()) });
+    await bootFlush();
+    const rp = mocks.replayers[0];
+
+    const host = m.el.querySelector('[data-testid="assist-watch-page-host"]');
+    stubClientWidth(host, 1000);
+    m.el.querySelector('[data-testid="assist-watch-tab-page"]').click();
+    await nextTick();
+    await nextTick();
+    expect(rp.wrapper.style.transform).toBe(''); // 1000/1000=1
+
+    // rrweb record 对窗口 resize 只发 ViewportResize 增量(type 3 source 4),
+    // 不发新 Meta——观看端须认这条通道,否则 admin 改窗口后按旧尺寸缩放变形。
+    const sizer = m.el.querySelector('[data-testid="assist-watch-page-sizer"]');
+    send(sock, {
+      type: 'assist.rr.event', session_id: 's1',
+      data: JSON.stringify({ type: 3, timestamp: Date.now(), data: { source: 4, width: 2000, height: 900 } }),
+    });
+    await nextTick();
+    expect(rp.wrapper.style.transform).toBe('scale(0.5)'); // 1000/2000
+    expect(rp.wrapper.style.width).toBe('2000px');
+    expect(rp.wrapper.style.height).toBe('900px');
+    expect(sizer.style.width).toBe('1000px');
+    expect(sizer.style.height).toBe('450px');
+    expect(rp.iframe.style.width).toBe('2000px'); // 尺寸真源跟随
+    // 非正数(残帧)不覆盖旧值——守卫与 Meta 同源
+    send(sock, {
+      type: 'assist.rr.event', session_id: 's1',
+      data: JSON.stringify({ type: 3, timestamp: Date.now(), data: { source: 4, width: 0, height: 0 } }),
+    });
+    await nextTick();
+    expect(rp.wrapper.style.width).toBe('2000px');
+  });
+
+  it('Replayer 构造抛异常 → 底座转回在途缓冲,新 FullSnapshot 到达重建成功(F3)', async () => {
+    const { m, sock } = await mountActive();
+    // 构造异常注入:mocks.rrwebConstructShouldThrow 开关(见 rrweb mock 工厂),
+    // 一次性抛错后关闭——模拟畸形底座/瞬时 DOM 约束下 new Replayer 抛。
+    mocks.rrwebConstructShouldThrow = true;
+    send(sock, { type: 'assist.rr.event', session_id: 's1', data: JSON.stringify(rrMeta()) });
+    send(sock, { type: 'assist.rr.event', session_id: 's1', data: JSON.stringify(rrFullSnap()) });
+    await bootFlush();
+    expect(mocks.replayers.length).toBe(0); // 构造失败,无 Replayer
+    expect(m.el.querySelector('[data-testid="assist-watch-page-syncing"]')).toBeTruthy(); // 占位仍在
+    mocks.rrwebConstructShouldThrow = false;
+    // 新底座到齐(Meta+FullSnapshot 同批:snapshot 帧数组载荷 = freshBase
+    // 语义,整页导航重建/admin 重发的线上形态)→ 缓冲替换并重建成功。
+    send(sock, {
+      type: 'assist.rr.snapshot', session_id: 's1',
+      data: JSON.stringify([rrMeta(), rrFullSnap()]),
+    });
+    await bootFlush();
+    expect(mocks.replayers.length).toBe(1);
+    expect(m.el.querySelector('[data-testid="assist-watch-page-syncing"]')).toBeNull();
   });
 
   it('iframe 塌缩残态(style 已被改写)在 Tab 切回时被整体重写回 Meta 尺寸', async () => {

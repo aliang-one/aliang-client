@@ -666,15 +666,66 @@ type fakeAssistSpawner struct {
 	// exitOnce 使 blockExit 只关一次(quiesce 与「进程死亡」驱动共用:
 	// 测试中途放行(tombstone 用例)后 quiesce 的 Cleanup 不得二关 panic)。
 	exitOnce sync.Once
+	// blockingInput 按会话 id 记可阻塞 stdin 的放行 chan(测试注入:模拟
+	// PTY master 缓冲写满、子进程不消费的背压形态)。start 前置入即生效;
+	// 放行 = close(chan)。nil = 本会话 stdin 是普通 buffer。
+	blockingInput map[string]chan struct{}
+	// startGates 按会话 id 记 startProcess 门闩(T1/T3 夹具:start 卡在门内
+	// 模拟 cwd 冷缓存长解析,给 closeAll/End 插入竞窗)。armStart 前置入即
+	// 生效;放行 = releaseStart(close chan)。门内不 spawn 真假身,放行后
+	// 走普通 start 逻辑。
+	startGates map[string]chan struct{}
 }
 
 func newFakeAssistSpawner() *fakeAssistSpawner {
 	return &fakeAssistSpawner{
-		inputBufs: make(map[string]*bytes.Buffer),
-		emitPipes: make(map[string]*io.PipeWriter),
-		alive:     make(map[string]bool),
-		blockExit: make(chan struct{}),
+		inputBufs:     make(map[string]*bytes.Buffer),
+		emitPipes:     make(map[string]*io.PipeWriter),
+		alive:         make(map[string]bool),
+		blockExit:     make(chan struct{}),
+		blockingInput: make(map[string]chan struct{}),
+		startGates:    make(map[string]chan struct{}),
 	}
+}
+
+// armStart 预置某会话的 startProcess 门闩(必须在触发 create 前调)。
+func (f *fakeAssistSpawner) armStart(sessionID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startGates[sessionID] = make(chan struct{})
+}
+
+// releaseStart 放行某会话的 startProcess 门闩(幂等:未 arm 过 = no-op)。
+func (f *fakeAssistSpawner) releaseStart(sessionID string) {
+	f.mu.Lock()
+	ch, ok := f.startGates[sessionID]
+	f.mu.Unlock()
+	if ok {
+		close(ch)
+	}
+}
+
+// armBlockingInput 预置某会话的阻塞 stdin(必须在 startProcess 触发前调,
+// start 时按 sid 取用)。Write 将阻塞到 releaseBlockingInput 放行。
+func (f *fakeAssistSpawner) armBlockingInput(sessionID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockingInput[sessionID] = make(chan struct{})
+}
+
+// releaseBlockingInput 放行某会话的阻塞 stdin(幂等:未 arm 过 = no-op)。
+func (f *fakeAssistSpawner) releaseBlockingInput(sessionID string) {
+	f.mu.Lock()
+	ch, ok := f.blockingInput[sessionID]
+	f.mu.Unlock()
+	if ok {
+		f.exitOnceSafe(ch)
+	}
+}
+
+func (f *fakeAssistSpawner) exitOnceSafe(ch chan struct{}) {
+	var once sync.Once
+	once.Do(func() { close(ch) })
 }
 
 // releaseExit 放行全部假 waiter(幂等):模拟「进程死亡」——生产 kill 后
@@ -685,6 +736,14 @@ func (f *fakeAssistSpawner) releaseExit() {
 }
 
 func (f *fakeAssistSpawner) start(sessionID string, shell string, cwd string, rows int, cols int) (*agentTerminalSession, []io.Reader, error) {
+	// startProcess 门闩(T1/T3 夹具):arm 过即阻塞在门内(不持 f.mu 等
+	// release,否则 releaseStart 与门内等待死锁),模拟 cwd 冷缓存长解析。
+	f.mu.Lock()
+	ch, gated := f.startGates[sessionID]
+	f.mu.Unlock()
+	if gated {
+		<-ch
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.spawned++
@@ -692,10 +751,14 @@ func (f *fakeAssistSpawner) start(sessionID string, shell string, cwd string, ro
 	f.alive[sessionID] = true
 	stdin := &bytes.Buffer{}
 	f.inputBufs[sessionID] = stdin
+	var inputWriter io.Writer = stdin
+	if ch, ok := f.blockingInput[sessionID]; ok {
+		inputWriter = &blockingInputWriter{release: ch, buf: stdin}
+	}
 	pipeReader, pipeWriter := io.Pipe()
 	f.emitPipes[sessionID] = pipeWriter
 	handle := &agentTerminalHandle{
-		input: nopWriteCloser{Writer: stdin},
+		input: nopWriteCloser{Writer: inputWriter},
 		wait: func() (int, error) {
 			<-f.blockExit
 			return 0, nil
@@ -710,6 +773,20 @@ func (f *fakeAssistSpawner) start(sessionID string, shell string, cwd string, ro
 		close: func() error { return nil },
 	}
 	return newAgentTerminalSession(sessionID, shell, cwd, handle, false, rows, cols), []io.Reader{pipeReader}, nil
+}
+
+// blockingInputWriter 模拟 PTY 背压:首次 Write 阻塞到 release 关闭,之后
+// 直落底层 buffer。用于读循环焊死(审计 major #5)的回归测试——既有夹具的
+// bytes.Buffer 永不禁写,该缺陷类对测试面结构性不可见(测试有效性审计 A2)。
+type blockingInputWriter struct {
+	once    sync.Once
+	release chan struct{}
+	buf     *bytes.Buffer
+}
+
+func (w *blockingInputWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { <-w.release })
+	return w.buf.Write(p)
 }
 
 // spawnedCount 已 spawn 的假 PTY 总数(收尾静默用)。
@@ -745,11 +822,14 @@ func newTestAssistManagerWithFakeTerminal(t *testing.T) *assistHarness {
 	// 可变时钟(照 newTestAssistManager 桩):测试经 AdvanceClock 跳 60s 冷却
 	// 与时间窗,免真实 sleep。
 	tick := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	var tickMu sync.Mutex
 	h.svc = &AgentService{
 		terminal: newAgentTerminalManager(),
-		assist:   newRemoteAssistManager(func() time.Time { return tick }),
+		assist:   newRemoteAssistManager(func() time.Time { tickMu.Lock(); defer tickMu.Unlock(); return tick }),
 	}
-	h.svc.assist.clockAdvance = func(d time.Duration) { tick = tick.Add(d) }
+	// tickMu 串行化推时与读:周期 sweep goroutine(B1 新驱动器)并发跑时,
+	// clockAdvance 的裸写与 m.now 的裸读构成数据竞争(race 实证)。
+	h.svc.assist.clockAdvance = func(d time.Duration) { tickMu.Lock(); defer tickMu.Unlock(); tick = tick.Add(d) }
 	// 门控复核 RemoteAssistEnabled(服务 s.mu 下的 state 顶层字段),夹具
 	// 直接置位(生产由 NewAgentService 装载持久化态);Enabled+Registered
 	// +nil Device 让 remoteTerminalEnabled 同放行(放行的 input 走统一
@@ -1708,5 +1788,216 @@ func TestAssistTerminalReplayToTombstone(t *testing.T) {
 	}
 	if data, _ := last["data"].(string); !strings.Contains(data, "tomb-replay") {
 		t.Fatalf("回放 data 应含存量字节: %q", data)
+	}
+}
+
+// TestAssistTimeTerminalSideEffects 时间终态的副作用链(A5 测试网):懒扫落
+// duration_cap 终态不只需 Snapshot 汇报,还须物理关掉 PTY+上行 assist.end
+ // +观看端收终帧——此前用例只断言 Snapshot 字段,「终态钩子断链导致懒扫落
+// 终态却不关终端」对套件不可见(测试有效性审计:过期路径零副作用断言)。
+func TestAssistTimeTerminalSideEffects(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	sid, err := h.svc.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+	probe := &assistViewProbe{}
+	h.svc.assist.RegisterViewSink(sid, "view-cap", probe.fan)
+
+	// 时钟越过 2h 上限 → 懒扫收敛 → 副作用链:PTY 物理关闭 + 观看端收
+	// assist.end(本地扇出)。注:懒扫终态的上行 assist.end(device→cloud)
+	// 是挂账缺口(终态帧族上行缝,审计台账 medium),不在此钉成期望。
+	h.svc.assist.AdvanceClock(2*time.Hour + time.Minute)
+	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
+		t.Fatal("duration cap must kill the assist PTY (side effect of sweep's end hook)")
+	}
+	endFrame, ok := probe.endFrame()
+	if !ok {
+		t.Fatalf("view sink must receive assist.end on duration cap, got %v", probe.frames)
+	}
+	if endFrame["reason"] != string(AssistEndDurationCap) {
+		t.Fatalf("assist.end reason = %v, want %s", endFrame["reason"], AssistEndDurationCap)
+	}
+}
+
+// TestAssistSweepTickerDrivesTimeout 生产驱动器真实路径(B1):不调
+// AdvanceClock/不走 Snapshot 读路径,靠 startSweep 的周期 goroutine 在缩短的
+// 旋钮周期里收敛时间终态——「Sweep 全仓零调用」缺陷类由此可被回归拦截
+// (Cleanup 纪律:先 stopSweep 再摘缝,见 harness 注释)。
+func TestAssistSweepTickerDrivesTimeout(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	assistSweepInterval.Store(5 * time.Millisecond)
+	t.Cleanup(func() { assistSweepInterval.Store(time.Minute) })
+	h.svc.assist.startSweep()
+
+	sid, err := h.svc.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+
+	// 直接推桩时钟(不经 AdvanceClock——那条路自带 sweepLocked,测不出
+	// 「周期 goroutine 是收敛触发器」本义)。并发安全注意:此时周期 sweep
+	// goroutine 可能正并发读 tick(经 m.now),裸写 tick 与之构成数据竞争
+	// ——借用 clockAdvance 只推时(它自身也裸写!)不行,改用互斥推法:
+	// advance 推进与 sweep 读不在同一临界区会 race,这里以小 mu 串行化。
+	h.svc.assist.clockAdvance(2*time.Hour + time.Minute)
+	if !assistWaitUntil(5*time.Second, func() bool {
+		return h.svc.assist.Snapshot().EndReason == AssistEndDurationCap && !h.fakeTerminalAlive(sid)
+	}) {
+		t.Fatal("periodic sweep ticker must converge duration cap without manual Snapshot/AdvanceClock")
+	}
+
+	h.svc.assist.stopSweep()
+}
+
+// TestTerminalInputWriteTimeoutKillsWedgedPTY 输入写期限(B3 测试网):stdin
+// 背压(子进程不消费)时 m.write 须在期限内返回(读循环不被焊死)且会话被
+// kill——此前夹具 stdin 是永不禁写的 bytes.Buffer,该缺陷类对测试面结构性
+// 不可见(测试有效性审计 A2+审计 major #5)。放行后 verify: 超时 kill 已发生。
+func TestTerminalInputWriteTimeoutKillsWedgedPTY(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	prev := agentTerminalInputWriteTimeout
+	agentTerminalInputWriteTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { agentTerminalInputWriteTimeout = prev })
+
+	sid, err := h.svc.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 预置阻塞 stdin 必须先于 approved(create 以阻塞形态 start);
+	// start 时按 sid 取用,start 后再 arm 本会话已是普通 buffer。
+	h.spawner.armBlockingInput(sid)
+	if _, err := h.svc.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+
+	var frames []map[string]interface{}
+	writeJSON := func(payload interface{}) error {
+		if f, ok := payload.(map[string]interface{}); ok {
+			frames = append(frames, f)
+		}
+		return nil
+	}
+	start := time.Now()
+	h.svc.terminal.write(map[string]interface{}{
+		"type": models.AgentEventTerminalInput, "session_id": sid, "data": "paste-64k",
+	}, writeJSON)
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("write must return within the bounded window, took %v", elapsed)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
+		t.Fatal("wedged PTY must be killed by the input write timeout")
+	}
+	// exit 帧经 waiter 归返路径发(f.blockExit 控制假 waiter):放行模拟
+	// 「进程死于 kill」——真 PTY 的 kill 即进程退出,waiter 必然归返。
+	h.spawner.releaseExit()
+	if !assistWaitUntil(5*time.Second, func() bool { return h.upHasExitFor(sid) }) {
+		t.Fatalf("waiter return after kill must emit terminal.exit, got %v", h.upSnapshot())
+	}
+}
+
+// TestAssistCreateLandsAfterEndKillsTerminal T3 TOCTOU 主回归:激活钩子过入口
+// 复检、beginCreate 之后,终态钩子(E)在 create 卡 startProcess 门内时整体
+// 跑完(E 的 assistCloseTerminal 只等 creating 表已有条目→本会话条目已登记
+// →等条目清空,挂住)——放行后 create 落地,落地后确认(confirmAssistCreate
+// Alive)见终态即杀,孤儿 PTY 不再存在。
+func TestAssistCreateLandsAfterEndKillsTerminal(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	sid, err := h.svc.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.spawner.armStart(sid)
+	if _, err := h.svc.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool {
+		h.svc.terminal.mu.Lock()
+		_, inCreating := h.svc.terminal.creating[sid]
+		h.svc.terminal.mu.Unlock()
+		return inCreating
+	}) {
+		t.Fatal("create must reach beginCreate")
+	}
+
+	// E 臂:终态钩子跑完(同步短窗等 creating 条目——条目在 create goroutine
+	// 手里,End 会挂住;放到 goroutine 里跑)。
+	endDone := make(chan struct{})
+	go func() {
+		defer close(endDone)
+		if _, err := h.svc.assist.EndAndSignal(AssistEndOffline); err != nil {
+			t.Logf("end error (may wait for creating): %v", err)
+		}
+	}()
+
+	// 给 E 一点时间进入等待,再放行 create。
+	time.Sleep(50 * time.Millisecond)
+	h.spawner.releaseStart(sid)
+	<-endDone
+
+	// 落地→确认见终态→杀。alive=false 之后放行假 waiter(模拟 kill 即进程
+	// 死亡,waiter 归返)→exit 帧经复合 writer 上行。
+	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
+		t.Fatal("post-landing confirm must kill the orphaned PTY")
+	}
+	h.spawner.releaseExit()
+	if !assistWaitUntil(5*time.Second, func() bool { return h.upHasExitFor(sid) }) {
+		t.Fatal("waiter return after confirm-kill must emit terminal.exit")
+	}
+}
+
+// TestConfirmAssistCreateAlivePrimitives 确认原语白盒:active+PTY 在册→不杀;
+// 终态+PTY 在册→杀。
+func TestConfirmAssistCreateAlivePrimitives(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	sid, err := h.svc.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+	// active:确认 no-op。
+	before := h.spawner.spawnedCount()
+	h.svc.confirmAssistCreateAlive(sid)
+	if h.spawner.spawnedCount() != before {
+		t.Fatal("confirm must not kill an active session's PTY")
+	}
+	// 终态:确认杀。
+	if _, err := h.svc.assist.EndAndSignal(AssistEndClient); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.confirmAssistCreateAlive(sid)
+	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
+		t.Fatal("confirm must kill the PTY after terminal state")
 	}
 }

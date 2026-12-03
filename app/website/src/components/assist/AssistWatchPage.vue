@@ -198,6 +198,8 @@ import { useNavigation } from '../../composables/useNavigation';
 import { useEscLayer } from '../../composables/useEscStack';
 import { useAssist, assistEndReasonKey } from '../../composables/useAssist';
 import { applyPageMirrorLayout as applyPageMirrorLayoutTo } from '../../utils/assistPageMirror';
+import { createMouseOverlay, trackRrMouse, createMouseTrackState } from '../../utils/assistMouseOverlay';
+import { collectorFromMeta, normalizeRrEvent } from '../../utils/assistUrlNormalize';
 
 const { t } = useI18n();
 const { showDashboard } = useNavigation();
@@ -249,6 +251,12 @@ let disposed = false;
 //     §帧族表:rr.event 事件增量「含 FullSnapshot 标记」,首连流量走这条);
 //   · 其余 rr.event 增量 → replayer 存在才 addEvent,无底座静默丢弃。
 let replayer = null;
+// 鼠标叠加层(F1):rrweb 自带指针在 live+isSync 下永不渲染(无 Flush),
+// 观看页自绘——wrapper 内绝对定位,坐标=录制端文档坐标(缩放交给 wrapper
+// transform)。destroyReplayer/组件卸载 dispose。
+let mouseOverlay = null;
+// 鼠标轨道状态(F1):最新位置与按下态,叠加层 update 的数据源。
+let mouseTrack = null;
 // rrweb 模块懒加载座(P3):动态 import 的结果缓存;null = 尚未就绪。
 let rrwebModule = null;
 // 在途 import promise(P3 评审 Fix 1):null = 无在途加载。失败置 null——
@@ -275,6 +283,9 @@ let pendingPageMeta = null;
 // 最近一次注入的 Meta 视口尺寸(P3):Tab 切换/容器 resize 时据此恢复 iframe
 // 尺寸 + 按宽缩放(0×0 塌缩修复 + spec §9)。resetPageMirror 清。
 let pageMetaDims = null;
+// 资产 URL 归一的采集上下文(F4):Meta data.href 提取的 {origin, prefix}。
+// null=未知(增量先于 Meta 到达时原样注入)。resetPageMirror 清。
+let rrCollector = null;
 // 镜像 sizer(P3 终审 Fix 2):pageHostEl 内常驻 div,rrweb 的 config.root 指
 // 向它(wrapper 长在里面),布局盒 = Meta×s + overflow hidden——裁剪边界必须
 // 住在不变换的层(见 assistPageMirror.js 头注的几何形状图),wrapper 自身
@@ -418,6 +429,11 @@ function synthMetaEvent() {
 }
 
 function destroyReplayer() {
+  if (mouseOverlay) {
+    mouseOverlay.dispose();
+    mouseOverlay = null;
+  }
+  mouseTrack = null;
   if (replayer) {
     try {
       replayer.destroy();
@@ -436,6 +452,7 @@ function resetPageMirror() {
   pendingPageMeta = null;
   pendingBootEvents = null;
   pageMetaDims = null;
+  rrCollector = null;
 }
 
 // —— rrweb 懒加载(P3;失败恢复语义见评审 Fix 1)——
@@ -485,6 +502,14 @@ function appendPendingBoot(list, forceRetry = false) {
   trimPendingBoot();
   if (pendingBootEvents && !rrwebModule) {
     ensureRrwebLoading(forceRetry).then(flushPendingBoot);
+    return;
+  }
+  // 新底座到齐且模块已就绪(F3 重建通道):构造异常留下的底座在这里被
+  // 「Meta+FullSnapshot 同批到达」的新底座替换——flushPendingBoot 取空缓冲
+  // 走 bootWithModule 重新构造。此前模块就绪时这条通道不存在(只有 !module
+  // 才 flush),构造异常保留的底座会永远滞留缓冲。
+  if (pendingBootEvents && rrwebModule && forceRetry) {
+    flushPendingBoot(rrwebModule);
   }
 }
 
@@ -503,12 +528,15 @@ function flushPendingBoot(mod) {
 // 几何形状见 assistPageMirror.js 头注),wrapper 长在 sizer 里。保持同步语义
 // (P3):调用方无一处需要 await——异步性被 pageBoot 的 pendingBoot 缓冲层
 // 吸收,ensureReplayer 只在模块已就绪时真正构造。
-// 两个非默认项(rrweb 2.2.2 本机实测,P2 冒烟定案):
+// 两个非默认项(rrweb 2.2.2 本机实测,P2 冒烟定案;审计复核校准):
 // ①useVirtualDom:false——默认 true 会把增量事件分流进永不挂载的虚拟树
 //   (Meta/FullSnapshot 走 rebuild 例外能渲染,增量画面恒不更新);
-// ②startLive(未来 baseline)——中继事件的时间戳来自 admin 采集时钟,若
-//   ≤ startLive 时刻会走 timer 排队按捕获时距延迟应用(慢数分钟),未来
-//   baseline 让一切事件走 isSync 同步分支,实时落地。
+// ②startLive(未来 baseline)——让一切事件走 isSync 同步分支:**mutation
+//   实时落地**,但副作用是 rrweb 自带指针在 isSync 下永不渲染(live 模式
+//   从不 emit Flush,moveAndHover 只挂 Flush;movePos 私有)——指针显示由
+//   自绘叠加层承担(attachMouseOverlay/assistMouseOverlay),不依赖 rrweb。
+//   时钟快进 ≥1h 的退化形态与 >1h 落后的 timer 排队风险同在此注释挂账:
+//   未来 baseline 的容忍窗就是这 ±1h,采集/观看端时钟都应 NTP 对齐。
 function ensurePageSizer() {
   if (disposed || !pageHostEl.value) return null;
   if (!pageSizerEl || !pageSizerEl.isConnected) {
@@ -531,12 +559,23 @@ function ensureReplayer() {
       root: sizer,
     });
     replayer.startLive(Date.now() + 3600_000);
+    attachMouseOverlay();
     pageReady.value = true;
   } catch (e) {
     replayer = null;
     pageReady.value = false;
     console.warn('[assist-watch] rrweb Replayer 创建失败', e);
   }
+}
+
+// 鼠标叠加层装配(F1):挂 wrapper(rrweb 建,RAW Meta 尺寸+单层 scale——
+// 录制端文档坐标直写 left/top,缩放由 wrapper transform 承担,零换算)。
+function attachMouseOverlay() {
+  const wrapper = replayer?.wrapper;
+  if (!wrapper || mouseOverlay) return;
+  mouseOverlay = createMouseOverlay();
+  mouseTrack = createMouseTrackState();
+  wrapper.appendChild(mouseOverlay.el);
 }
 
 function addRrEvent(ev) {
@@ -546,8 +585,28 @@ function addRrEvent(ev) {
     // timer 队列且 delay=NaN 永不应用(零报错)。真实 record 事件恒带戳;
     // 无戳事件(如调试注入)补当下,配合未来 baseline 走同步分支实时落地。
     if (!ev.timestamp) ev.timestamp = Date.now();
-    if (ev.type === RR_TYPE_META) noteMetaDims(ev); // Meta 尺寸跟踪(恢复+缩放真源)
+    if (ev.type === RR_TYPE_META) {
+      noteMetaDims(ev); // Meta 尺寸跟踪(恢复+缩放真源)
+      noteCollectorContext(ev); // 资产 URL 归一的采集上下文(F4)
+    } else if (ev.type === 3 && ev.data?.source === 4) {
+      // ViewportResize 增量(F2):rrweb record 对窗口 resize 只发这条不发新
+      // Meta——尺寸真源第二通道,漏了它 admin 改窗口后观看端按旧尺寸缩放
+      // 变形。刷新真源并立即重施加布局(增量本身照常注入 rrweb apply)。
+      noteDims(ev.data.width, ev.data.height);
+      replayer.addEvent(ev);
+      applyPageMirrorLayout();
+      return true;
+    }
+    // 资产 URL 归一(F4):采集上下文就绪后,注入前把「采集 origin+代理前缀」
+    // 的绝对 URL 改写为观看端本机代理路径——上下文未就绪(Meta 未到)时原样
+    // 注入,现状不劣化。
+    if (rrCollector) normalizeRrEvent(ev, rrCollector);
     replayer.addEvent(ev);
+    // 鼠标叠加层(F1):rrweb 自带指针在 live+isSync 下永不渲染,注入成功后
+    // 由自绘层承担位置/按下态显示。
+    if (mouseOverlay && trackRrMouse(ev, mouseTrack)) {
+      mouseOverlay.update(mouseTrack.x, mouseTrack.y, mouseTrack.down);
+    }
     return true;
   } catch (e) {
     console.warn('[assist-watch] rrweb 事件注入失败,已跳过', e);
@@ -558,11 +617,23 @@ function addRrEvent(ev) {
 // Meta 尺寸提取:非正数(残帧/未知形态)不覆盖旧值——恢复语义宁可用上一份
 // 已知好尺寸,也不要 0×0。
 function noteMetaDims(ev) {
-  const w = ev?.data?.width;
-  const h = ev?.data?.height;
+  noteDims(ev?.data?.width, ev?.data?.height);
+}
+
+// 尺寸真源写入的公共守卫(F2):非正数不覆盖旧值。Meta(type 4)与
+// ViewportResize(增量 source 4)两通道共用——rrweb record 对窗口 resize
+// 只发 ViewportResize 增量不发新 Meta,漏了这条通道 admin 改窗口后观看端
+// 按旧尺寸缩放变形(审计 major)。
+function noteDims(w, h) {
   if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
     pageMetaDims = { width: w, height: h };
   }
+}
+
+// 采集上下文(F4):从 Meta data.href 提取「采集 origin+代理前缀」,后续
+// 事件的资产 URL 据此归一。无该形态(null)则恒跳过归一。resetPageMirror 清。
+function noteCollectorContext(ev) {
+  rrCollector = collectorFromMeta(ev);
 }
 
 // 尺寸恢复 + 按宽缩放施加(P3):0×0 塌缩修复的主入口。调用时机=底座注入
@@ -610,7 +681,17 @@ function pageBoot(events) {
 function bootWithModule(withMeta) {
   resetPageMirror(); // 重建语义:旧 Replayer 销毁,从新底座长出新画面
   ensureReplayer();
-  if (!replayer) return;
+  if (!replayer) {
+    // 构造异常保留底座(F3,审计 major):构造失败(畸形底座/瞬时 DOM 约束)
+    // ≠ import 失败——不重试 import,而是把整段底座转回在途缓冲。下一个
+    // FullSnapshot(整页导航重建/admin 重发)到达时 pageBoot 走 appendPending
+    // Boot 的 freshBase 替换臂自然重建;trimPendingBoot 封顶防无限增长。此前
+    // 静默 return 会把底座整段丢弃、增量全部走「无底座丢帧」,画面永久卡在
+    // 「等待画面同步」直到下一次整页导航——现在至少保留可重建的底座。
+    pendingBootEvents = withMeta;
+    trimPendingBoot();
+    return;
+  }
   for (const ev of withMeta) addRrEvent(ev);
   applyPageMirrorLayout(); // 注入完立即按当前容器施加一次(首帧即正确尺寸/缩放)
 }
@@ -729,7 +810,11 @@ function syncTimer() {
 
 function ensureConnected() {
   if (disposed) return;
-  if (watchStatus.value === 'open' || watchStatus.value === 'connecting') return;
+  if (watchStatus.value === 'open') return;
+  // connecting 不再短路(B4 慢速档):慢速重试挂起期间获批(state→active)时,
+  // connect() 清帧重置预算并立即建连——等 30s 慢速 tick 会让审批后的实时帧
+  // 延迟可达 30s。connect 内部对在途 ws 有幂等防(openSocket CONNECTING/OPEN
+  // 早退;重连 timer 被 clearReconnectTimer 取消),重复调用安全。
   watchWs.connect();
 }
 

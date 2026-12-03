@@ -37,8 +37,13 @@ export function assistEndReasonKey(reason) {
 }
 
 const POLL_INTERVAL_MS = 2000;
-// 重连退避照 useAliangChat.ensureAISocket 模式:2 次、每次 800ms。
+// 重连退避照 useAliangChat.ensureAISocket 模式:2 次、每次 800ms。预算耗尽后
+// 进入慢速档(30s 间隔,无上限):active 会话进行中观看端与设备之间 >1.6s 的
+// 网络断(Wi-Fi 漫游/NAT 重绑定/隧道抖动)不允许把观看端永久钉死在「已断开」
+// ——预算防风暴,慢速档保活性(审计 major #7;终态语义不动:assist.end +
+// close 1000 仍永不重连)。
 const WS_RECONNECT_DELAYS_MS = [800, 800];
+const WS_RECONNECT_SLOW_MS = 30000;
 // 连接超时保险丝:CONNECTING 永挂不得让 UI 永久「连接中」。
 const WS_CONNECT_TIMEOUT_MS = 10000;
 const WS_FRAME_CAP = 2000;
@@ -249,7 +254,14 @@ function createAssistState() {
   function scheduleReconnect() {
     if (!wsWanted) return;
     if (wsRetries >= WS_RECONNECT_DELAYS_MS.length) {
-      watchStatus.value = 'closed';
+      // 预算耗尽 ≠ 终态:降级到慢速档继续拉(active 态内唯一恢复通道;
+      // 状态迁移(active→ended 等)另有 watch(state)→ensureConnected 兜)。
+      watchStatus.value = 'connecting';
+      clearReconnectTimer();
+      wsReconnectTimer = setTimeout(() => {
+        wsReconnectTimer = null;
+        if (wsWanted) openSocket();
+      }, WS_RECONNECT_SLOW_MS);
       return;
     }
     const delay = WS_RECONNECT_DELAYS_MS[wsRetries];

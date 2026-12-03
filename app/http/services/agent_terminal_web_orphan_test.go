@@ -3,6 +3,7 @@ package services
 import (
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,15 @@ func shrinkWebOrphanDelay(t *testing.T, d time.Duration) {
 // TestWebOrphanCloseKillsAfterDelay 连接退出调度的孤儿到期即杀。占坑根因:
 // PTY 空闲无输出→写失败探测永不触发→旧死 WS 会话占 agentMaxTerminalSessions
 // (全局 4 坑,手机共享)直到 30m idle——刷新恢复壳的并发 create 全撞上限。
+
+// adoptConnForTest 测试助手:模拟「连接 sink 持有会话」的生产提交形态——
+// swapConn(writerMu,只换输出道)+ m.mu 域 publishConnIdentity(身份发布,
+// T2 迁移后身份只经此入口)。
+func adoptConnForTest(s *agentTerminalSession, w agentTerminalWriter, sink any) {
+	s.swapConn(w)
+	s.publishConnIdentity(sink)
+}
+
 func TestWebOrphanCloseKillsAfterDelay(t *testing.T) {
 	shrinkWebOrphanDelay(t, 50*time.Millisecond)
 	m := newAgentTerminalManager()
@@ -31,7 +41,7 @@ func TestWebOrphanCloseKillsAfterDelay(t *testing.T) {
 	m.mu.Lock()
 	m.sessions["t-orphan"] = live
 	m.mu.Unlock()
-	live.swapConn(frameSink(&framesOwn), "connA") // 同连接身份:liveSink==from
+	adoptConnForTest(live, frameSink(&framesOwn), "connA") // 同连接身份:liveSink==from
 
 	m.ScheduleWebOrphanClose("t-orphan", "connA")
 
@@ -137,18 +147,36 @@ func TestCreateReapsOrphansOnLimit(t *testing.T) {
 		m.sessions[id] = s
 		m.mu.Unlock()
 	}
-	m.ScheduleWebOrphanClose("occ-1", "old-a")
-	m.ScheduleWebOrphanClose("occ-2", "old-b")
+	// 盖戳现凭身份(liveSink==from,B2):先按生产形态换道挂连接身份再调度。
+	// sink 与 create 的 writeJSON 都可能在引擎 goroutine 上异步写,收集器
+	// 必须 mutex 化(race 实证:裸 slice append 并发撕)。
+	var occMu sync.Mutex
+	safeOccSink := func(payload interface{}) error {
+		occMu.Lock()
+		defer occMu.Unlock()
+		return nil
+	}
+	m.mu.Lock()
+	adoptConnForTest(m.sessions["occ-1"], safeOccSink, "conn-a")
+	adoptConnForTest(m.sessions["occ-2"], safeOccSink, "conn-b")
+	m.mu.Unlock()
+	m.ScheduleWebOrphanClose("occ-1", "conn-a")
+	m.ScheduleWebOrphanClose("occ-2", "conn-b")
 
 	m.startProcess = func(sessionID string, shell string, cwd string, rows int, cols int) (*agentTerminalSession, []io.Reader, error) {
 		s := newAttachTestSession(sessionID, newTerminalRingBuffer(4096))
 		return s, nil, nil
 	}
 
+	// frames 由 waitTerminal goroutine 异步写(exit 帧),主 goroutine 在
+	// create 返回后读取——race 实证;mutex 化收集器(与上方 safeOccSink 同因)。
+	var occMu2 sync.Mutex
 	var frames []map[string]interface{}
 	writeJSON := func(payload interface{}) error {
 		if f, ok := payload.(map[string]interface{}); ok {
+			occMu2.Lock()
 			frames = append(frames, f)
+			occMu2.Unlock()
 		}
 		return nil
 	}
@@ -173,6 +201,8 @@ func TestCreateReapsOrphansOnLimit(t *testing.T) {
 		t.Fatalf("orphanTimers must be empty after reap, left=%d", timersLeft)
 	}
 	created := false
+	occMu2.Lock()
+	defer occMu2.Unlock()
 	for _, f := range frames {
 		if f["type"] == models.AgentEventTerminalCreated && f["session_id"] == "occ-5" {
 			created = true
@@ -337,13 +367,17 @@ func TestWebOrphanCallbackSparesReattachedSession(t *testing.T) {
 	m.mu.Lock()
 	stampZero := live.detachedAt.IsZero()
 	m.mu.Unlock()
-	t.Logf("DEBUG after attachLive: stampZero=%v", stampZero)
-	// 旧连接的清理迟到:重 arm——新语义下不得重打戳
-	m.ScheduleWebOrphanClose("t-orphan-reattach", "old-conn") // 迟到的旧连接清理:身份已让位
+	if !stampZero {
+		t.Fatal("attachLive 后戳应已清零")
+	}
+	// 旧连接的清理迟到:重 arm——身份已让位(liveSink=new-conn),不得重打戳
+	m.ScheduleWebOrphanClose("t-orphan-reattach", "old-conn") // 迟到的旧连接清理
 	m.mu.Lock()
 	stampZero2 := live.detachedAt.IsZero()
 	m.mu.Unlock()
-	t.Logf("DEBUG after stale re-arm: stampZero=%v", stampZero2)
+	if !stampZero2 {
+		t.Fatal("迟到的旧连接重 arm 不得重打 detached 戳(审计补扫 major:迟到重 arm)")
+	}
 
 	time.Sleep(3 * agentWebOrphanCloseDelay)
 	m.mu.Lock()
@@ -367,8 +401,12 @@ func TestReapSkipsAttachedSession(t *testing.T) {
 	m.sessions["t-reap-orphan"] = orphan
 	m.sessions["t-reap-attached"] = attached
 	m.mu.Unlock()
-	m.ScheduleWebOrphanClose("t-reap-orphan", orphan.writeViaLive)
-	m.ScheduleWebOrphanClose("t-reap-attached", attached.writeViaLive)
+	// 盖戳现凭身份(liveSink==from):两个会话先按生产形态换道挂连接身份,
+	// 调度时同步段才能盖上 detached 戳(手动 newAttachTestSession 不设身份)。
+	adoptConnForTest(orphan, frameSink(&[]map[string]interface{}{}), "connO")
+	adoptConnForTest(attached, frameSink(&[]map[string]interface{}{}), "connA")
+	m.ScheduleWebOrphanClose("t-reap-orphan", "connO")
+	m.ScheduleWebOrphanClose("t-reap-attached", "connA")
 	// attached 被重附着:清戳(attachLive 同锁语义)
 	m.mu.Lock()
 	attached.detachedAt = time.Time{}

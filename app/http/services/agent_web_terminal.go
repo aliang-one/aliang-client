@@ -461,10 +461,10 @@ func (s *AgentService) DispatchTerminalFrame(msg map[string]interface{}, writeJS
 			_ = writeJSON(agentTerminalErrorPayload(remoteString(msg, "session_id"), errors.New("remote terminal is disabled for this device")))
 			return
 		}
-		release := s.terminal.beginCreate(remoteString(msg, "session_id"))
+		release, createGen := s.terminal.beginCreate(remoteString(msg, "session_id"))
 		safeGo("terminal.create", func() {
 			defer release()
-			s.terminal.createWithSink(msg, writeJSON, connSink)
+			s.terminal.createWithSink(msg, writeJSON, connSink, createGen)
 		})
 	case models.AgentEventTerminalInput:
 		if !enabled() {

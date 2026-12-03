@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"aliang.one/nursorgate/app/http/models"
 )
 
 // TestAgentServiceShutdownKillsManagedChild 锁死 RUN-03:agent 进程退出前
@@ -97,4 +99,102 @@ func processAlive(pid int) bool {
 	out, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	stat := strings.TrimSpace(string(out))
 	return !strings.HasPrefix(stat, "Z")
+}
+
+// ——— T4:进程 Shutdown 的 assist 终局(审计 major:退出链不落终态/零上行/
+// 不收观看扇出)—— ——
+
+// TestShutdownEndsActiveAssistAndNotifiesViews active 会话:Shutdown 落
+// device_restart 终态+杀 PTY+观看端收 assist.end+上行同帧。
+func TestShutdownEndsActiveAssistAndNotifiesViews(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	sid, err := h.svc.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+	probe := &assistViewProbe{}
+	h.svc.assist.RegisterViewSink(sid, "view-shutdown", probe.fan)
+
+	h.svc.Shutdown()
+
+	if snap := h.svc.assist.Snapshot(); snap.State != "ended" || snap.EndReason != AssistEndDeviceRestart {
+		t.Fatalf("shutdown must land ended/device_restart, got %+v", snap)
+	}
+	if _, ok := probe.endFrame(); !ok {
+		t.Fatalf("view sink must receive assist.end on shutdown, got %v", probe.frames)
+	}
+	if end, ok := probe.endFrame(); ok && end["reason"] != string(AssistEndDeviceRestart) {
+		t.Fatalf("assist.end reason = %v, want device_restart", end["reason"])
+	}
+	found := false
+	for _, f := range h.upOfTypes(models.AgentEventAssistEnd) {
+		if f["session_id"] == sid && f["reason"] == string(AssistEndDeviceRestart) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("uplink must carry assist.end(device_restart), got %v", h.upOfTypes(models.AgentEventAssistEnd))
+	}
+	// Shutdown 已杀 PTY(EndAndSignal 的 onEnded 联动 assistCloseTerminal);
+	// waiter 放行后 exit 帧可达(幂等覆盖由 closeAll 兜)。
+	h.spawner.releaseExit()
+}
+
+// TestShutdownRequestedAssistEndsWithDeviceRestart requested(未批)会话:
+// Shutdown 同样落 device_restart,上行帧型 assist.end(非 cancel——设备侧
+// 非客户端原因族走 assist.end 分帧规则)。
+func TestShutdownRequestedAssistEndsWithDeviceRestart(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	sid, err := h.svc.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.svc.Shutdown()
+	if snap := h.svc.assist.Snapshot(); snap.State != "ended" || snap.EndReason != AssistEndDeviceRestart {
+		t.Fatalf("shutdown must end the pending session, got %+v", snap)
+	}
+	found := false
+	for _, f := range h.upOfTypes(models.AgentEventAssistEnd) {
+		if f["session_id"] == sid && f["reason"] == string(AssistEndDeviceRestart) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pending session must uplink assist.end(device_restart), got %v", h.upOfTypes(models.AgentEventAssistEnd))
+	}
+}
+
+// TestShutdownIdleAssistSilentAndDrainsGhostViews idle(无会话):上行无帧
+ // (EndAndSignal 幂等吞)+ DrainViewsForShutdown 收幽灵观看桶;二次 Shutdown
+// 幂等不 panic。
+func TestShutdownIdleAssistSilentAndDrainsGhostViews(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	probe := &assistViewProbe{}
+	h.svc.assist.RegisterViewSink("ghost-sid", "view-ghost", probe.fan)
+
+	upBefore := len(h.upSnapshot())
+	h.svc.Shutdown()
+	if _, ok := probe.endFrame(); !ok {
+		t.Fatal("ghost view sink must receive assist.end via DrainViewsForShutdown")
+	}
+	for _, f := range h.upOfTypes(models.AgentEventAssistEnd) {
+		if f["session_id"] == "ghost-sid" {
+			t.Fatalf("idle shutdown must not uplink assist.end for a ghost session, got %v", f)
+		}
+	}
+	if len(h.upSnapshot()) != upBefore {
+		t.Fatalf("idle shutdown must not uplink any assist frames, before=%d after=%d", upBefore, len(h.upSnapshot()))
+	}
+	h.svc.Shutdown() // 幂等:不 panic、不重复帧
+	if n := probe.count(); n > 1 {
+		t.Fatalf("second shutdown must not re-notify the drained sink, got %d frames", n)
+	}
 }

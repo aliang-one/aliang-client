@@ -25,6 +25,12 @@ import (
 // byte count only — never the data itself.
 const agentTerminalSlowWriteLogThreshold = 20 * time.Millisecond
 
+// agentTerminalInputWriteTimeout bounds the PTY stdin write: past it the child
+// is assumed wedged (not consuming stdin) and the session is killed to unblock
+// the remote-WS read loop (audit major #5: unbounded io.WriteString could pin
+// the whole downlink frame processing indefinitely).
+var agentTerminalInputWriteTimeout = 5 * time.Second
+
 // errPTYUnsupported is returned by startAgentPTY when the current platform cannot
 // allocate a real pseudo-terminal. The caller falls back to plain stdin/stdout
 // pipes so terminals still work, albeit without PTY semantics (no TUI, no
@@ -137,6 +143,13 @@ type agentTerminalManager struct {
 	// 断线走 markAllDetached,掉线重连 attach 续屏是特性。
 	orphanTimers map[string]*time.Timer
 
+	// teardownGen 是 teardown 代际围栏(审计 T1:closeAll 与在途 create 竞态
+	// ——create 在 teardown 之后照常注册进 m.sessions,PTY 逃逸收场占坑至
+	// 24h)。closeAll 每次自增(m.mu 域);createWithSink 入口捕获、注册段临界
+	// 区内复核,不符即自杀。注册段「复核+插入」与 closeAll「自增+清空」同锁
+	// 单临界区,仅两种全序,微窗为零。
+	teardownGen uint64
+
 	startProcess agentTerminalProcessStarter
 }
 
@@ -188,20 +201,35 @@ type agentTerminalSession struct {
 	// liveSink 是可比较的连接身份(*webTerminalConnSink 指针,func 不可比较
 	// 故分立存储):孤儿回收回调凭 liveSink==from 判定「arm 这条请求的连接
 	// 是否仍是当前附着连接」,旧连接迟到的清理据此免杀重附着会话。nil=无身份
-	// (手机腿 create 不传),nil!=任何非 nil from→回调恒 skip(手机腿不进
-	// 网页孤儿链,语义自洽)。
+	// (手机腿 create 不传)或已被孤儿定时器认领(回调 kill 前置 nil,后续迟到
+	// 盖戳/重复定时器不再染指)。锁域=m.mu(T2 迁移):写点仅三处——attachLive
+	// 提交段、createWithSink 注册段、回调认领;读点仅盖戳身份闸与回调判定。
+	// 与 liveWriter(writerMu 域,每帧读的性能路径)分立存储、零嵌套。
 	liveSink any
 }
 
-// swapConn 换道:attachLive 把输出道与新连接身份一并写入。
-func (s *agentTerminalSession) swapConn(w agentTerminalWriter, sink any) {
+// swapConn 换道:只换输出道(liveWriter,writerMu 域)。连接身份(liveSink)
+// 的发布已迁入 attachLive/createWithSink 的 m.mu 提交临界区(T2:身份与
+// 「清戳/回臂时钟」同锁同段提交,关掉「解锁→swapConn」微窗;回调与盖戳闸
+// 的读侧同在 m.mu 域,跨锁竞争根除)。
+func (s *agentTerminalSession) swapConn(w agentTerminalWriter) {
 	if s == nil {
 		return
 	}
 	s.writerMu.Lock()
 	s.liveWriter = w
-	s.liveSink = sink
 	s.writerMu.Unlock()
+}
+
+// publishConnIdentity 在 m.mu 域发布连接身份(唯一合法入口):attachLive 提交
+// 段与 createWithSink 注册段调用。nil sink(手机/assist 腿)照常发布——nil!
+// 任何非 nil from,盖戳闸与回调判定天然 skip。
+func (s *agentTerminalSession) publishConnIdentity(sink any) {
+	if s == nil {
+		return
+	}
+	// 调用方须持 m.mu;字段读写全在 m.mu 域(见 liveSink 字段注释)。
+	s.liveSink = sink
 }
 
 // writeViaLive 是 copy/wait 循环持有的间接写入口:每帧取当前附着连接。
@@ -255,20 +283,27 @@ var agentTerminalCreateWaitTimeout = 2 * time.Second
 // terminal.input finds nothing to wait for. Returns the release func the
 // caller MUST invoke when the create attempt finishes. Idempotent: a duplicate
 // create shares the in-flight marker and its release is a no-op.
-func (m *agentTerminalManager) beginCreate(sessionID string) func() {
+// beginCreate 登记 in-flight create 并返回 (release, teardownGen)。gen 在
+// 本同步段(m.mu 域)捕获——beginCreate 与 closeAll 必有先后(同锁),捕获
+// 先于 closeAll 才可能落地;safeGo 异步段晚于 closeAll 起跑时 gen 已变,
+// advisory/注册段围栏据此拦截(T1:修「入口捕获晚于 teardown 看不见」的窗)。
+// 空会话 id / 重复登记的退化路径返回 (no-op, 当前 gen)。
+func (m *agentTerminalManager) beginCreate(sessionID string) (func(), uint64) {
 	if sessionID == "" {
-		return func() {}
+		gen := m.currentTeardownGen()
+		return func() {}, gen
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	gen := m.teardownGen
 	if ch, ok := m.creating[sessionID]; ok {
 		_ = ch
-		return func() {}
+		return func() {}, gen
 	}
 	ch := make(chan struct{})
 	m.creating[sessionID] = ch
 	var closeOnce sync.Once
-	return func() {
+	release := func() {
 		m.mu.Lock()
 		if m.creating[sessionID] == ch {
 			delete(m.creating, sessionID)
@@ -276,6 +311,7 @@ func (m *agentTerminalManager) beginCreate(sessionID string) func() {
 		m.mu.Unlock()
 		closeOnce.Do(func() { close(ch) })
 	}
+	return release, gen
 }
 
 // waitForCreate reports whether an in-flight create for sessionID settled
@@ -295,13 +331,22 @@ func (m *agentTerminalManager) waitForCreate(sessionID string, timeout time.Dura
 	}
 }
 
-// create 是 createWithSink 的两参壳(nil sink):既有 57 处测试调用点的兼容
-// 面。生产路径(DispatchTerminalFrame)恒走 createWithSink 带连接身份。
-func (m *agentTerminalManager) create(msg map[string]interface{}, writeJSON agentTerminalWriter) {
-	m.createWithSink(msg, writeJSON, nil)
+// currentTeardownGen 读当前 teardown 代际(锁内快照)。
+func (m *agentTerminalManager) currentTeardownGen() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.teardownGen
 }
 
-func (m *agentTerminalManager) createWithSink(msg map[string]interface{}, writeJSON agentTerminalWriter, connSink any) {
+// create 是 createWithSink 的两参壳(nil sink):既有 57 处测试调用点的兼容
+// 面。genAtEntry 当下捕获——此壳不与 beginCreate 配对(无 creating 登记),
+// 围栏语义退化为「捕获后 teardown 则拒绝」,安全保守。生产路径
+// (DispatchTerminalFrame)经 beginCreate 捕获(与 closeAll 同锁域有序)。
+func (m *agentTerminalManager) create(msg map[string]interface{}, writeJSON agentTerminalWriter) {
+	m.createWithSink(msg, writeJSON, nil, m.currentTeardownGen())
+}
+
+func (m *agentTerminalManager) createWithSink(msg map[string]interface{}, writeJSON agentTerminalWriter, connSink any, genAtEntry uint64) {
 	if writeJSON == nil {
 		return
 	}
@@ -364,6 +409,15 @@ func (m *agentTerminalManager) createWithSink(msg map[string]interface{}, writeJ
 		}
 	}
 
+	// advisory 复核(T1):teardown 已发生在捕获之后时,不起注定失败的 PTY。
+	m.mu.Lock()
+	if m.teardownGen != genAtEntry {
+		m.mu.Unlock()
+		_ = writeJSON(agentTerminalErrorPayload(sessionID, errors.New("terminal create aborted: device teardown")))
+		return
+	}
+	m.mu.Unlock()
+
 	session, readers, err := m.startProcess(sessionID, shell, cwd, rows, cols)
 	if err != nil {
 		_ = writeJSON(agentTerminalErrorPayload(sessionID, err))
@@ -371,6 +425,16 @@ func (m *agentTerminalManager) createWithSink(msg map[string]interface{}, writeJ
 	}
 
 	m.mu.Lock()
+	// 围栏复核(T1,必须最先):与 closeAll 的「自增+清空」同锁单临界区,只有
+	// 两种全序——本段先跑:会话入表,随后 closeAll 快照必含它(既有正确路径);
+	// closeAll 先跑:代际不符→自杀。copy/wait/idle 三 goroutine 在注册成功
+	// 之后才启动,围栏失败路径不经过,零 goroutine 泄漏。
+	if m.teardownGen != genAtEntry {
+		m.mu.Unlock()
+		session.kill()
+		_ = writeJSON(agentTerminalErrorPayload(sessionID, errors.New("terminal create aborted: device teardown")))
+		return
+	}
 	if existing := m.sessions[sessionID]; existing != nil {
 		m.mu.Unlock()
 		session.kill()
@@ -391,6 +455,9 @@ func (m *agentTerminalManager) createWithSink(msg map[string]interface{}, writeJ
 		t.Stop()
 		delete(m.orphanTimers, sessionID)
 	}
+	// 首任连接身份发布(T2):与注册同锁同段提交,回调/盖戳闸读侧(m.mu)所见
+	// 身份从不落后于注册事实。
+	session.publishConnIdentity(connSink)
 	m.mu.Unlock()
 
 	_ = writeJSON(map[string]interface{}{
@@ -407,7 +474,7 @@ func (m *agentTerminalManager) createWithSink(msg map[string]interface{}, writeJ
 	// 输出道换层(会话保活主断链修复):copy/wait 循环持有 writeViaLive 间接
 	// 闭包而非本连接 writeJSON——此后任何 attachLive 都能把活输出换道到新连接;
 	// watchTerminalIdle 的杀会话帧同样走间接层(exit 事件必须到达当前附着连接)
-	session.swapConn(writeJSON, connSink)
+	session.swapConn(writeJSON)
 	for _, reader := range readers {
 		go m.copyTerminalOutput(sessionID, reader, session.writeViaLive)
 	}
@@ -438,6 +505,10 @@ func (m *agentTerminalManager) attachLive(sessionID string, rows, cols int, atta
 			t.Stop()
 			delete(m.orphanTimers, sessionID)
 		}
+		// 连接身份发布(T2):与「清戳/回臂时钟」同锁同段提交——回调在提交前
+		// 抢到 m.mu 读到旧身份=会话确实是旧连接的孤儿(杀之正确);提交后读到
+		// 新身份=skip。「解锁→swapConn」微窗由此关死。
+		session.publishConnIdentity(connSink)
 	}
 	m.mu.Unlock()
 	if session == nil {
@@ -445,9 +516,8 @@ func (m *agentTerminalManager) attachLive(sessionID string, rows, cols int, atta
 	}
 	// 输出道换道(会话保活主断链修复):replay 之后活输出必须汇到本连接——
 	// copy/wait 循环持有 writeViaLive 间接层,这里换道即生效。必须在 sendReplay
-	// 之前换,replay 与首批活输出才不会分叉到两条连接。connSink=本连接身份,
-	// 孤儿回收归属判定依据。
-	session.swapConn(writeJSON, connSink)
+	// 之前换,replay 与首批活输出才不会分叉到两条连接。
+	session.swapConn(writeJSON)
 	if session == nil {
 		return false
 	}
@@ -761,8 +831,29 @@ func (m *agentTerminalManager) write(msg map[string]interface{}, writeJSON agent
 	}
 	m.touchInput(sessionID)
 	writeStart := time.Now()
-	if _, err := io.WriteString(session.input, data); err != nil {
-		_ = writeJSON(agentTerminalErrorPayload(sessionID, err))
+	// 写入异步化+期限(审计 major #5):PTY master 缓冲写满(子进程不消费,
+	// 如 `sleep 600` 前台粘贴大段文本)时 io.WriteString 可无限期阻塞——本
+	// 函数内联跑在远端 WS 读循环上,背压会焊死整个下行帧处理(设备变「活着
+	// 的聋子」:心跳独立 goroutine 照发,assist.end/信令/AI 控制全停)。写
+	// 放后台 goroutine,读循环只等有界窗(仓内 select+After 惯用法,同
+	// waitForCreate);超时判背压病态,kill 会话自保——kill 语义下后台写与
+	// 后续帧不交错(管道随进程死亡关闭),admin 收 terminal.exit。正常完成
+	// 或写错误都快速返回,慢写日志阈值语义不变(只记日志不兜底)。
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(session.input, data)
+		writeDone <- err
+	}()
+	var werr error
+	select {
+	case werr = <-writeDone:
+	case <-time.After(agentTerminalInputWriteTimeout):
+		logger.Warn(fmt.Sprintf("[AGENT-BOOT] terminal_input write timeout kill session_id=%s wait_ms=%d", sessionID, agentTerminalInputWriteTimeout.Milliseconds()))
+		session.kill()
+		return
+	}
+	if werr != nil {
+		_ = writeJSON(agentTerminalErrorPayload(sessionID, werr))
 		return
 	}
 	// Content-free timing (bytes count only, never the data itself): a slow
@@ -886,6 +977,9 @@ func (m *agentTerminalManager) quotaResolved(msg map[string]interface{}, writeJS
 
 func (m *agentTerminalManager) closeAll() {
 	m.mu.Lock()
+	// teardown 代际自增(T1):让「teardown 之后才落地」的在途 create 在注册
+	// 段围栏处自杀,不再逃逸收场。
+	m.teardownGen++
 	sessions := make([]*agentTerminalSession, 0, len(m.sessions))
 	for _, session := range m.sessions {
 		sessions = append(sessions, session)
@@ -928,7 +1022,12 @@ func (m *agentTerminalManager) ScheduleWebOrphanClose(sessionID string, from any
 	}
 	m.mu.Lock()
 	session := m.sessions[sessionID]
-	if session != nil && session.detachedAt.IsZero() {
+	// 盖戳须凭身份(与回调 :946 mine 判据同源):旧连接迟到的清理跑在新连接
+	// attachLive 清戳之后时,同步段若只看 detachedAt.IsZero() 会把刚清的戳
+	// 重新盖上(本函数旧注释「must NOT undo」的语义只在回调侧执行过)——
+	// liveSink 已换道 = 身份让位,不得盖。手机腿/assist 腿 from=nil 由入口
+	// 守卫拦,不进本段。
+	if session != nil && session.detachedAt.IsZero() && session.liveSink == from {
 		// WS dropped = lost its attached client (normal first drop — stamp it;
 		// re-attached sessions carry a cleared stamp which this must NOT undo).
 		session.detachedAt = time.Now()
@@ -937,19 +1036,31 @@ func (m *agentTerminalManager) ScheduleWebOrphanClose(sessionID string, from any
 		old.Stop()
 	}
 	m.orphanTimers[sessionID] = time.AfterFunc(agentWebOrphanCloseDelay, func() {
-		// Drop our entry first: a fresh create reusing this id between now and
-		// the kill must not be mistaken for the orphan (create also clears the
-		// entry under the lock, so whoever wins the race, the entry is gone).
-		m.mu.Lock()
-		delete(m.orphanTimers, sessionID)
-		s := m.sessions[sessionID]
-		mine := s != nil && s.liveSink == from
-		m.mu.Unlock()
-		if mine {
-			s.kill()
-		}
+		m.fireWebOrphanCloseTimer(sessionID, from)
 	})
 	m.mu.Unlock()
+}
+
+// fireWebOrphanCloseTimer 孤儿定时器到期处置(T2 重构出闭包体,测试可直呼):
+// 判定与认领合一——同一 m.mu 临界区内判定归属并置 nil(认领),kill 锁外。
+// 认领保证:kill 执行前迟到的 ScheduleWebOrphanClose 盖戳(身份不符)与重复
+// 定时器不再染指垂死会话。判定后→kill 前的调度残窗(重附恰在此刻提交)与
+// watchTerminalIdle 既有接受残窗同族同待遇(30m 定时器 vs 人类操作,纳秒级)。
+func (m *agentTerminalManager) fireWebOrphanCloseTimer(sessionID string, from any) {
+	// Drop our entry first: a fresh create reusing this id between now and
+	// the kill must not be mistaken for the orphan (create also clears the
+	// entry under the lock, so whoever wins the race, the entry is gone).
+	m.mu.Lock()
+	delete(m.orphanTimers, sessionID)
+	s := m.sessions[sessionID]
+	mine := s != nil && s.liveSink == from
+	if mine {
+		s.liveSink = nil // 认领:身份退位,迟到盖戳/重复定时器从此失配
+	}
+	m.mu.Unlock()
+	if mine {
+		s.kill()
+	}
 }
 
 // reapWebOrphansNow synchronously reaps every armed web-orphan timer (kill +
@@ -1021,6 +1132,15 @@ func (m *agentTerminalManager) markAllDetached() {
 	defer m.mu.Unlock()
 	for _, session := range m.sessions {
 		if session == nil {
+			continue
+		}
+		// assist 前缀会话终身免戳:assist 腿无 attach 语义(输出道是会话专属
+		// composite writer,帧级经 assistFrameWriter 重解析,无连接可换道),
+		// 戳对它只有害——盖上后 detached-idle 30m 分支会在 admin 静默观看/
+		// 敲键等待时杀掉会话,而 attachLive(唯一清戳点)永不属于 assist 腿
+		// (审计 major #3:一次 remote-WS 眨眼即落入 30m 回收类)。agent_restart
+		// 等真收场场景走 closeAll 全杀,不依赖戳。
+		if strings.HasPrefix(session.id, assistIDPrefix) {
 			continue
 		}
 		session.detachedAt = now

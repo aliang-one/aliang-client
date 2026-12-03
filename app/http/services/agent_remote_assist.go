@@ -103,6 +103,9 @@ type remoteAssistManager struct {
 	// 会话 id → viewID(连接身份) → 扇出函数。与 m.mu 分锁——扇出在 PTY 输出
 	// 复制循环上调用,不得与状态迁移锁互相牵制。
 	viewsMu sync.Mutex
+
+	// sweepStop 周期驱动器的停机 chan(startSweep 建,stopSweep 关;nil=未启)。
+	sweepStop chan struct{}
 	views   map[string]map[string]assistViewFan
 }
 
@@ -424,14 +427,58 @@ func (m *remoteAssistManager) CloudEnd(sessionID string, reason assistEndReason)
 }
 
 // Sweep 收敛时间驱动的终态:pending 5 分钟未审批过期,active 超 2 小时上限。
-// 由 Snapshot 懒扫驱动(网络层亦可周期调用,Task 4 定)。懒扫落终态同样触发
-// 终态钩子(Task 5 的时长上限关终端依赖它),故 Snapshot/Sweep/AdvanceClock
-// 三个收敛入口解锁后统一 runPendingHooks。
+// 生产由 startSweep 的周期 ticker 驱动(Snapshot 懒扫仍是兜底读路径:观看 WS
+// 建连/代理探针/四端点应答)。懒扫落终态同样触发终态钩子(Task 5 的时长上限
+// 关终端依赖它),故 Snapshot/Sweep/AdvanceClock 三个收敛入口解锁后统一
+// runPendingHooks。
 func (m *remoteAssistManager) Sweep() {
 	m.mu.Lock()
 	m.sweepLocked()
 	m.mu.Unlock()
 	m.runPendingHooks()
+}
+
+// assistSweepInterval 周期 Sweep 的旋钮(atomicDuration 同 agentRemotePingInterval
+// 族):1min 对齐 agentTerminalIdleWatchInterval——时间终态(2h/5min)的容忍
+// 粒度本就是分钟级;测试可 Store 缩短驱动真实 goroutine 路径。
+var assistSweepInterval = newDurationAtom(time.Minute)
+
+// startSweep 生产周期驱动器(审计 major #1:此前 Sweep 全仓零调用,时间终态
+// 在纯终端腿流量形态下永不收敛,2h 授权上限静默失效)。照 webTerminalVault
+// startSweep 惯例:NewAgentService 构造期启,测试 harness 不调=零 goroutine。
+func (m *remoteAssistManager) startSweep() {
+	m.mu.Lock()
+	if m.sweepStop != nil {
+		m.mu.Unlock()
+		return // 已启:重复 start 不叠 goroutine
+	}
+	m.sweepStop = make(chan struct{})
+	stop := m.sweepStop
+	m.mu.Unlock()
+	safeGo("assist.sweep", func() {
+		ticker := time.NewTicker(assistSweepInterval.Load())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				m.Sweep()
+			case <-stop:
+				return
+			}
+		}
+	})
+}
+
+// stopSweep 停周期驱动器(nil-safe;测试 Cleanup 在摘上行缝之前调——sweep
+// 触发的终态钩子会走 composite writer,摘缝后触发将回落共享服务构造)。
+func (m *remoteAssistManager) stopSweep() {
+	m.mu.Lock()
+	ch := m.sweepStop
+	m.sweepStop = nil
+	m.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
 }
 
 // sweepLocked 前提:持锁,且 requested/active 分支必有活跃会话(stateLocked
@@ -790,6 +837,23 @@ func (m *remoteAssistManager) notifyAndClearViews(sid string, frame map[string]i
 	return notified
 }
 
+// DrainViewsForShutdown 进程退出兜底(T4):正常路径 assistOnEnded 已把桶
+// 清空,此处只收 handler「register-vs-end 复检」竞态的漏网残留桶——观看 WS
+// 注册晚于 notifyAndClearViews 且复检窗口恰逢终态落定时,连接收不到 assist.end
+// 只能等 90s 读窗收尸;进程退出场景下给它们补发终帧让观看页立即收摊。幂等:
+// 桶空即 no-op(含全空)。
+func (m *remoteAssistManager) DrainViewsForShutdown() {
+	m.viewsMu.Lock()
+	sids := make([]string, 0, len(m.views))
+	for sid := range m.views {
+		sids = append(sids, sid)
+	}
+	m.viewsMu.Unlock()
+	for _, sid := range sids {
+		m.notifyAndClearViews(sid, assistEndFrame(sid, AssistEndDeviceRestart))
+	}
+}
+
 // fanOneView 投递单路观看端:错误与 panic 都按失败计(仅日志,不阻断他路;
 // panic 不 recover 即顺 Go 语义杀全进程,带走所有活 PTY)。
 func (m *remoteAssistManager) fanOneView(sid, viewID string, fn assistViewFan, frame map[string]interface{}, failLog string) (err error) {
@@ -939,11 +1003,31 @@ func (s *AgentService) assistOnActivated(sessionID string) {
 	// 一会话竞态由 close 路径的 waitForCreate 兜(见 assistCloseTerminal)。
 	// 审计(plan Task 11:PTY 生命周期留痕;放 headroom 闸后=只记真建):
 	s.RemoteAssistAudit("terminal.create", fmt.Sprintf("session=%s", sessionID))
-	release := s.terminal.beginCreate(sessionID)
+	release, createGen := s.terminal.beginCreate(sessionID)
 	safeGo("assist.terminal.create", func() {
 		defer release()
-		s.terminal.createWithSink(msg, s.assistTerminalCompositeWriter(sessionID), nil)
+		s.terminal.createWithSink(msg, s.assistTerminalCompositeWriter(sessionID), nil, createGen)
+		// 落地后确认(T3 TOCTOU):入口复检(:上方 isActiveSession)通过后、
+		// beginCreate 之前,终态钩子可整体跑完(E 臂的 assistCloseTerminal
+		// 只等 creating 表已有条目,本会话条目尚未登记→get==nil skip)——
+		// create 照常落地成孤儿。确认点在落地之后,任何先于它的终态可见。
+		// 与 T1 teardown 围栏正交叠加:围栏失败→未注册→确认 get==nil skip。
+		s.confirmAssistCreateAlive(sessionID)
 	})
+}
+
+// confirmAssistCreateAlive 落地后确认(创建路径最后一步):会话在 create 期间
+// 已终态(批准/过期边界竞态)即杀刚落地的 PTY。三向交错收敛:
+// ①E 全部先完成→确认见 ended→kill;
+// ②E 的 finishLocked 晚于确认→E 的 assistCloseTerminal 等 creating 条目
+//  (release 在确认之后才跑),条目清空后 get!=nil→kill(若确认已 kill,则
+//  waitTerminal 已删表,get==nil→skip)——两向都单次收敛,assistKillTerminal
+//  的 get 闸保证不重复发 close/exit 帧,session.kill 幂等兜底;
+// ③E 完成于入口复检之前→复检 false,不 beginCreate(既有防线)。
+func (s *AgentService) confirmAssistCreateAlive(sid string) {
+	if s.assist != nil && !s.assist.isActiveSession(sid) {
+		s.assistKillTerminal(sid)
+	}
 }
 
 // assistOnEnded 终态联动(状态机锁外投递):关协助 PTY(创建在途也兜住)+

@@ -59,10 +59,10 @@ vi.mock('rrweb', () => {
           style: {},
           setAttribute(k, v) { this.attrs[k] = v; },
         };
-        this.wrapper = { style: {} };
+        this.wrapper = document.createElement('div');
         mocks.replayers.push(this);
       }
-      startLive() { this.liveStarted = true; }
+      startLive(ts) { this.liveStarted = true; this.liveBaseline = ts; }
       addEvent(ev) { this.added.push(ev); }
       destroy() { this.destroyed = true; }
     },

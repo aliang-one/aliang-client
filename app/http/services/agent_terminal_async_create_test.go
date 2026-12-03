@@ -37,7 +37,7 @@ func TestSafeGoRecoversPanic(t *testing.T) {
 
 func TestBeginCreateRegistersSynchronously(t *testing.T) {
 	m := newAgentTerminalManager()
-	release := m.beginCreate("t-reg")
+	release, _ := m.beginCreate("t-reg")
 	// 读循环派发点同步登记:creating 表立即可见,不依赖 goroutine 调度时机。
 	m.mu.Lock()
 	_, registered := m.creating["t-reg"]
@@ -81,7 +81,7 @@ func TestWriteWaitsForInFlightCreate(t *testing.T) {
 	setAgentAuthorizedExecutionDirectoriesCache([]string{cwd})
 
 	// 复刻 ws 派发点:同步 beginCreate,create 稍后在 goroutine 里跑。
-	release := m.beginCreate("t-race")
+	release, _ := m.beginCreate("t-race")
 	created := make(chan struct{})
 	go func() {
 		defer close(created)
@@ -133,7 +133,7 @@ func TestWriteErrorsWhenCreateNeverLands(t *testing.T) {
 
 	// 在途 create 永不落地(派发后 goroutine 死亡等极端情形):write 在
 	// 超时后回到既有 not found 语义,不能永久阻塞读循环。
-	release := m.beginCreate("t-stuck")
+	release, _ := m.beginCreate("t-stuck")
 	_ = release
 	start := time.Now()
 	m.write(map[string]interface{}{"session_id": "t-stuck", "data": "x"}, write)
