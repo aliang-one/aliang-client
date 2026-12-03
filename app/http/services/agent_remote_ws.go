@@ -72,7 +72,9 @@ func (s *AgentService) ScheduleBootReconnectFallback() {
 			return
 		}
 		logger.Info("[AGENT-BOOT] boot_reconnect_fallback firing (no session-owner sync received)")
-		if err := s.EnsureRemoteConnection(); err != nil {
+		// 凭据是进程内存态,user-agent 单独重启后为空——先向 core 要一次
+		// (IPC sync_agent_auth),再连。见 requestCoreAuthSyncBoot。
+		if err := s.ensureRemoteConnectionWithBootAuthSync(); err != nil {
 			logger.Warn(fmt.Sprintf("[AGENT-BOOT] boot_reconnect_fallback failed: %v", err))
 		}
 	})
