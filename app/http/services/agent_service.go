@@ -29,6 +29,7 @@ import (
 	"aliang.one/nursorgate/internal/runtimepath"
 	auth "aliang.one/nursorgate/processor/auth"
 	"aliang.one/nursorgate/processor/config"
+	"aliang.one/nursorgate/processor/egress"
 	"github.com/google/shlex"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -335,7 +336,11 @@ func NewAgentService() *AgentService {
 	// 多通道竞速(2026-11-21):进程级单飞;候选<2 空转(存量设备零变化)。
 	config.StartAgentServerRacerOnce()
 	s := &AgentService{
-		client:            &http.Client{Timeout: agentHTTPTimeout},
+		// NET-02 优化 D:agent→服务端的 REST(register/roster/inventory/...)与
+		// 平台自身流量同走出口委托门。此前是裸 http.Client,断公网时连 DNS 都
+		// 解析不了(2026-12-04 真机:WS 经 B 连上了,roster 却 lookup 失败)。
+		// 门关时 platformDialContext 等价 direct,零变化。
+		client:            egress.PlatformClient(agentHTTPTimeout),
 		terminal:          newAgentTerminalManager(),
 		webTerminal:       newWebTerminalVault(),
 		assist:            newRemoteAssistManager(time.Now),
