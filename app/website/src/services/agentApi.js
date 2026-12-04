@@ -196,6 +196,13 @@ export async function getMeshLanPeers() {
   return request('/api/mesh/lan_peers', { method: 'GET' });
 }
 
+// GET /api/mesh/diag：组网诊断聚合（roster/beacon/carriers/last_dial/
+// relay_wired/delegate），只读。NET-09「为什么没用这条路径」的数据面：
+// last_dial 逐载体给出 used/failed/skipped/not_reached/absent 与原因。
+export async function getMeshDiag() {
+  return request('/api/mesh/diag', { method: 'GET' });
+}
+
 // --- 搭桥（NET-02 优化 A）---
 // POST /api/mesh/bridge/apply：本机（C）向候选里的出口设备（B）发起搭桥。
 // approved 时服务端已自动把 B 钉进 peers + next_hop，前端只需刷新状态；
