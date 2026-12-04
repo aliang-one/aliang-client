@@ -521,6 +521,17 @@ func (h *TCPConnectionHandler) handleNonTLS(
 
 	if metadata != nil && metadata.DstIP.IsValid() && !metadata.DstIP.IsUnspecified() &&
 		(IsLoopbackIP(metadata.DstIP) || IsPrivateIP(metadata.DstIP)) {
+		// 私网/回环目标默认直连,但显式 mesh 规则点名该目标时让规则生效:
+		// mesh 转发的目标常是下一跳所在内网的地址,守卫抢在决策前会把
+		// toNode 静默降成直连(NET-03 验收②线上复现——规则编译正常却恒走
+		// RouteDirect)。mesh 是 L4 转发,命中即直接拨出,不 prefetch 不做
+		// 应用层分流(与直连捷径同形态,originConn 裸透传)。
+		if route, _ := h.tlsHandler.DetermineRouteWithContext(metadata); route == RouteToNode {
+			logger.Info(fmt.Sprintf("[MESH] private target %s covered by mesh rule, forwarding via %s",
+				metadata.DestinationAddress(), metadata.Route))
+			remote, dialErr := h.dialByRoute(ctx, metadata, RouteToNode)
+			return remote, originConn, dialErr
+		}
 		metadata.Route = "RouteDirect"
 		remote, dialErr := h.dialDirect(ctx, metadata)
 		return remote, originConn, dialErr
@@ -1479,12 +1490,31 @@ var meshDialCarrierLog = func(msg string) { logger.Info(msg) }
 // 行,由 dialViaMesh 既有 Warn 行携带分桶错误(direct_last_err 含 udp
 // 失败原因,直连载体共桶末次覆盖)。
 func logMeshDialCarrier(connID, deviceID string, trace meshproxy.DialTrace) {
+	if len(trace.Attempts) > 0 {
+		// 轨迹快照存全局最近一次(诊断读面):拨号成功路径才有落点,失败的
+		// 轨迹由 dialViaMesh 的 Warn 行携带——诊断页两条路径都能对上。
+		lastMeshDialAttempts.Store(append([]meshproxy.CarrierAttempt(nil), trace.Attempts...))
+	}
 	msg := fmt.Sprintf("[MESH-OUT] conn_id=%s mesh dial to %s via carrier=%s",
 		connID, deviceID, trace.Used)
 	if trace.UDPErr != nil {
 		msg += fmt.Sprintf(" (udp failed: %v)", trace.UDPErr)
 	}
 	meshDialCarrierLog(msg)
+}
+
+// lastMeshDialAttempts 最近一次 mesh 拨号的逐载体轨迹(NET-09:全局计数桶
+// 只记拨号尝试,答不了「这次为什么没走 piko」)。atomic.Value 恒存
+// []meshproxy.CarrierAttempt 一类型。
+var lastMeshDialAttempts atomic.Value
+
+// LastMeshDialAttempts 最近一次 mesh 拨号的逐载体轨迹(诊断读面)。
+// 无拨号记录=空数组(不冒充 null,与 carriers/stun_servers 同款守卫)。
+func LastMeshDialAttempts() []meshproxy.CarrierAttempt {
+	if v, ok := lastMeshDialAttempts.Load().([]meshproxy.CarrierAttempt); ok {
+		return v
+	}
+	return []meshproxy.CarrierAttempt{}
 }
 
 // dialViaMesh 执行 toNode:<deviceID>[:policy] 决策(错误回源语义,链头就地

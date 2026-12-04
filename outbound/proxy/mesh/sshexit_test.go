@@ -419,6 +419,23 @@ func TestExitClientPikoNotInSliceWhenUnwired(t *testing.T) {
 	}
 }
 
+// assertAttempts 逐载体轨迹断言:顺序/name/status 全等;reason 仅在 want
+// 非空时比对(failed 的 reason 是运行期错误文本,不固定)。
+func assertAttempts(t *testing.T, got, want []CarrierAttempt) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("Attempts = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i].Name != want[i].Name || got[i].Status != want[i].Status {
+			t.Fatalf("Attempts[%d] = %+v, want name=%s status=%s", i, got[i], want[i].Name, want[i].Status)
+		}
+		if want[i].Reason != "" && got[i].Reason != want[i].Reason {
+			t.Fatalf("Attempts[%d].Reason = %q, want %q", i, got[i].Reason, want[i].Reason)
+		}
+	}
+}
+
 // TestExitClientHandshakeDeadline 矩阵 7:对端 accept 后不发 SSH banner,
 // 必须在覆写的握手窗口(300ms)内返回错误——gossh.NewClientConn 不吃
 // ClientConfig.Timeout,deadline 必须手动设置(SPEC §5.1)。
@@ -555,7 +572,33 @@ func TestCarrierBucketAccounting(t *testing.T) {
 	if trace.Used != "lan" {
 		t.Fatalf("trace.Used = %q, want lan", trace.Used)
 	}
+	assertAttempts(t, trace.Attempts, []CarrierAttempt{
+		{Name: "lan", Status: "used"},
+		{Name: "udp", Status: "absent", Reason: "punch not wired"},
+		{Name: "piko", Status: "absent", Reason: "piko not wired"},
+	})
 	wantDelta(t, "lan", delta(mark), bucketDelta{lanOK: 1})
+
+	// 场景 1b:punch 已装配但 LAN 先打通 → udp 标 not_reached(break 后不
+	// 遍历,轨迹必须补位),piko 未装配标 absent。
+	punchClient, err := NewExitClient(PeerSpec{
+		DeviceID: "dev-b",
+		LANAddrs: []string{sshd.Addr()},
+		HostKey:  sshd.HostKeyPinned(),
+	}, keyPEM, "", nil, dialSSHD)
+	if err != nil {
+		t.Fatalf("NewExitClient(punch): %v", err)
+	}
+	conn, trace, err = punchClient.DialContextTraced(self(), &M.Metadata{HostName: "x.com:443"})
+	if err != nil {
+		t.Fatalf("lan+ punch dial: %v", err)
+	}
+	_ = conn.Close()
+	assertAttempts(t, trace.Attempts, []CarrierAttempt{
+		{Name: "lan", Status: "used"},
+		{Name: "udp", Status: "not_reached", Reason: "earlier carrier succeeded"},
+		{Name: "piko", Status: "absent", Reason: "piko not wired"},
+	})
 
 	// 场景 2:udp 载体打通(LAN 空载体不进切片)→ UDPOK+1,UDPErr 零增量。
 	mark = SnapshotCarrierBuckets()
@@ -577,6 +620,11 @@ func TestCarrierBucketAccounting(t *testing.T) {
 	if trace.UDPErr != nil {
 		t.Fatalf("udp 成功路径 trace.UDPErr = %v, want nil", trace.UDPErr)
 	}
+	assertAttempts(t, trace.Attempts, []CarrierAttempt{
+		{Name: "lan", Status: "skipped", Reason: "no lan addrs"},
+		{Name: "udp", Status: "used"},
+		{Name: "piko", Status: "absent", Reason: "piko not wired"},
+	})
 	wantDelta(t, "udp", delta(mark), bucketDelta{udpOK: 1})
 
 	// 场景 3:udp 失败回落 piko → UDPErr+1 与 PikoOK+1 同时发生,DialFail
@@ -603,6 +651,11 @@ func TestCarrierBucketAccounting(t *testing.T) {
 	if !errors.Is(trace.UDPErr, udpFail) {
 		t.Fatalf("trace.UDPErr = %v, want %v", trace.UDPErr, udpFail)
 	}
+	assertAttempts(t, trace.Attempts, []CarrierAttempt{
+		{Name: "lan", Status: "skipped", Reason: "no lan addrs"},
+		{Name: "udp", Status: "failed"},
+		{Name: "piko", Status: "used"},
+	})
 	wantDelta(t, "fallback", delta(mark), bucketDelta{udpErr: 1, pikoOK: 1})
 
 	// 场景 4:全载体失败(LAN refused + udp 错 + piko 错)→ DialFail+1;

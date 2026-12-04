@@ -143,6 +143,11 @@ func (s *AgentService) remoteConnectionLoop() {
 	defer func() { s.remoteLoopExitCleanup(loopExitRecoverable) }()
 
 	handshake401Streak := 0
+	// dialFailStreak 拨号失败连击(ws_url_failed/dial_failed):与握手 401
+	// 分开计数——401 走会话自愈语义,污染同一计数器会让自愈期间的退避
+	// 被无关失败推高。退避形状复用 handshakeRetryDelay(NET-08 ①:此前固定
+	// 2s 重试,服务端不可达期间高频打点+刷屏日志)。
+	dialFailStreak := 0
 	for {
 		identity, shouldRun := s.remoteConnectionSnapshot()
 		if !shouldRun {
@@ -165,7 +170,8 @@ func (s *AgentService) remoteConnectionLoop() {
 		if err != nil {
 			logger.Warn(fmt.Sprintf("[AGENT-BOOT] remote_connection ws_url_failed error=%v", err))
 			s.setRemoteConnectionState(false, "connect_failed", err.Error())
-			time.Sleep(2 * time.Second)
+			dialFailStreak++
+			time.Sleep(handshakeRetryDelay(dialFailStreak))
 			continue
 		}
 
@@ -188,13 +194,15 @@ func (s *AgentService) remoteConnectionLoop() {
 			}
 			logger.Warn(fmt.Sprintf("[AGENT-BOOT] remote_connection dial_failed endpoint=%s error=%v", sanitizeAgentEndpoint(wsURL), err))
 			s.setRemoteConnectionState(false, "connect_failed", err.Error())
-			time.Sleep(2 * time.Second)
+			dialFailStreak++
+			time.Sleep(handshakeRetryDelay(dialFailStreak))
 			continue
 		}
 
 		s.setActiveRemoteConnection(conn)
 		s.setRemoteConnectionState(true, "online", "")
 		handshake401Streak = 0
+		dialFailStreak = 0
 		logger.Info(fmt.Sprintf("[AGENT-BOOT] remote_connection connected endpoint=%s", sanitizeAgentEndpoint(wsURL)))
 
 		if err := s.runRemoteAgentSession(conn, identity.account); err != nil {

@@ -13,6 +13,7 @@ import (
 	"aliang.one/nursorgate/app/mesh/punch"
 	"aliang.one/nursorgate/app/tunnel"
 	"aliang.one/nursorgate/processor/config"
+	tcphandler "aliang.one/nursorgate/processor/tcp"
 )
 
 // MeshDiagHandler 组网诊断读面聚合端点(GET /api/mesh/diag,读面批 Task 5):
@@ -38,6 +39,7 @@ type MeshDiagHandler struct {
 	punchSessions func() services.MeshPunchSessionsSnapshot
 	carriers      func() meshexit.CarrierBucketSnapshot
 	delegate      func() egress.DelegateDiagnostics
+	lastDial      func() []meshexit.CarrierAttempt
 
 	// 运行态真值双缝(D2 假绿治理,与 MeshHandler 同款):Enable/Effective
 	// 是配置推导,下面两缝才是「活着」事实——开关开而 beacon_running=false
@@ -71,6 +73,7 @@ func NewMeshDiagHandler() *MeshDiagHandler {
 		punchSessions: services.MeshPunchSessionsStatus,
 		carriers:      meshexit.SnapshotCarrierBuckets,
 		delegate:      egress.SnapshotDelegateDiagnostics,
+		lastDial:      tcphandler.LastMeshDialAttempts,
 
 		beaconRunning: func() bool {
 			if b := lanbeacon.Default(); b != nil {
@@ -131,6 +134,7 @@ type meshDiagResponse struct {
 
 	Beacon      meshDiagBeaconSection          `json:"beacon"`
 	Carriers    meshexit.CarrierBucketSnapshot `json:"carriers"`
+	LastDial    []meshexit.CarrierAttempt      `json:"last_dial"`
 	Delegate    egress.DelegateDiagnostics     `json:"delegate"`
 	Punch       meshDiagPunchSection           `json:"punch"`
 	StunServers []string                       `json:"stun_servers"`
@@ -177,6 +181,7 @@ func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
 			LANPeers: []lanbeacon.LanPeerCandidate{},
 		},
 		Carriers: meshexit.CarrierBucketSnapshot{},
+		LastDial: []meshexit.CarrierAttempt{},
 		Delegate: egress.DelegateDiagnostics{},
 		Punch: meshDiagPunchSection{
 			Classify: emptyPunchClassify(),
@@ -203,6 +208,9 @@ func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.carriers != nil {
 		resp.Carriers = h.carriers()
+	}
+	if h.lastDial != nil {
+		resp.LastDial = h.lastDial()
 	}
 	if h.delegate != nil {
 		resp.Delegate = h.delegate()

@@ -1009,3 +1009,40 @@ func TestMeshSelfIDSeamConcurrentSetAndRead(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// TestHandleNonTLSPrivateTargetMeshRuleOverridesBypass 私网/回环目标的
+// 直连捷径(handleNonTLS)不得吞掉显式 mesh 规则:决策为 toNode 时放行到
+// 路由执行,否则维持直连捷径。NET-03 验收②线上复现:0.196 规则
+// ip-cidr,172.16.222.1/32,mesh:dev-78671e4e 编译正常却恒走 RouteDirect,
+// 根因即私网守卫抢在决策之前。
+func TestHandleNonTLSPrivateTargetMeshRuleOverridesBypass(t *testing.T) {
+	keyPEM := newMeshDialTestEnv(t)
+	config.SetGlobalConfig(&config.Config{
+		Customer: &config.CustomerConfig{
+			ProxyRules: []string{"ip-cidr,127.0.0.1/32,mesh:dev-b"},
+			Mesh: &config.MeshConfig{PrivateKey: keyPEM, Peers: []config.MeshPeer{
+				{DeviceID: "dev-b", LANAddrs: []string{closedMeshAddr(t)}, HostKey: "SHA256:AAAA"},
+			}},
+			SSHIngress: &config.SSHIngressConfig{Enable: boolPtr(true)},
+		},
+	})
+
+	handler := NewTCPConnectionHandler(NewDefaultProtocolDetector(), NewDefaultTLSHandler(), nil, nil)
+	client, server := net.Pipe()
+	defer client.Close()
+	go func() { _ = client.Close() }() // 无应用数据:prefetch 读 EOF 走非 HTTP 分支
+	md := &M.Metadata{
+		Network:  M.TCP,
+		ConnID:   "private-mesh-test",
+		DstIP:    netip.MustParseAddr("127.0.0.1"),
+		DstPort:  1, // 关闭端口:direct 回落必败,错误信息即路径证据
+		HostName: "127.0.0.1",
+	}
+	_, _, err := handler.handleNonTLS(context.Background(), server, md)
+	if err == nil {
+		t.Fatal("handleNonTLS() error = nil, want mesh 拨出失败+direct 回落失败的聚合错误")
+	}
+	if !strings.Contains(err.Error(), "mesh: dev-b unreachable") {
+		t.Fatalf("error = %v, want 含 %q(证明走的是 toNode 路径而非私网直连捷径)", err, "mesh: dev-b unreachable")
+	}
+}

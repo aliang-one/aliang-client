@@ -150,12 +150,15 @@ jobs:
       # 权威实现;app 是 go:embed 的编译面(缺 dist 会直接编译失败);
       # app/mesh 是组网(搭桥/打洞/信标)的权威实现。显式列目录而非 ./app/...,
       # 因为 app/tray 在 Linux 不编译(见下方 build job 的同类注释)。
+      # processor 与 outbound 是组网的决策/拨号面(路由快照编译、toNode 执行、
+      # 私网守卫、mesh ExitClient 载体选择),DEBT-07 补入:NET-03 的三个修复
+      # (a95c8dd1/6574e431 等)全落在这两个树,此前不在门禁内。
       # 失败重试一次,重试仍失败才算回归。
       - name: Run AI critical regression
         shell: bash
         run: |
           set -o pipefail
-          pkgs="./app ./app/agentcore/... ./app/agentruntime/... ./app/http/... ./app/mesh/... ./app/tools/... ./app/tunnel/..."
+          pkgs="./app ./app/agentcore/... ./app/agentruntime/... ./app/http/... ./app/mesh/... ./app/tools/... ./app/tunnel/... ./processor/... ./outbound/..."
           if ! go test -count=1 -timeout 20m $pkgs; then
             echo "::warning::AI critical regression failed on first attempt, retrying once (known flaky test-order interference)"
             go test -count=1 -timeout 20m $pkgs

@@ -496,12 +496,32 @@ func WireMeshAutoPeerProbe(rosterLookup func(deviceID string) (pubLine, fp strin
 			}
 			return config.MeshAutoPeerView{
 				DeviceID: ap.DeviceID,
-				LANAddrs: []string{ap.Addr},
+				LANAddrs: autoPeerLANAddrs(ap),
 				HostKey:  rosterFp, // 权威值(roster),非 beacon 自报
 			}, true
 		}
 		return config.MeshAutoPeerView{}, false
 	})
+}
+
+// autoPeerLANAddrs 自动 peer 的可拨地址:beacon 自报的 SSH 入口口优先
+// (SSHPort>0,LanPeerCandidate.SSHPort 注释口径「peers.lan_addrs 用它」),
+// carrier 口兜底——start 形态的对端 56432 未监听,只拨 carrier 口必败
+// (NET-03 验收①真机复现:222.1 SSH 入口在 56442,beacon addr 是 56432)。
+// ExitClient 按序逐个试,两口相同去重。
+func autoPeerLANAddrs(ap lanbeacon.AutoPeer) []string {
+	if ap.SSHPort <= 0 {
+		return []string{ap.Addr}
+	}
+	host, _, err := net.SplitHostPort(ap.Addr)
+	if err != nil {
+		return []string{ap.Addr}
+	}
+	sshAddr := net.JoinHostPort(host, fmt.Sprintf("%d", ap.SSHPort))
+	if sshAddr == ap.Addr {
+		return []string{ap.Addr}
+	}
+	return []string{sshAddr, ap.Addr}
 }
 
 // teardownMeshLANLocked 收摊(meshLAN.mu 保护):beacon 先 Stop 再清 Default。

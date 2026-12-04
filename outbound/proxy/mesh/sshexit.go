@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -86,6 +87,7 @@ func SnapshotCarrierBuckets() CarrierBucketSnapshot {
 type ExitClient struct {
 	spec       PeerSpec
 	transports []Transport // 有序;LAN→udp→piko(SPEC §7.3,打洞居中)
+	absent     []CarrierAttempt // 未装配载体及原因(轨迹补位,不参与拨号)
 	identity   gossh.Signer
 	hostKeyCB  gossh.HostKeyCallback
 	timeout    time.Duration
@@ -114,13 +116,47 @@ func NewExitClient(spec PeerSpec, privateKeyPEM, passphrase string, pikoDial Pik
 	if user == "" {
 		user = meshSSHUser
 	}
+	var absent []CarrierAttempt
+	if punchDial == nil {
+		absent = append(absent, CarrierAttempt{Name: "udp", Status: "absent", Reason: "punch not wired"})
+	}
+	switch {
+	case pikoDial == nil:
+		absent = append(absent, CarrierAttempt{Name: "piko", Status: "absent", Reason: "piko not wired"})
+	case !spec.Relay:
+		absent = append(absent, CarrierAttempt{Name: "piko", Status: "absent", Reason: "relay disabled"})
+	}
 	return &ExitClient{
 		spec:       spec,
 		transports: transports,
+		absent:     absent,
 		identity:   signer,
 		hostKeyCB:  pinnedHostKey(spec.HostKey),
 		timeout:    meshExitHandshakeTimeout,
 	}, nil
+}
+
+// carrierOrder 轨迹的固定展示序(与装配序一致),诊断页按行对齐。
+var carrierOrder = map[string]int{"lan": 0, "udp": 1, "piko": 2}
+
+func sortCarrierAttempts(a []CarrierAttempt) {
+	sort.SliceStable(a, func(i, j int) bool {
+		return carrierOrder[a[i].Name] < carrierOrder[a[j].Name]
+	})
+}
+
+// admitSkipReason 准入拒因(Transport.Admit 只返回 bool,原因按载体类型
+// 推断——三类判据都是单一条件,推断不会失真)。
+func admitSkipReason(t Transport, class string) string {
+	switch t.(type) {
+	case LANTransport:
+		return "no lan addrs"
+	case UDPTransport:
+		return "punch not wired"
+	case PikoTransport:
+		return fmt.Sprintf("class %s not allowed on relay", class)
+	}
+	return "not admitted"
 }
 
 // TransportNames 返回装配载体名的有序表(LAN→udp→piko 装配序的实际子集):
@@ -139,6 +175,17 @@ func (c *ExitClient) TransportNames() []string {
 type DialTrace struct {
 	Used   string // 承载本次拨号的载体名("lan"/"udp"/"piko");未到载体连接=空串
 	UDPErr error  // udp 载体失败原因;未装配/未尝试/其承载成功 = nil
+	// Attempts 逐载体轨迹(NET-09 诊断读面:每条候选路径用了/没用、为什么)。
+	// 按 lan/udp/piko 固定序,未装配载体以 absent 补位——全局计数桶只记
+	// 拨号尝试,答不了「这次为什么没走 piko」。轨迹随调用返回,不落客户端。
+	Attempts []CarrierAttempt
+}
+
+// CarrierAttempt 一次 mesh 拨号中单个载体的结果。
+type CarrierAttempt struct {
+	Name   string `json:"name"`            // "lan" / "udp" / "piko"
+	Status string `json:"status"`          // used | failed | skipped | absent
+	Reason string `json:"reason,omitempty"` // failed=错误;skipped=准入拒因;absent=未装配方
 }
 
 // DialContext 建一条 mesh-exit 连接(每条连接一次独立 SSH 握手,无池,
@@ -170,8 +217,18 @@ func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net
 	var raw net.Conn
 	var directErr, relayErr error // direct 桶=lan+udp 两直连载体共桶(末次失败覆盖)
 	var admitted bool
+	// pending 记录已装配但尚未被遍历到的载体:某载体打通即 break,其后的
+	// 载体不会被尝试——轨迹里必须补 not_reached,否则诊断页看不到它们。
+	pending := make(map[string]bool, len(c.transports))
 	for _, t := range c.transports {
+		pending[t.Name()] = true
+	}
+	for _, t := range c.transports {
+		delete(pending, t.Name())
 		if !t.Admit(class, c.spec) {
+			trace.Attempts = append(trace.Attempts, CarrierAttempt{
+				Name: t.Name(), Status: "skipped", Reason: admitSkipReason(t, class),
+			})
 			continue // 准入在拨号前,不消耗拨号预算
 		}
 		admitted = true
@@ -179,6 +236,7 @@ func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net
 		if err == nil {
 			raw = conn
 			trace.Used = t.Name()
+			trace.Attempts = append(trace.Attempts, CarrierAttempt{Name: t.Name(), Status: "used"})
 			// Used 确定即该载体打通:此处一处 switch 即覆盖三载体(非三处)。
 			switch trace.Used {
 			case "lan": // LANTransport.Name()(transport.go)
@@ -190,6 +248,7 @@ func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net
 			}
 			break
 		}
+		trace.Attempts = append(trace.Attempts, CarrierAttempt{Name: t.Name(), Status: "failed", Reason: err.Error()})
 		if _, isUDP := t.(UDPTransport); isUDP {
 			trace.UDPErr = err // 回落成功也要留痕(静默回落排查重点)
 			carrierUDPErr.Add(1)
@@ -200,6 +259,14 @@ func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net
 			directErr = err
 		}
 	}
+	for name := range pending {
+		trace.Attempts = append(trace.Attempts, CarrierAttempt{
+			Name: name, Status: "not_reached", Reason: "earlier carrier succeeded",
+		})
+	}
+	// 未装配载体补位:不参与拨号,但诊断要能回答「为什么没有这一跳」。
+	trace.Attempts = append(trace.Attempts, c.absent...)
+	sortCarrierAttempts(trace.Attempts)
 	if raw == nil {
 		if !admitted {
 			// 携带端点与类别上下文(%w 保 errors.Is 契约):消费方日志从此能

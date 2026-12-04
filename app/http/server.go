@@ -1,6 +1,8 @@
 package http
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
@@ -8,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -182,6 +185,46 @@ func registerAllRoutes() {
 // This function was causing duplicate initialization of the singleton rule engine
 // See: cmd/start.go for the new centralized initialization
 
+// gzipAssetCache 预压缩副本缓存:embed 资产构建期固定,压缩结果进程内永久
+// 有效。key=资产在 websiteRoot 下的完整路径,value=gzip 字节。
+var gzipAssetCache sync.Map
+
+// gzipCompressibleExt 可压缩的文本类资产扩展名。字体/位图本身已压缩,
+// 再压无收益还多一层解码。
+func gzipCompressibleExt(ext string) bool {
+	switch ext {
+	case ".js", ".css", ".json", ".svg":
+		return true
+	}
+	return false
+}
+
+// gzipAsset 返回资产的 gzip 副本(命中缓存或现压后入缓存)。ok=false 表示
+// 不可压缩/读取或压缩失败——调用方回落 ServeContent。
+func gzipAsset(fsys fs.FS, path string) ([]byte, bool) {
+	if !gzipCompressibleExt(filepath.Ext(path)) {
+		return nil, false
+	}
+	if v, ok := gzipAssetCache.Load(path); ok {
+		return v.([]byte), true
+	}
+	raw, err := fs.ReadFile(fsys, path)
+	if err != nil {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(raw); err != nil {
+		return nil, false
+	}
+	if err := zw.Close(); err != nil {
+		return nil, false
+	}
+	gz := buf.Bytes()
+	gzipAssetCache.Store(path, gz)
+	return gz, true
+}
+
 // assetsFileHandler 返回 /assets/ 的嵌入资产处理器。
 //
 // 缓存语义(2026-11-27 面板白屏残留根因修复):immutable 只允许出现在
@@ -224,6 +267,20 @@ func assetsFileHandler(websiteRoot fs.FS) http.HandlerFunc {
 
 		// 设置 Content-Type
 		setContentType(w, filePath)
+
+		// NET-11:可压缩资产且客户端接受 gzip 且非 Range 请求时,服务预压缩
+		// 副本(仪表盘首屏 2MB 单包,家宽下传输是首屏主项)。资产是内容寻址
+		// + 一年 immutable,不需要 304/Range 语义;其余请求回落 ServeContent。
+		if r.Header.Get("Range") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			if gz, ok := gzipAsset(websiteRoot, "assets/"+filePath); ok {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Vary", "Accept-Encoding")
+				w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(gz)
+				return
+			}
+		}
 
 		// 使用 ServeContent（支持 Range 请求和缓存）
 		if rs, ok := file.(io.ReadSeeker); ok {

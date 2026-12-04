@@ -646,3 +646,43 @@ func TestMeshLANAssemblyUnconfiguredMeshDefaultsOn(t *testing.T) {
 		t.Fatal("显式 enable=false 后 MeshLANRunning() 应为 false")
 	}
 }
+
+// TestAutoPeerLANAddrsPrefersSSHIngress 自动 peer 的可拨地址:beacon 自报
+// 的 ssh_port(SSH 入口)优先,carrier 口(addr)兜底——NET-03 验收①真机复现:
+// 222.1 是 start 形态 56432 未监听,只拨 carrier 口必败,SSH 入口在 56442。
+func TestAutoPeerLANAddrsPrefersSSHIngress(t *testing.T) {
+	cases := []struct {
+		name string
+		ap   lanbeacon.AutoPeer
+		want []string
+	}{
+		{
+			name: "SSH 入口优先,carrier 兜底",
+			ap:   lanbeacon.AutoPeer{Addr: "172.16.222.1:56432", SSHPort: 56442},
+			want: []string{"172.16.222.1:56442", "172.16.222.1:56432"},
+		},
+		{
+			name: "对端未广播 ssh_port 只用 carrier 口",
+			ap:   lanbeacon.AutoPeer{Addr: "172.16.222.1:56432"},
+			want: []string{"172.16.222.1:56432"},
+		},
+		{
+			name: "两口相同去重",
+			ap:   lanbeacon.AutoPeer{Addr: "172.16.222.1:56442", SSHPort: 56442},
+			want: []string{"172.16.222.1:56442"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := autoPeerLANAddrs(tc.ap)
+			if len(got) != len(tc.want) {
+				t.Fatalf("autoPeerLANAddrs() = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("autoPeerLANAddrs()[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
