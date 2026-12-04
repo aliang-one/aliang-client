@@ -298,6 +298,13 @@ func TestSessionAuthorityProxyAdmissionLinearizesWithDemotion(t *testing.T) {
 	var closed atomic.Int32
 	start := make(chan struct{})
 	var wg sync.WaitGroup
+	// 租约持有到降级完成后才释放(2026-12-04 CI 实锤):原版 defer
+	// Release 让 goroutine 抢先自删表项,NotifyLoggedOut 晚到时快照里已空
+	// → closed=0 而 admitted=N,断言把「正常提前释放」误判成「漏关闭」。
+	// 持有语义下每个 admitted 租约在降级时刻必然仍在表内,closed==admitted
+	// 才是「admission 与 demotion 线性化」的真判据。
+	var heldMu sync.Mutex
+	held := make([]*ProxyLease, 0, attempts)
 	for i := 0; i < attempts; i++ {
 		wg.Add(1)
 		go func() {
@@ -308,15 +315,21 @@ func TestSessionAuthorityProxyAdmissionLinearizesWithDemotion(t *testing.T) {
 				return
 			}
 			admitted.Add(1)
-			defer lease.Release()
+			heldMu.Lock()
+			held = append(held, lease)
+			heldMu.Unlock()
 		}()
 	}
 	close(start)
+	wg.Wait() // 先等全部 admission 落定,降级快照才能覆盖所有 admitted
 	a.NotifyLoggedOut()
-	wg.Wait()
 
 	if got, want := closed.Load(), admitted.Load(); got != want {
 		t.Fatalf("closed admitted flows=%d, want %d", got, want)
+	}
+	// 降级后统一释放(此时强制关闭已把表清空,Release 是幂等 no-op)。
+	for _, lease := range held {
+		lease.Release()
 	}
 }
 
