@@ -1212,9 +1212,15 @@ func (c *MeshConfig) Validate() error {
 			}
 		}
 		if nextPeer < 0 {
-			return fmt.Errorf("customer.mesh.fallback.next_hop %q must reference a configured peer", c.Fallback.NextHop)
-		}
-		if c.Peers[nextPeer].HostKey == "" {
+			// 自动组网批次:auto_peers 开启时 next_hop 允许指向 roster 设备
+			// ——钉扎由平台 roster 权威供给(WireMeshAutoPeerProbe:HostKey
+			// 取 roster 值,非 beacon 自报),运行时 MeshDelegateNextHop 已有
+			// 自动表回查+HostKey 非空闸。保存期 beacon/roster 可能未就绪,
+			// 此处不查探针;auto_peers 关闭(默认)时既有闸不变。
+			if !c.EffectiveAutoPeers() {
+				return fmt.Errorf("customer.mesh.fallback.next_hop %q must reference a configured peer", c.Fallback.NextHop)
+			}
+		} else if c.Peers[nextPeer].HostKey == "" {
 			return fmt.Errorf("customer.mesh.fallback.next_hop %q peer must have host_key pinned (no TOFU)", c.Fallback.NextHop)
 		}
 	}

@@ -153,6 +153,27 @@ func TestMeshValidateFallbackNextHopRequired(t *testing.T) {
 	}
 }
 
+// TestMeshValidateFallbackNextHopAutoPeerAllowed 自动组网批次:auto_peers
+// 开启时 next_hop 允许指向 roster 设备(不在手填 peers 里)——钉扎由平台
+// roster 权威供给(WireMeshAutoPeerProbe:HostKey 取 roster 值),运行时
+// MeshDelegateNextHop 已有自动表回查+HostKey 非空闸;保存期 beacon/roster
+// 可能未就绪,校验层不查探针。auto_peers 关闭(默认)时既有闸不变。
+func TestMeshValidateFallbackNextHopAutoPeerAllowed(t *testing.T) {
+	on := true
+	c := &MeshConfig{
+		AutoPeers:  &on,
+		Fallback:   &MeshFallbackConfig{Enable: &on, NextHop: "dev-auto"},
+		PrivateKey: "k",
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("auto_peers 开启时 next_hop 指向 roster 设备应放行, got %v", err)
+	}
+	c.AutoPeers = nil
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "must reference a configured peer") {
+		t.Fatalf("auto_peers 关闭时 want must reference a configured peer, got %v", err)
+	}
+}
+
 // TestValidateMeshNextHopSelfRejected 自指拒绝:next_hop 指向自己 = 没换
 // 出口且链式转发必自指成环,保存路径显式拒绝(ValidateMesh)。
 func TestValidateMeshNextHopSelfRejected(t *testing.T) {
