@@ -96,14 +96,19 @@ func ensureOpenVikingLocked(home string) error {
 }
 
 // fetchOpenVikingCredential managed 模式凭据获取:POST
-// <APIBaseURL>/api/agent/openviking/credential,携带设备 agent JWT(与
+// <AgentBaseURL>/api/agent/openviking/credential,携带设备 agent JWT(与
 // /api/agent/status 同契约)→ {endpoint, api_key}(spec §7.1 lazy-mint)。
-// 响应 endpoint 非空时优先(凭据签发方是真值);任何失败都返回 error,由调用
+// 基址=AgentBaseURL(2026-12-04 缺陷修复):credential/purge 端点实现在
+// PhoneServer(modules/routes/auth.ts,requireAgentIdentity 与 /api/agent/
+// status 同族),与 mesh-identity/roster 同一批 agent 面路由;APIBaseURL 是
+// 官网 Go 后端,没有这族路由——拨错基址恒 404(客户机 172.16.0.112 实锤:
+// core log 「credential endpoint status 404」自 11-29 起每次 boot)。响应
+// endpoint 非空时优先(凭据签发方是真值);任何失败都返回 error,由调用
 // 方走「跳过本 boot」语义,绝不阻断启动。
 func fetchOpenVikingCredential(cfg *config.Config) (apiKey, endpoint string, err error) {
-	base := strings.TrimRight(strings.TrimSpace(cfg.APIBaseURL()), "/")
+	base := strings.TrimRight(strings.TrimSpace(cfg.AgentBaseURL()), "/")
 	if base == "" {
-		return "", "", fmt.Errorf("api_server 未配置")
+		return "", "", fmt.Errorf("agent_server 未配置")
 	}
 	url := base + "/api/agent/openviking/credential"
 	client := &http.Client{Timeout: openVikingCredentialTimeout}
