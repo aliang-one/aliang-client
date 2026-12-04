@@ -1275,4 +1275,40 @@ LAN)→ roster 同步失败 → auto peer 失效 → 规则不编译 → 走直�
 改动小、连接归属不变。两者都是对「跨进程责任不完整」的解,DEBT-02 的
 验收(服务模式和 start 形态下跨网设备可经中继互访、诊断可核对路径)在
 方案一下同样可满足,是否还要做 agent 代拨的收敛留待你定。
+
+### 9.22 RUN-11 服务自动恢复 + 全局阻塞清单（2026-12-04）
+
+**RUN-11「Windows core 意外退出后自动恢复」**——提交 274633fa
+
+MSI 的 `ServiceInstall` 此前没配恢复策略,服务崩溃后依赖带外
+`sc failure` 或人工干预。加 `ServiceConfig`:三次失败均重启、间隔 30s、
+恢复计数 1 天清零。Windows 服务恢复只对非零退出生效,主动 `net stop`
+保持停止由系统语义保证。
+
+真机(0.196,`sc failure` 配同款策略):
+```
+Stop-Process 杀 core(Session 0) → 40s 内 Running,新 PID 15352
+net stop                      → 40s 后仍 Stopped(不触发恢复)
+net start                     → Running,relay_wired=True,roster synced
+```
+干净安装/原地升级/卸载重装的 MSI 实装验证待有干净 Windows 环境时补。
+
+**RUN-12「Windows core 堆内存崩溃」**:修复 `b3817c3d`/`b2dc1525` 已在
+master,0.196 跑 v1.1.191 含修复。7 天观察期从 2026-12-04 21:00 起算
+(今晚多次部署重启,以最后一次为准)。`aliang_crash.log` 是服务退出时的
+stdout 记录,无崩溃堆栈。
+
+**全局阻塞清单**(都需要你决策或提供环境)
+
+| 项 | 阻塞 | 需要 |
+|---|---|---|
+| NET-03 ③④ | 需 LAN 不通但 piko 可达 | 一台跨网设备 |
+| NET-08 ③ | 需服务端吊销设备 | 配合做一次吊销(会破坏 0.196 登录态) |
+| NET-10 | 物理合并身份文件 | 你已挂起 |
+| NET-11 令牌续期 | piko 的 Upstream.Token 是 string,并发写撕裂 | 决策:调大 TTL(安全权衡)或改 piko 协议 |
+| DEBT-02 | 方案一已做,是否进一步收敛到 agent | 你定 |
+| DEBT-03 | 组网与 SSH 入口解耦,涉及安全边界 | 确认边界后动 |
+| DEBT-08 | Unix socket 0666 / Windows 管道 AU 全开 | 确认方案(简单版 IU+0600 有部署兼容风险) |
+
+前端/RN 侧(不在 Go 仓):NET-04/06/07/09/12、SYNC 手机端验收。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
