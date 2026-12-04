@@ -3177,6 +3177,11 @@ func (s *AgentService) applyRemoteDeviceSettings(msg map[string]interface{}) {
 
 	if terminalDisabled {
 		s.terminal.closeAll()
+		// S2:remote_terminal 关闸同步收敛协助腿——closeAll 只杀含 assist 前缀
+		// 的 PTY,不动 assist 状态机/观看桶,观看 WS 被 assistViewPingLoop 持续
+		// 保活、永收不到 assist.end。与总闸关闸(assistEndForDisable)同构,
+		// 终态+关 PTY+观看收摊+上行全链一次到位。
+		s.assistEndForRemoteTerminalGate()
 	}
 	if aiDisabled {
 		s.ai.closeAllWithReason("ai_control_disabled")
@@ -3230,6 +3235,23 @@ func (s *AgentService) assistEndForDisable() {
 	// 关闸是本地权威决策,不该被网络状态否决。
 	if _, err := s.assist.EndAndSignal(AssistEndClient); err != nil && !errors.Is(err, ErrAssistNothingToEnd) {
 		logger.Warn(fmt.Sprintf("[ASSIST] end for disable failed error=%v", err))
+	}
+}
+
+// assistEndForRemoteTerminalGate remote_terminal 关闸联动(S2,与
+// assistEndForDisable 同构):设备 settings 推送把 remote_terminal_enabled 翻
+// false 时,活跃/待审批协助会话统一按 AssistEndClient 终态收口(附录 A #4
+// 关闸恒 cancel 帧型)。closeAll 已杀含 assist 前缀的 PTY,但状态机/观看桶/
+// 上行三件只有终态迁移能收——本联动体在 closeAll 之后调(调用点序见
+// applyRemoteDeviceSettings 的 terminalDisabled 分支)。idle 态幂等吞。
+func (s *AgentService) assistEndForRemoteTerminalGate() {
+	if s.assist == nil {
+		return
+	}
+	// 信令失败不回滚终态(云侧 device_offline 语义自愈),错误仅记日志——
+	// 关闸是本地权威决策,不该被网络状态否决(assistEndForDisable 同款)。
+	if _, err := s.assist.EndAndSignal(AssistEndClient); err != nil && !errors.Is(err, ErrAssistNothingToEnd) {
+		logger.Warn(fmt.Sprintf("[ASSIST] end for remote_terminal gate failed error=%v", err))
 	}
 }
 

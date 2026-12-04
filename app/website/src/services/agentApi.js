@@ -583,6 +583,16 @@ export async function getAssistGates() {
   return assistRequest('/api/agent/assist/gates', { method: 'GET' });
 }
 
+// 翻转远程协助总开关(F3,设置页卡;对照 getPeerDeviceGates/setPeerDeviceGates
+// 成对先例)。单键契约:POST 载荷必须恒带显式布尔键 enabled(缺键 400,
+// 见 HandleAssistGates),Boolean() 归一保证 false 也序列化成显式键。
+export async function setAssistGates(enabled) {
+  return assistRequest('/api/agent/assist/gates', {
+    method: 'POST',
+    body: JSON.stringify({ enabled: Boolean(enabled) }),
+  });
+}
+
 export async function getAssistSession() {
   return assistRequest('/api/agent/assist/session', { method: 'GET' });
 }

@@ -268,6 +268,13 @@ let rrwebLoading = null;
 // 打网络面板;新底座(用户可见的新页面)绕过冷却强制重试——恢复优先。
 let rrwebLoadFailedAt = 0;
 const RRWEB_RETRY_COOLDOWN = 5000;
+// import 挂死保险丝(F1,审计 major):动态 import 的 promise 理论上可能永不
+// 落定(网络黑洞/被劫持的资源管道)——rrwebLoading 停在在途态会同时冻死冷却
+// 盖章与缓冲续入重拉两条恢复通道,占位层永久卡死。race 一条 10s 超时臂兜底:
+// 超时先行落定即复位在途标记+记 5s 冷却,恢复通道照旧;import 本体的
+// then/catch 原样保留(迟到的成功仍装模块、迟到的失败仍盖冷却戳,race 语义
+// 下迟到落定只是被忽略,无 unhandled rejection 面)。
+const RRWEB_IMPORT_TIMEOUT_MS = 10000;
 // 底座在途缓冲:rrweb 模块动态加载的窗口期内(通常几十 ms)到达的底座与
 // 增量整段按到达序暂存,模块就绪后(flushPendingBoot)原序注入——零丢帧,
 // 与模块常驻时的注入序列逐字节一致。非 null 即「有一次底座引导等模块」。
@@ -463,18 +470,46 @@ function resetPageMirror() {
 function ensureRrwebLoading(force = false) {
   if (rrwebModule || disposed) return Promise.resolve(rrwebModule);
   if (!rrwebLoading && (force || Date.now() - rrwebLoadFailedAt >= RRWEB_RETRY_COOLDOWN)) {
-    rrwebLoading = import('rrweb')
+    // 超时保险丝句柄随本次加载闭包持有,成功/失败/超时三臂都 clearTimeout——
+    // race 语义下迟到 fire 本无害,清掉只为卫生(避免陈旧定时器 fire 干扰
+    // 外层基于假定时器的断言)。
+    let timeoutTimer = null;
+    // 原始 import 链(失败恢复语义见函数头注):立即失败走这条链自己的
+    // catch 臂,文案与行为与无保险丝时代逐字一致。
+    const loadPromise = import('rrweb')
       .then((mod) => {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         rrwebModule = mod;
         rrwebLoading = null;
+        // F1 评审返工:超时臂先行落定后迟到的 import 仍可能成功——此时在途
+        // 标记已被 race 出口的 catch 臂复位,loadPromise 自己的 .then 里再无
+        // 人触发 flush;缓冲里有底座就补一刀,别让已缓存的引导帧搁浅到下一
+        // 个 FullSnapshot(恰是本保险丝要兜的「网络停滞 >10s 后自愈」形态)。
+        if (pendingBootEvents) flushPendingBoot(mod);
         return mod;
       })
       .catch((e) => {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         rrwebLoading = null;
         rrwebLoadFailedAt = Date.now();
         console.warn('[assist-watch] rrweb 模块加载失败,页面镜像暂不可用(5s 冷却后随续入帧重试,新快照立即重试)', e);
         return null;
       });
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutTimer = setTimeout(() => reject(new Error('rrweb import timeout')), RRWEB_IMPORT_TIMEOUT_MS);
+    });
+    // race 出口才是 rrwebLoading(在途标记):超时臂先行落定时走下面的
+    // catch 臂复位状态;import 链先落定时 race 直接透传,catch 不进——
+    // 失败计数/冷却戳只由 import 链自己的 catch 盖,行为零变化。
+    rrwebLoading = Promise.race([loadPromise, timeoutPromise]).catch((e) => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      rrwebLoading = null;
+      rrwebLoadFailedAt = Date.now();
+      console.warn(e && e.message === 'rrweb import timeout'
+        ? '[assist-watch] rrweb 模块加载超时,页面镜像暂不可用(5s 冷却后随续入帧重试,新快照立即重试)'
+        : '[assist-watch] rrweb 模块加载失败,页面镜像暂不可用(5s 冷却后随续入帧重试,新快照立即重试)', e);
+      return null;
+    });
   }
   return rrwebLoading || Promise.resolve(null);
 }

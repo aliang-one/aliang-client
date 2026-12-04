@@ -5,6 +5,7 @@ package services
 // 威胁模型与授权边界见 spec docs/superpowers/specs/2026-11-26-remote-assist-design.md §10。
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,7 +27,18 @@ const (
 	// 首丢必记,其后每满 N 次才落一条带累计数的摘要。N=500 按 50 ev/s 折
 	// 算≈每 10s 一条,既留观测线又不刷屏。
 	assistRrDropLogEveryN = 500
+	// rrweb 底座缓存的序列化字节上限(单会话,S7):FullSnapshot 大帧真实可
+	// 达百 KB 量级,封顶按序列化字节数计,超限宁可不缓存不 OOM(丢的是晚
+	// 加入观看端的续屏底座,活观看端不受影响)。
+	assistRrBaseCapBytes = 2 * 1024 * 1024
 )
+
+// assistRrBaseEntry 底座缓存条目:帧原样留存 + 序列化字节数(封顶按字节计,
+// 缓存时算一次,超限淘汰时按此数扣减,免逐帧重序列化)。
+type assistRrBaseEntry struct {
+	frame map[string]interface{}
+	bytes int
+}
 
 type assistState string
 
@@ -106,7 +118,20 @@ type remoteAssistManager struct {
 
 	// sweepStop 周期驱动器的停机 chan(startSweep 建,stopSweep 关;nil=未启)。
 	sweepStop chan struct{}
-	views   map[string]map[string]assistViewFan
+	views     map[string]map[string]assistViewFan
+
+	// rrBase rrweb 底座缓存(S7):sid → 按到达序留存的底座帧(snapshot/nav
+	// 家族,增量 rr.event 不缓存),晚加入/重连观看端注册时回放续屏。独立
+	// 叶锁(rrBaseMu)——写发生在 RelayRrFrame 已出 m.mu 之后、回放发生在
+	// RegisterViewSink 已出 viewsMu 之后,终态清理在 finishLocked 持 m.mu 内
+	// 取本锁(单向 m.mu → rrBaseMu,无环)。封顶见 assistRrBaseCapBytes。
+	rrBaseMu sync.Mutex
+	rrBase   map[string][]assistRrBaseEntry
+
+	// fanFails 观看扇出连续失败计数(S8,viewsMu 保护):sid → viewID → 连续
+	// 失败次数,达 assistFanFailThreshold 才摘除(单次瞬时写超时不判死),
+	// 成功清零,注销/桶清/重注册一并清理防键累积。
+	fanFails map[string]map[string]int
 }
 
 func newRemoteAssistManager(now func() time.Time) *remoteAssistManager {
@@ -227,12 +252,20 @@ func assistFrame(typ string, sessionID string) map[string]interface{} {
 func (m *remoteAssistManager) Request(message string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	sid, _, err := m.requestLocked(message)
+	sid, created, err := m.requestLocked(message)
+	// 裸 Request 无信令腿:同态留言更新本地直接落——没有「信令失败」缝,
+	// 本地与云端队列不存在错位可言(信令路径的留值时序见 RequestAndSignal)。
+	if err == nil && !created && m.session != nil && m.session.id == sid {
+		m.session.message = strings.TrimSpace(message)
+	}
 	return sid, err
 }
 
 // requestLocked 前提:持锁。created=本次新建会话(区别于 requested 态的
-// 同态留言更新)——RequestAndSignal 据此决定信令失败时是否回滚。
+// 同态留言更新)。本函数不改留言:requested 分支只返回既存 sid,留言落值由
+// 调用方在合适的时机执行(裸 Request 立即落、RequestAndSignal 在信令送达后
+// 落,S3——先 mutate 后信令会让信令失败时出现「本地新留言、云端旧留言」
+// 的错位)。
 func (m *remoteAssistManager) requestLocked(message string) (string, bool, error) {
 	now := m.now()
 	// 冷却窗口从「回到 idle」起算,只防终态后的连发骚扰(spec §10 限频)。
@@ -244,7 +277,6 @@ func (m *remoteAssistManager) requestLocked(message string) (string, bool, error
 	if m.session != nil {
 		switch m.stateLocked() {
 		case assistStateRequested:
-			m.session.message = strings.TrimSpace(message) // 同态更新留言
 			return m.session.id, false, nil
 		case assistStateActive:
 			return "", false, ErrAssistBusy
@@ -260,8 +292,9 @@ func (m *remoteAssistManager) requestLocked(message string) (string, bool, error
 // 时直接失败让调用方呈现,不静默——发不出去的申请永远不会进 admin 队列。
 // 本次新建的会话随即回滚到纯净 idle(不置粘性 ended、不设 60s 冷却锚,基础
 // 设施抖动不该让用户吃连发冷却,spec §10 冷却针对的是「终态已触达 admin
-// 队列」的骚扰面);同态留言更新路径信令失败不回滚(原会话早已在队列里,
-// 保留旧留言继续等审批)。
+// 队列」的骚扰面);同态留言更新路径信令失败不回滚——留言在信令送达后才
+// 落本地(S3:id 守卫重进锁补写,防窗口内翻代串写;失败时本地保留旧留言,
+// 与云端队列里等待审批的一致,不再出现本地新/云端旧的错位)。
 func (m *remoteAssistManager) RequestAndSignal(message string) (string, error) {
 	m.mu.Lock()
 	sid, created, err := m.requestLocked(message)
@@ -276,6 +309,13 @@ func (m *remoteAssistManager) RequestAndSignal(message string) (string, error) {
 			m.rollbackCreated(sid)
 		}
 		return "", err
+	}
+	if !created {
+		m.mu.Lock()
+		if m.session != nil && m.session.id == sid {
+			m.session.message = strings.TrimSpace(message)
+		}
+		m.mu.Unlock()
 	}
 	return sid, nil
 }
@@ -430,12 +470,34 @@ func (m *remoteAssistManager) CloudEnd(sessionID string, reason assistEndReason)
 // 生产由 startSweep 的周期 ticker 驱动(Snapshot 懒扫仍是兜底读路径:观看 WS
 // 建连/代理探针/四端点应答)。懒扫落终态同样触发终态钩子(Task 5 的时长上限
 // 关终端依赖它),故 Snapshot/Sweep/AdvanceClock 三个收敛入口解锁后统一
-// runPendingHooks。
+// runPendingHooks。时间终态的上行(S1):设备侧收敛的 expired/duration_cap
+// 与客户端路径(*AndSignal)同样要上行 assist.end,云端房间定时器才有对账
+// 依据——三入口解锁后统一 assistEndUplinkAfterSweep。
 func (m *remoteAssistManager) Sweep() {
 	m.mu.Lock()
-	m.sweepLocked()
+	sid, reason, fired := m.sweepLocked()
 	m.mu.Unlock()
 	m.runPendingHooks()
+	if fired && (reason == AssistEndExpired || reason == AssistEndDurationCap) {
+		assistEndUplinkAfterSweep(sid, reason)
+	}
+}
+
+// assistEndUplinkAfterSweep 时间终态的上行补链(S1):帧形复用 EndAndSignal 的
+// assist.end 分支(session_id+reason,帧族双向)。上行必须一次性——sweepLocked
+// 只在终态迁移当下返回 fired,槽位已释放(finishLocked 置 session=nil),热读
+// 路径(Snapshot)不会重复投递;云端重复 end 帧另被 cloudEndOnce 的 dup 判定
+// 吞掉,零回环。信令失败不回滚终态(本地已终态,云侧 pending_expired/
+// duration_cap 自愈语义兜底),错误仅 Warn。
+func assistEndUplinkAfterSweep(sid string, reason assistEndReason) {
+	if sid == "" {
+		return
+	}
+	frame := assistFrame(models.AgentEventAssistEnd, sid)
+	frame["reason"] = string(reason)
+	if err := assistFrameWriter()(frame); err != nil {
+		logger.Warn(fmt.Sprintf("[ASSIST] sweep end uplink failed session_id=%s reason=%s error=%v", sid, reason, err))
+	}
 }
 
 // assistSweepInterval 周期 Sweep 的旋钮(atomicDuration 同 agentRemotePingInterval
@@ -482,19 +544,24 @@ func (m *remoteAssistManager) stopSweep() {
 }
 
 // sweepLocked 前提:持锁,且 requested/active 分支必有活跃会话(stateLocked
-// 仅在 session != nil 时返回这两态)。
-func (m *remoteAssistManager) sweepLocked() {
+// 仅在 session != nil 时返回这两态)。返回 (sid, reason, fired):本调用是否
+// 新落时间终态及原因(finishLocked 已置 session=nil,sid 取粘性 lastSessionID
+// ——锁内取值,S1 上行据此在解锁后投递)。
+func (m *remoteAssistManager) sweepLocked() (string, assistEndReason, bool) {
 	now := m.now()
 	switch m.stateLocked() {
 	case assistStateRequested:
 		if now.Sub(m.session.requestedAt) >= assistPendingExpiry {
 			m.finishLocked(AssistEndExpired)
+			return m.lastSessionID, AssistEndExpired, true
 		}
 	case assistStateActive:
 		if now.Sub(m.session.approvedAt) >= assistDurationCap {
 			m.finishLocked(AssistEndDurationCap)
+			return m.lastSessionID, AssistEndDurationCap, true
 		}
 	}
+	return "", "", false
 }
 
 // stateLocked 空会话=idle;会话存在则按终态标记区分。
@@ -534,6 +601,12 @@ func (m *remoteAssistManager) finishLocked(reason assistEndReason) {
 		m.lastEnded = now
 	}
 	m.session = nil
+	// S7:rrweb 底座缓存随会话终态一并清——终态后注册的观看端是 handler
+	// 注册纪律(active 复检)外的孤儿,不该收到旧会话的续屏底座。rrBaseMu
+	// 在 m.mu 持锁区内取,单向 m.mu → rrBaseMu(该锁无反向路径,无环)。
+	m.rrBaseMu.Lock()
+	delete(m.rrBase, sid)
+	m.rrBaseMu.Unlock()
 	// 终态钩子锁外投递(锁纪律见 onEnded 字段注释):钩子引用与参数在此刻
 	// 固化,runPendingHooks 解锁后统一执行——Task 5 的关闭终端联动绝不持
 	// m.mu 跑。
@@ -544,10 +617,11 @@ func (m *remoteAssistManager) finishLocked(reason assistEndReason) {
 
 // Snapshot 当前状态快照。读路径懒扫一次,过期/时长上限在读取时即收敛,
 // 无需独立定时器。终态后会话槽位已释放,按粘性终态字段回填 SessionID。
-// 懒扫可能落终态,钩子在解锁后投递(锁纪律见 runPendingHooks)。
+// 懒扫可能落终态,钩子在解锁后投递(锁纪律见 runPendingHooks);时间终态
+// 上行同 Sweep(S1,一次性由槽位释放保证,见 assistEndUplinkAfterSweep)。
 func (m *remoteAssistManager) Snapshot() RemoteAssistSnapshot {
 	m.mu.Lock()
-	m.sweepLocked()
+	sid, reason, fired := m.sweepLocked()
 	var snap RemoteAssistSnapshot
 	if m.session != nil {
 		snap = RemoteAssistSnapshot{
@@ -569,20 +643,27 @@ func (m *remoteAssistManager) Snapshot() RemoteAssistSnapshot {
 	}
 	m.mu.Unlock()
 	m.runPendingHooks()
+	if fired && (reason == AssistEndExpired || reason == AssistEndDurationCap) {
+		assistEndUplinkAfterSweep(sid, reason)
+	}
 	return snap // endReason=="" 时 snap 为零值=idle
 }
 
 // AdvanceClock 推进注入时钟并立即收敛(仅测试用:生产构造 clockAdvance 为
 // nil,真实时钟不可推进,时间驱动终态由 Snapshot 懒扫/周期 Sweep 覆盖)。
-// 推进+收敛在同一临界区内完成,共享时钟的写与懒扫读不构成竞争。
+// 推进+收敛在同一临界区内完成,共享时钟的写与懒扫读不构成竞争。时间终态
+// 上行同 Sweep(S1)。
 func (m *remoteAssistManager) AdvanceClock(d time.Duration) {
 	m.mu.Lock()
 	if m.clockAdvance != nil {
 		m.clockAdvance(d)
 	}
-	m.sweepLocked()
+	sid, reason, fired := m.sweepLocked()
 	m.mu.Unlock()
 	m.runPendingHooks()
+	if fired && (reason == AssistEndExpired || reason == AssistEndDurationCap) {
+		assistEndUplinkAfterSweep(sid, reason)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -705,6 +786,7 @@ func (m *remoteAssistManager) RelayRrFrame(msg map[string]interface{}, frameType
 	sid := remoteString(msg, "session_id")
 	m.mu.Lock()
 	target := m.lastSessionID
+	sessionLive := m.session != nil
 	if m.session != nil {
 		target = m.session.id
 	}
@@ -723,8 +805,66 @@ func (m *remoteAssistManager) RelayRrFrame(msg map[string]interface{}, frameType
 		}
 		return false
 	}
+	// S7 底座留存(评审返工:缓存先行于扇出)——fanOut(viewsMu 快照+锁外逐
+	// sink 写,单 sink 10s 写期限)与 RegisterViewSink 的回放窗口交错时,「先
+	// 扇后存」会让缝内注册的观看端漏掉这帧底座、却收到以它为基准的后续 live
+	// 增量(镜像分叉,无导航不自愈)。先存后扇:任何 sink 要么经回放、要么经
+	// live 收到本帧,至多重复一次(snapshot 重放/nav 重导航幂等)。
+	// 仅活跃会话缓存(评审返工:防粘性尾巴帧回灌)——终态后 finishLocked 已
+	// 清缓存,守卫对粘性 sid 放行的收尾尾巴帧若照存,会在无任何清理路径的
+	// 键下重新长出 ≤2MiB/会话的无界泄漏;尾巴帧的收尾通知只经扇出承担。
+	if sessionLive {
+		m.cacheRrBaseFrame(sid, frameType, msg)
+	}
 	m.fanOutToViews(sid, msg)
 	return true
+}
+
+// cacheRrBaseFrame 刷新 rrweb 底座缓存(S7):snapshot/nav 家族按 sid 按到达序
+// 留存(晚加入/重连观看端注册时回放续屏),增量 rr.event 不缓存——底座语义
+// =全量快照+当前页面,delta 对不上快照版本只画蛇添足。封顶按序列化字节数
+// 累计,超限从头淘汰最旧条目;单帧自身超 cap 整帧放弃(宁可不缓存)。
+// rrBaseMu 是叶锁:本函数只取它一把,不嵌套 m.mu/viewsMu。
+func (m *remoteAssistManager) cacheRrBaseFrame(sid, frameType string, msg map[string]interface{}) {
+	switch frameType {
+	case models.AgentEventAssistRrSnapshot, models.AgentEventAssistNav:
+	default:
+		return
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil || len(raw) > assistRrBaseCapBytes {
+		return
+	}
+	m.rrBaseMu.Lock()
+	defer m.rrBaseMu.Unlock()
+	if m.rrBase == nil {
+		m.rrBase = make(map[string][]assistRrBaseEntry)
+	}
+	m.rrBase[sid] = append(m.rrBase[sid], assistRrBaseEntry{frame: msg, bytes: len(raw)})
+	total := 0
+	for _, e := range m.rrBase[sid] {
+		total += e.bytes
+	}
+	for total > assistRrBaseCapBytes && len(m.rrBase[sid]) > 1 {
+		total -= m.rrBase[sid][0].bytes
+		m.rrBase[sid] = m.rrBase[sid][1:]
+	}
+}
+
+// replayRrBaseTo 给新注册的观看端回放缓存的 rrweb 底座(S7:注册即回放,服务
+// 侧只出「注册即回放底座」原语,handler 零改动;语义对齐 AssistTerminal
+// ReplayTo 的「sink 已注册先于回放」纪律)。缓存快照锁内取、锁外写(与扇出
+// 同款纪律);fan 经 fanOneView 走 recover,单路失败不影响其他底座帧。
+func (m *remoteAssistManager) replayRrBaseTo(sid, viewID string, fn assistViewFan) {
+	m.rrBaseMu.Lock()
+	frames := make([]map[string]interface{}, 0, len(m.rrBase[sid]))
+	for _, e := range m.rrBase[sid] {
+		frames = append(frames, e.frame)
+	}
+	m.rrBaseMu.Unlock()
+	for _, f := range frames {
+		m.fanOneView(sid, viewID, fn, f, "view rr base replay failed")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -770,21 +910,44 @@ func (m *remoteAssistManager) RegisterViewSink(sid, viewID string, fn assistView
 		m.views[sid] = make(map[string]assistViewFan)
 	}
 	m.views[sid][viewID] = fn
+	// S8:重注册=新连接身份,沿用旧连接的失败计数会提前误摘——注册即清零。
+	if m.fanFails[sid] != nil {
+		delete(m.fanFails[sid], viewID)
+		if len(m.fanFails[sid]) == 0 {
+			delete(m.fanFails, sid)
+		}
+	}
 	m.viewsMu.Unlock()
+	// S7:注册即回放缓存的 rrweb 底座(出 viewsMu 之后写,rrBaseMu 是叶锁)。
+	// 底座帧先于 handler 的 terminal 回放/live 扇出抵达新 sink——晚加入/
+	// 重连观看端由此续屏,不再依赖恰逢其会的 live 快照。
+	m.replayRrBaseTo(sid, viewID, fn)
 }
 
 // UnregisterViewSink 注销观看端(连接退出/会话收摊)。会话最后一个 sink 注销
-// 后连会话桶一起清,防键累积。
+// 后连会话桶一起清,防键累积;S8 的失败计数随注销/桶清一并清理。
 func (m *remoteAssistManager) UnregisterViewSink(sid, viewID string) {
 	m.viewsMu.Lock()
 	if sinks := m.views[sid]; sinks != nil {
 		delete(sinks, viewID)
 		if len(sinks) == 0 {
 			delete(m.views, sid)
+			delete(m.fanFails, sid)
+		} else if m.fanFails[sid] != nil {
+			delete(m.fanFails[sid], viewID)
+			if len(m.fanFails[sid]) == 0 {
+				delete(m.fanFails, sid)
+			}
 		}
 	}
 	m.viewsMu.Unlock()
 }
+
+// assistFanFailThreshold 观看扇出连续失败摘除阈值(S8):单次失败(10s 写
+// 超时/网络抖动的瞬时卡顿)不再立即摘除——观看连接可能自愈,摘除即静默
+// 黑屏;连续 N 次失败才判死注销。panic 仍立即摘除(不可自愈)。var 同
+// agentTerminalCreateWaitTimeout 惯例:测试可缩短。
+var assistFanFailThreshold = 3
 
 // fanOutToViews 把一帧扇给该会话全部在册观看端。单路失败仅记日志不阻断他路
 // (复制循环的帧照常出),扇出快照锁内取、锁外执行——PTY 输出路径不与
@@ -792,9 +955,9 @@ func (m *remoteAssistManager) UnregisterViewSink(sid, viewID string) {
 // goroutine(裸 go,panic 即杀进程)与钩子 drain 路径上,safeGo 同款纪律——
 // 单 sink 爆炸按失败计,循环继续。
 //
-// Task 7 起扇出错误语义升级:fan 报错(观看连接死/写超时)即自动注销该
-// viewID——P1 策略「任何 fan 错误→注销」,观看端重连=旧注销+新注册,注册
-// 表不积累死 sink(错误与 panic 都按失败计,同走注销)。
+// Task 7 起扇出错误语义升级,经 S8 阈值化:fan 报错连续 assistFanFailThreshold
+// 次才自动注销该 viewID(单次 10s 写超时的瞬时卡顿不再永久摘除黑屏,观看端
+// 重连=旧注销+新注册,注册表不积累死 sink);panic 不可自愈,保持立即摘除。
 func (m *remoteAssistManager) fanOutToViews(sid string, frame map[string]interface{}) {
 	m.viewsMu.Lock()
 	type viewSink struct {
@@ -807,10 +970,73 @@ func (m *remoteAssistManager) fanOutToViews(sid string, frame map[string]interfa
 	}
 	m.viewsMu.Unlock()
 	for _, s := range sinks {
-		if m.fanOneView(sid, s.viewID, s.fn, frame, "view fan-out failed") != nil {
-			m.UnregisterViewSink(sid, s.viewID)
+		err := m.fanOneView(sid, s.viewID, s.fn, frame, "view fan-out failed")
+		if err == nil {
+			m.clearViewFanFailure(sid, s.viewID)
+			continue
+		}
+		if errors.Is(err, errAssistViewSinkPanic) {
+			m.UnregisterViewSink(sid, s.viewID) // panic 不可自愈:立即摘除
+			continue
+		}
+		// S8 评审返工:计数、达阈值判定与摘除同一 viewsMu 临界区——此前
+		// 「bump 判 true 后另调 UnregisterViewSink」留出竞窗,并发扇出对同一
+		// sink 的成功写清零计数后,注销仍执行,活 sink 被误摘成静默冻屏
+		// (连接不关、扇出停供)。日志用返回的连续次数(评审返工补:阈值
+		// 常量在摘除判定后不再被本路径读——测试 cleanup 恢复常量的写与
+		// views 空可观测后才落的这条读构成竞争,-race 假红)。
+		if removed, consecutive := m.bumpViewFanFailureAndRemove(sid, s.viewID); removed {
+			logger.Warn(fmt.Sprintf("[ASSIST] view sink removed after %d consecutive fan failures session_id=%s view=%s",
+				consecutive, sid, s.viewID))
 		}
 	}
+}
+
+// bumpViewFanFailureAndRemove 连续失败计数 +1;达阈值在同一 viewsMu 临界区内
+// 完成「摘 sink + 清计数」(摘除语义同 UnregisterViewSink 的桶清分支),并发
+// 成功路径的 clearViewFanFailure 与本判定互斥,次序不再可能交错。sink 已不在
+// 册(并发已摘/收摊清桶/从未注册)时不建键直接返回 false——防孤儿计数键。
+// 返回 (removed, consecutive):consecutive=本次失败后的连续失败次数(日志用,
+// 免去调用方在摘除之后再读阈值常量)。
+func (m *remoteAssistManager) bumpViewFanFailureAndRemove(sid, viewID string) (bool, int) {
+	m.viewsMu.Lock()
+	defer m.viewsMu.Unlock()
+	if m.views[sid] == nil || m.views[sid][viewID] == nil {
+		return false, 0
+	}
+	if m.fanFails == nil {
+		m.fanFails = make(map[string]map[string]int)
+	}
+	if m.fanFails[sid] == nil {
+		m.fanFails[sid] = make(map[string]int)
+	}
+	m.fanFails[sid][viewID]++
+	consecutive := m.fanFails[sid][viewID]
+	if consecutive < assistFanFailThreshold {
+		return false, consecutive
+	}
+	delete(m.views[sid], viewID)
+	if len(m.views[sid]) == 0 {
+		delete(m.views, sid)
+	}
+	delete(m.fanFails[sid], viewID)
+	if len(m.fanFails[sid]) == 0 {
+		delete(m.fanFails, sid)
+	}
+	return true, consecutive
+}
+
+// clearViewFanFailure 成功投递即清零(S8 状态机:单次失败→仍在册→一次成功
+// 清零→再连续 N 次才摘除)。
+func (m *remoteAssistManager) clearViewFanFailure(sid, viewID string) {
+	m.viewsMu.Lock()
+	if fails := m.fanFails[sid]; fails != nil {
+		delete(fails, viewID)
+		if len(fails) == 0 {
+			delete(m.fanFails, sid)
+		}
+	}
+	m.viewsMu.Unlock()
 }
 
 // notifyAndClearViews 收摊:先给全部在册观看端发终帧(assist.end{reason})再
@@ -827,6 +1053,10 @@ func (m *remoteAssistManager) notifyAndClearViews(sid string, frame map[string]i
 		sinks = append(sinks, viewSink{viewID: id, fn: fn})
 	}
 	delete(m.views, sid)
+	// S8 评审返工:桶清时同步清失败计数——收摊前已有 1..阈值-1 次失败计数
+	// 的 sink,若只删桶不删计数,后续 UnregisterViewSink 因桶已 nil 短路,
+	// 计数键永久残留(每会话一把,慢泄漏)。
+	delete(m.fanFails, sid)
 	m.viewsMu.Unlock()
 	notified := 0
 	for _, s := range sinks {
@@ -854,13 +1084,18 @@ func (m *remoteAssistManager) DrainViewsForShutdown() {
 	}
 }
 
+// errAssistViewSinkPanic 扇出 sink panic 的哨兵(S8):panic 不可自愈,fanOut
+// ToViews 据此立即摘除,与可自愈的普通写错误(计数阈值)分流。
+var errAssistViewSinkPanic = errors.New("view sink panicked")
+
 // fanOneView 投递单路观看端:错误与 panic 都按失败计(仅日志,不阻断他路;
-// panic 不 recover 即顺 Go 语义杀全进程,带走所有活 PTY)。
+// panic 不 recover 即顺 Go 语义杀全进程,带走所有活 PTY)。panic 包装成
+// errAssistViewSinkPanic 哨兵返回,错误文本保持既有形态。
 func (m *remoteAssistManager) fanOneView(sid, viewID string, fn assistViewFan, frame map[string]interface{}, failLog string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			logger.Warn(fmt.Sprintf("[ASSIST] %s session_id=%s view=%s panic=%v", failLog, sid, viewID, r))
-			err = fmt.Errorf("view sink panicked: %v", r)
+			err = fmt.Errorf("%w: %v", errAssistViewSinkPanic, r)
 		}
 	}()
 	if err = fn(frame); err != nil {
@@ -967,12 +1202,26 @@ func (s *AgentService) wireAssistTerminalLeg() {
 	s.assist.OnEnded(s.assistOnEnded)
 }
 
+// assistTerminalGateOpen remote_terminal 闸读面(S2/S4):Device.RemoteTerminal
+// Enabled 设备位是 assist 终端腿的硬前置,缺席(Device==nil)视为开。刻意不
+// 整取 remoteTerminalEnabled()——那是「Enabled+Registered+设备位」三合一的
+// 远程终端闸,Registered 分支会把未注册态的本地 CloudApproved 误判成关闸
+// (生产不可达:approved 帧只能经注册连接到达,enabled-device 门已过滤;
+// 但 TestSetRemoteAssistEnabledFalseEndsActiveSession 的 active 前置恰是
+// 未注册服务的本地批准形态,闸的职责边界是「设备位」,不含注册态)。
+func (s *AgentService) assistTerminalGateOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Device == nil || s.state.Device.RemoteTerminalEnabled
+}
+
 // assistOnActivated approved 激活联动(状态机锁外投递):池满即终态收口
 // terminal_limit(上行让云端与 admin 得知,而不是挂着 active 却无终端可用;
 // spec §14 坑 1——手机在用会话不被挤掉),有坑则建会话专属 PTY。
 //
 // enabled 不复查:approved 帧本身经 remoteAgentMessageRequiresEnabledDevice
-// 门,disabled 设备收不到它。
+// 门,disabled 设备收不到它。remote_terminal 闸在激活时复核(见下方 S2 臂
+// 与 assistTerminalGateOpen)。
 func (s *AgentService) assistOnActivated(sessionID string) {
 	if s.terminal == nil || s.assist == nil {
 		return // 防御:半构造服务不进腿(接线体依赖两字段)
@@ -980,6 +1229,17 @@ func (s *AgentService) assistOnActivated(sessionID string) {
 	// 会话在钩子排队期间可能已被终态(批准/过期边界竞态:两钩子可由不同
 	// goroutine 各自 drain,runPendingHooks 无全局串行化),再验 active 才动。
 	if !s.assist.isActiveSession(sessionID) {
+		return
+	}
+	// S2:批准激活前复核 remote_terminal 闸——审批与激活之间翻关的竞窗里,
+	// 关闸处理器(closeAll+终态收敛)可能与 approved 帧交错,此处兜住不建
+	// PTY(总闸 enabled 不复查的既有分工不变,见函数头注)。原因族沿用关闸
+	// 族 AssistEndClient(附录 A #4 关闸恒 cancel 帧型,assistEndForDisable
+	// 同形);idle 态(竞窗里已被终态)幂等吞。
+	if !s.assistTerminalGateOpen() {
+		if _, err := s.assist.EndAndSignal(AssistEndClient); err != nil && !errors.Is(err, ErrAssistNothingToEnd) {
+			logger.Warn(fmt.Sprintf("[ASSIST] gate-closed end failed session_id=%s error=%v", sessionID, err))
+		}
 		return
 	}
 	if !s.terminal.hasHeadroom() {
@@ -1007,6 +1267,23 @@ func (s *AgentService) assistOnActivated(sessionID string) {
 	safeGo("assist.terminal.create", func() {
 		defer release()
 		s.terminal.createWithSink(msg, s.assistTerminalCompositeWriter(sessionID), nil, createGen)
+		release()
+		// 评审返工(S6/S4 时序):create 返回即显式 release 一次——beginCreate
+		// 的 release 幂等(creating[sid]==ch 才删+closeOnce),此刻 creating
+		// 条目已清,下方 S6/confirm 收敛里的 EndAndSignal→assistCloseTerminal
+		// 不再等本闭包自己的 defer release,不吃满一轮 createWait;defer 保留
+		// 兜 panic。
+		// S6:未落地收敛——createWithSink 对上限闸/围栏自杀/startProcess
+		// error 三类只错误帧上抛、状态机零收敛,会话会挂着 active 却无 PTY
+		// 可用(唯一收敛原=2h cap)。会话仍 active 且 PTY 未在册即按
+		// terminal_limit 终态收口(上行让云端得知道,照 :上方 limit 臂同款
+		// 惯例失败仅 Warn);闸关场(S2 已终态)isActiveSession=false 天然跳
+		// 过,幂等。
+		if s.assist.isActiveSession(sessionID) && s.terminal.get(sessionID) == nil {
+			if _, err := s.assist.EndAndSignal(AssistEndTerminalLimit); err != nil {
+				logger.Warn(fmt.Sprintf("[ASSIST] terminal_limit end failed session_id=%s error=%v", sessionID, err))
+			}
+		}
 		// 落地后确认(T3 TOCTOU):入口复检(:上方 isActiveSession)通过后、
 		// beginCreate 之前,终态钩子可整体跑完(E 臂的 assistCloseTerminal
 		// 只等 creating 表已有条目,本会话条目尚未登记→get==nil skip)——
@@ -1020,12 +1297,34 @@ func (s *AgentService) assistOnActivated(sessionID string) {
 // 已终态(批准/过期边界竞态)即杀刚落地的 PTY。三向交错收敛:
 // ①E 全部先完成→确认见 ended→kill;
 // ②E 的 finishLocked 晚于确认→E 的 assistCloseTerminal 等 creating 条目
-//  (release 在确认之后才跑),条目清空后 get!=nil→kill(若确认已 kill,则
-//  waitTerminal 已删表,get==nil→skip)——两向都单次收敛,assistKillTerminal
-//  的 get 闸保证不重复发 close/exit 帧,session.kill 幂等兜底;
+//
+//	(release 在确认之后才跑),条目清空后 get!=nil→kill(若确认已 kill,则
+//	waitTerminal 已删表,get==nil→skip)——两向都单次收敛,assistKillTerminal
+//	的 get 闸保证不重复发 close/exit 帧,session.kill 幂等兜底;
+//
 // ③E 完成于入口复检之前→复检 false,不 beginCreate(既有防线)。
+//
+// S4:闸复核纵深兜底——总闸(RemoteAssistEnabled)/remote_terminal 闸在
+// create 在途期间翻关时,T1 围栏保证 PTY 不落地,但若 PTY 恰先落地,状态机
+// 会留 active 无主 PTY 的僵尸(唯一收敛原=2h cap,云端不知情)。闸假即杀+
+// 终态收敛(先杀后 EndAndSignal:杀已完成的收敛,End 的 close 钩子对已删表
+// 会话 get==nil skip,不再挂 creating 等待);闸真维持既有语义。闸读 s.mu,
+// 本函数跑在 safeGo 异步段(m.mu 锁外),无锁序风险;与 S2 的翻闸即时收敛
+// 幂等(处理器已终态时 isActiveSession=false→只走 kill,无害)。
 func (s *AgentService) confirmAssistCreateAlive(sid string) {
-	if s.assist != nil && !s.assist.isActiveSession(sid) {
+	if s.assist == nil {
+		return
+	}
+	if !s.RemoteAssistEnabled() || !s.assistTerminalGateOpen() {
+		s.assistKillTerminal(sid)
+		if s.assist.isActiveSession(sid) {
+			if _, err := s.assist.EndAndSignal(AssistEndClient); err != nil && !errors.Is(err, ErrAssistNothingToEnd) {
+				logger.Warn(fmt.Sprintf("[ASSIST] gate-closed end failed session_id=%s error=%v", sid, err))
+			}
+		}
+		return
+	}
+	if !s.assist.isActiveSession(sid) {
 		s.assistKillTerminal(sid)
 	}
 }
@@ -1044,7 +1343,18 @@ func (s *AgentService) assistOnEnded(sessionID string, reason assistEndReason) {
 	}
 	s.assistCloseTerminal(sessionID)
 	if s.assist != nil {
-		s.assist.notifyAndClearViews(sessionID, assistEndFrame(sessionID, reason))
+		// S5:观看收摊异步化。notifyAndClearViews 逐 sink 串行写,单 sink 写
+		// 期限 10s(handlers 观看腿 assistViewWriteDeadline),N 个卡死观看端
+		// 会把钩子 goroutine(云端 assist.end 路径=WS 读循环)停摆 10s×N,
+		// admin/手机 input 帧排队在后——包 safeGo 让终态钩子即时归返。锁纪律
+		// 不破:钩子本就在 m.mu 锁外执行,notifyAndClearViews 自取 viewsMu 且
+		// 「锁内取扇出快照、锁外写」;晚注册竞态由 handler 注册后复检兜
+		// (drain 快照必晚于 finishLocked 提交,复检读必晚于注册,无新孤儿类)。
+		// 进程退出路径不受影响:Shutdown 直调的 DrainViewsForShutdown(T4)保持
+		// 同步,不在此异步化。
+		safeGo("assist.views.drain", func() {
+			s.assist.notifyAndClearViews(sessionID, assistEndFrame(sessionID, reason))
+		})
 	}
 }
 
@@ -1070,14 +1380,17 @@ func (s *AgentService) assistCloseTerminal(sid string) {
 
 // assistWaitCreateSettled 等在途 create 收尾:creating 表无本会话条目(已
 // 落地或从未起跑)即真;cap 窗口内逐轮续等(agentTerminalCreateWaitTimeout
-// 单轮),超窗放弃返回 false。
+// 单轮),超窗放弃返回 false。单轮时长进循环前一次性快照:后台关闭
+// goroutine 会跨测试存活,全局旋钮(测试可改写)逐轮裸读会与后续测试的
+// 写构成数据竞争(-race 实证);单次调用内取同值,语义不变。
 func (s *AgentService) assistWaitCreateSettled(sid string, cap time.Duration) bool {
 	deadline := time.Now().Add(cap)
+	wait := agentTerminalCreateWaitTimeout
 	for s.assistCreateInFlight(sid) {
 		if time.Now().After(deadline) {
 			return false
 		}
-		s.terminal.waitForCreate(sid, agentTerminalCreateWaitTimeout)
+		s.terminal.waitForCreate(sid, wait)
 	}
 	return true
 }

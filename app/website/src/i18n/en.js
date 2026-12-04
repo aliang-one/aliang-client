@@ -2160,4 +2160,10 @@ export default {
   assist_watch_tab_page: 'Page',
   assist_watch_tab_terminal: 'Terminal',
   assist_watch_page_syncing: 'Waiting for screen sync…',
+  // -- Remote assist master gate (F3, settings card) --
+  agent_subAssist: 'Remote Assist',
+  assistGates_title: 'Remote Assist',
+  assistGates_desc: 'Master gate for assist sessions: when off, this device rejects new assist requests and any ongoing session ends immediately.',
+  assistGates_loadFailed: 'Failed to load',
+  assistGates_saveFailed: 'Failed to save',
 };

@@ -83,7 +83,9 @@ func TestAssistStateMachineGuards(t *testing.T) {
 }
 
 func TestAssistPendingExpiry(t *testing.T) {
-	m := newTestAssistManager()
+	m := newTestAssistManagerWithSink(t)
+	var up []map[string]interface{}
+	m.SetFrameSink(func(f map[string]interface{}) error { up = append(up, f); return nil })
 	sid, _ := m.Request("")
 	m.AdvanceClock(6 * time.Minute) // pending 5m 过期
 	snap := m.Snapshot()
@@ -92,6 +94,11 @@ func TestAssistPendingExpiry(t *testing.T) {
 	}
 	if snap.SessionID != sid {
 		t.Fatalf("ended snapshot must carry session id: got %q want %q", snap.SessionID, sid)
+	}
+	// S1:懒扫时间终态的上行 assist.end(device→cloud)——云端房间定时器对账
+	// 依据,不再挂账(帧形复用 EndAndSignal 的 assist.end 分支)。
+	if len(up) != 1 || up[0]["type"] != models.AgentEventAssistEnd || up[0]["session_id"] != sid || up[0]["reason"] != string(AssistEndExpired) {
+		t.Fatalf("expired sweep must uplink assist.end{reason=pending_expired}, got %v", up)
 	}
 	// 过期后可重新申请
 	if _, err := m.Request("again"); err != nil {
@@ -104,12 +111,70 @@ func TestAssistPendingExpiry(t *testing.T) {
 }
 
 func TestAssistDurationCap(t *testing.T) {
-	m := newTestAssistManager()
+	m := newTestAssistManagerWithSink(t)
+	var up []map[string]interface{}
+	m.SetFrameSink(func(f map[string]interface{}) error { up = append(up, f); return nil })
 	sid, _ := m.Request("")
 	_ = m.CloudApproved(sid)
 	m.AdvanceClock(2*time.Hour + time.Minute)
 	if snap := m.Snapshot(); snap.EndReason != AssistEndDurationCap {
 		t.Fatalf("duration cap must fire, got %+v", snap)
+	}
+	// S1:duration_cap 懒扫同族上行 assist.end{reason=duration_cap}。
+	if len(up) != 1 || up[0]["type"] != models.AgentEventAssistEnd || up[0]["session_id"] != sid || up[0]["reason"] != string(AssistEndDurationCap) {
+		t.Fatalf("duration cap sweep must uplink assist.end{reason=duration_cap}, got %v", up)
+	}
+}
+
+// TestAssistCloudInitiatedEndDoesNotUplink S1 反回环钉测:云端发起的终态
+// (CloudRejected/CloudEnd,含重复 end 帧的 dup 吞)不走设备→云上行——上行
+// 只属于设备侧自发收敛(客户端路径 *AndSignal、时间终态 sweep 补链),云端
+// 回环上行会让 admin 看到设备对它自己的裁决回执(且 S1 补链的 expired/
+// duration_cap 帧可能诱发云端补 end,必须零回响)。
+func TestAssistCloudInitiatedEndDoesNotUplink(t *testing.T) {
+	m := newTestAssistManagerWithSink(t)
+	var up []map[string]interface{}
+	m.SetFrameSink(func(f map[string]interface{}) error { up = append(up, f); return nil })
+
+	sid, err := m.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(up) != 1 {
+		t.Fatalf("request must uplink exactly once, got %v", up)
+	}
+	// CloudRejected:云端拒绝 → 零上行。
+	if err := m.CloudRejected(sid); err != nil {
+		t.Fatal(err)
+	}
+	if len(up) != 1 {
+		t.Fatalf("cloud-initiated rejection must not uplink, got %v", up)
+	}
+
+	m.AdvanceClock(61 * time.Second) // 跳出冷却
+	sid2, err := m.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = m.CloudApproved(sid2)
+	if len(up) != 2 {
+		t.Fatalf("second request must uplink once more, got %v", up)
+	}
+	// CloudEnd:云端裁决 → 零上行。
+	if err := m.CloudEnd(sid2, AssistEndAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if len(up) != 2 {
+		t.Fatalf("cloud-initiated end must not uplink, got %v", up)
+	}
+	// 已终会话的重复 end 帧:dup 吞掉,同样零上行。
+	if _, err := m.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistEnd, "session_id": sid2, "reason": string(AssistEndAdmin),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(up) != 2 {
+		t.Fatalf("duplicate cloud end must not uplink, got %v", up)
 	}
 }
 
@@ -271,6 +336,42 @@ func TestAssistRequestOfflineWriterFails(t *testing.T) {
 	if _, err := m.Request("retry"); err != nil {
 		t.Fatalf("retry after rolled-back request must not hit cooldown: %v", err)
 	}
+}
+
+// TestAssistSameStateMessageUpdateSurvivesSignalFailure S3 失败缝钉测:同态
+// 留言更新在信令送达后才落本地——信令失败时报错且本地保留旧留言,与云端
+// 队列里等待审批的一致(不再出现「本地新留言、云端旧留言」的错位)。
+func TestAssistSameStateMessageUpdateSurvivesSignalFailure(t *testing.T) {
+	m := newTestAssistManagerWithSink(t)
+	healthy := true
+	m.SetFrameSink(func(map[string]interface{}) error {
+		if healthy {
+			return nil
+		}
+		return errors.New("signal down")
+	})
+	sid, err := m.RequestAndSignal("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy = false
+	// 同态更新信令失败:必须报错(RequestAndSignal 的失败上抛契约),且本地
+	// 不落新值——先 mutate 后信令的旧实现会让 Snapshot().Message 已经是 "b"。
+	if _, err := m.RequestAndSignal("b"); err == nil {
+		t.Fatal("same-state update with a failing writer must fail")
+	}
+	if got := m.Snapshot().Message; got != "a" {
+		t.Fatalf("local message must keep the last delivered value on signal failure, got %q", got)
+	}
+	// 信令恢复后补发成功,留言才落新值(先写帧后落值的时序)。
+	healthy = true
+	if _, err := m.RequestAndSignal("c"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Snapshot().Message; got != "c" {
+		t.Fatalf("message must land only after the signal is delivered, got %q", got)
+	}
+	_ = sid
 }
 
 func TestAssistUplinkFrameShapes(t *testing.T) {
@@ -602,6 +703,49 @@ func TestAssistRrFrameRelayToViews(t *testing.T) {
 	}
 	if n := probe.count(); n != before {
 		t.Fatalf("mismatched sid must not reach view sinks, probe frames %d -> %d", before, n)
+	}
+
+	// ⑤ S7 底座回放:注入过 rr.snapshot/nav 后注册第二个 sink,新 sink 原样
+	// 收到底座帧(晚加入/重连观看端的续屏;且不含增量 rr.event——底座语义
+	// =全量快照+当前页面,delta 不缓存)。
+	probe2 := &assistViewProbe{}
+	s.AssistRegisterViewSink(sid, "view-base", probe2.fan)
+	t.Cleanup(func() { s.AssistUnregisterViewSink(sid, "view-base") })
+	if !assistWaitUntil(2*time.Second, func() bool {
+		_, ok := probe2.frameOfType(models.AgentEventAssistRrSnapshot)
+		return ok
+	}) {
+		t.Fatalf("late view sink must receive the cached rr base (snapshot), got %v", probe2.frames)
+	}
+	baseSnap, _ := probe2.frameOfType(models.AgentEventAssistRrSnapshot)
+	if baseSnap["session_id"] != sid || !strings.Contains(fmt.Sprint(baseSnap["data"]), `"node":"<html/>"`) {
+		t.Fatalf("replayed rr base must be verbatim, got %v", baseSnap)
+	}
+	if _, ok := probe2.frameOfType(models.AgentEventAssistNav); !ok {
+		t.Fatalf("late view sink must receive the cached rr base (nav), got %v", probe2.frames)
+	}
+	if _, ok := probe2.frameOfType(models.AgentEventAssistRrEvent); ok {
+		t.Fatal("rr base replay must not include delta events")
+	}
+
+	// ⑥ 负例:终态清缓存后注册收不到底座(缓存随会话终态清空)。先等已注册
+	// 观看端收完 assist.end(收摊已异步化,S5)——drain 落地=桶已清,晚注册
+	// 才是确定性的「孤儿」。
+	if err := s.assist.End(AssistEndAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := probe2.endFrame()
+		return ok
+	}) {
+		t.Fatal("registered view sink must receive assist.end on terminal state")
+	}
+	probe3 := &assistViewProbe{}
+	s.AssistRegisterViewSink(sid, "view-late", probe3.fan)
+	t.Cleanup(func() { s.AssistUnregisterViewSink(sid, "view-late") })
+	time.Sleep(50 * time.Millisecond)
+	if n := probe3.count(); n != 0 {
+		t.Fatalf("post-end registration must not replay a cleared base, got %v", probe3.frames)
 	}
 }
 
@@ -1059,25 +1203,32 @@ func TestAssistTerminalLifecycle(t *testing.T) {
 			h.upOfTypes(models.AgentEventTerminalOutput), len(probe.frames))
 	}
 
-	// End → 终端关闭、观看 sink 收 assist.end{reason}、注册表清空。
+	// End → 终端关闭、观看 sink 收 assist.end{reason}、注册表清空。观看收摊
+	// 已异步化(S5:notifyAndClearViews 包 safeGo,钩子不被卡死观看端拖住)
+	// ——终帧与桶清都用轮询断言,不再依赖钩子 goroutine 上的同步时序。
 	if err := h.svc.assist.End(AssistEndAdmin); err != nil {
 		t.Fatal(err)
 	}
 	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
 		t.Fatal("end must close the assist terminal")
 	}
-	endFrame, ok := probe.endFrame()
-	if !ok {
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := probe.endFrame()
+		return ok
+	}) {
 		t.Fatalf("view sink must receive assist.end, got %v", probe.frames)
 	}
+	endFrame, _ := probe.endFrame()
 	if endFrame["reason"] != string(AssistEndAdmin) || endFrame["session_id"] != sid {
 		t.Fatalf("assist.end frame = %v, want reason=%s session=%s", endFrame, AssistEndAdmin, sid)
 	}
-	// 注册表已清:后续扇出无接收者(内部态断言)。
-	h.svc.assist.viewsMu.Lock()
-	_, hasViews := h.svc.assist.views[sid]
-	h.svc.assist.viewsMu.Unlock()
-	if hasViews {
+	// 注册表已清:后续扇出无接收者(内部态断言,drain 落地后成立)。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		h.svc.assist.viewsMu.Lock()
+		defer h.svc.assist.viewsMu.Unlock()
+		_, hasViews := h.svc.assist.views[sid]
+		return !hasViews
+	}) {
 		t.Fatal("end must clear the view sink registry for the session")
 	}
 }
@@ -1425,7 +1576,14 @@ func TestAssistViewSinkPanicDoesNotKillFanLoop(t *testing.T) {
 	if err := s.assist.End(AssistEndAdmin); err != nil {
 		t.Fatal(err) // 走到这里 = panic 被 recover,进程与断言都活着
 	}
-	if endFrame, ok := healthy.endFrame(); !ok || endFrame["reason"] != string(AssistEndAdmin) {
+	// 终帧送达已异步化(S5 safeGo drain):轮询而非裸读。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := healthy.endFrame()
+		return ok
+	}) {
+		t.Fatalf("healthy sink must still get assist.end alongside a panicking sibling, got %+v", healthy.frames)
+	}
+	if endFrame, _ := healthy.endFrame(); endFrame["reason"] != string(AssistEndAdmin) {
 		t.Fatalf("healthy sink must still get assist.end alongside a panicking sibling, got %+v", healthy.frames)
 	}
 }
@@ -1576,9 +1734,10 @@ func TestAssistTerminalCloseGiveUpOnBlockedCreate(t *testing.T) {
 // ——— Task 7:观看 WS 的 services 侧形态 ———
 
 // TestAssistViewFanErrorAutoUnregisters 钉观看 WS 的扇出错误自动注销
-// (handler 观看连接的 fanFn 写失败=连接死/超时,P1 策略:任何 fan 错误→
-// 注销该 viewID,观看端重连=新注册;注册表不积累死 sink)。错误路径与
-// panic 路径都走注销(fanOneView 两者都按失败计)。
+// (handler 观看连接的 fanFn 写失败=连接死/超时;S8 阈值化:连续
+// assistFanFailThreshold 次失败才注销该 viewID——单次瞬时写超时不再永久
+// 摘除黑屏,观看端重连=新注册;注册表不积累死 sink)。panic 路径仍立即
+// 注销(不可自愈),见 TestAssistViewSinkPanicDoesNotKillFanLoop。
 func TestAssistViewFanErrorAutoUnregisters(t *testing.T) {
 	h := newTestAssistManagerWithFakeTerminal(t)
 	s := h.svc
@@ -1596,12 +1755,16 @@ func TestAssistViewFanErrorAutoUnregisters(t *testing.T) {
 		return errors.New("write: broken pipe")
 	})
 	s.assist.RegisterViewSink(sid, "v-live", healthy.fan)
-	// 触发一次输出:死 sink 报错 → 自动注销。
+	// 第一轮输出:健康 sink 照常收到;死 sink 失败进入连续计数(阈值内不摘除)。
 	h.fakeTerminalEmit(sid, "one")
 	if !assistWaitUntil(5*time.Second, func() bool { return healthy.Got("one") }) {
 		t.Fatal("healthy sink must receive the frame")
 	}
-	// 注销是 fanOneView 返回错误后的下一步,中间隔着 recover/日志落盘——
+	// 再补满阈值(共 assistFanFailThreshold 次连续失败)→ 判死注销。
+	for i := 1; i < assistFanFailThreshold; i++ {
+		h.fakeTerminalEmit(sid, fmt.Sprintf("dead-%d", i))
+	}
+	// 注销是 bumpViewFanFailure 达阈值后的下一步,中间隔着 recover/日志落盘——
 	// 有界等待而非裸断言(裸查会在窗口期假红,-race 下偶发)。
 	if !assistWaitUntil(5*time.Second, func() bool {
 		s.assist.viewsMu.Lock()
@@ -1609,7 +1772,7 @@ func TestAssistViewFanErrorAutoUnregisters(t *testing.T) {
 		_, deadStill := s.assist.views[sid]["v-dead"]
 		return !deadStill
 	}) {
-		t.Fatal("erroring sink must be auto-unregistered after a fan failure")
+		t.Fatal("erroring sink must be auto-unregistered after consecutive fan failures")
 	}
 	s.assist.viewsMu.Lock()
 	_, liveStill := s.assist.views[sid]["v-live"]
@@ -1621,6 +1784,103 @@ func TestAssistViewFanErrorAutoUnregisters(t *testing.T) {
 	h.fakeTerminalEmit(sid, "two")
 	if !assistWaitUntil(5*time.Second, func() bool { return healthy.Got("two") }) {
 		t.Fatal("healthy sink must keep receiving after sibling auto-unregister")
+	}
+}
+
+// TestAssistViewFanFailureThresholdStateMachine S8 状态机钉测(阈值缩短到 2,
+// agentTerminalCreateWaitTimeout 同款 var 缩短惯例):单次失败→仍在册→一次
+// 成功清零→再单次失败仍在册→连续第二次失败达阈值→摘除。摘除计数随注销
+// 清理,重注册后计数从零起算(RegisterViewSink 清零)。
+func TestAssistViewFanFailureThresholdStateMachine(t *testing.T) {
+	prev := assistFanFailThreshold
+	assistFanFailThreshold = 2
+	t.Cleanup(func() { assistFanFailThreshold = prev })
+
+	h := newTestAssistManagerWithFakeTerminal(t)
+	s := h.svc
+	sid, _ := s.assist.RequestAndSignal("")
+	if _, err := s.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalCWD(sid) != "" }) {
+		t.Fatal("terminal must be live")
+	}
+
+	// failAt:按调用序失败的轮次——1 失败、2 成功、3 失败、4 失败(阈值 2)。
+	failAt := map[int]bool{1: true, 3: true, 4: true}
+	var mu sync.Mutex
+	calls := 0
+	s.assist.RegisterViewSink(sid, "v-flaky", func(map[string]interface{}) error {
+		mu.Lock()
+		calls++
+		c := calls
+		mu.Unlock()
+		if failAt[c] {
+			return errors.New("flaky write")
+		}
+		return nil
+	})
+	waitCalls := func(n int) bool {
+		return assistWaitUntil(5*time.Second, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return calls >= n
+		})
+	}
+	stillRegistered := func() bool {
+		s.assist.viewsMu.Lock()
+		defer s.assist.viewsMu.Unlock()
+		_, ok := s.assist.views[sid]["v-flaky"]
+		return ok
+	}
+
+	// ① 单次失败:仍在册(阈值内不摘除)。
+	h.fakeTerminalEmit(sid, "f1")
+	if !waitCalls(1) {
+		t.Fatal("flaky sink must be invoked")
+	}
+	if !stillRegistered() {
+		t.Fatal("single failure must not unregister (threshold)")
+	}
+	// ② 一次成功:连续计数清零。
+	h.fakeTerminalEmit(sid, "f2")
+	if !waitCalls(2) {
+		t.Fatal("flaky sink must be invoked again")
+	}
+	if !stillRegistered() {
+		t.Fatal("success must clear the failure count")
+	}
+	// ③ 清零后的单次失败:仍在册(计数重新起算)。
+	h.fakeTerminalEmit(sid, "f3")
+	if !waitCalls(3) {
+		t.Fatal("flaky sink must be invoked after the success")
+	}
+	if !stillRegistered() {
+		t.Fatal("failure count must restart from zero after a success")
+	}
+	// ④ 连续第二次失败:达阈值 → 摘除(计数随注销一并清)。
+	h.fakeTerminalEmit(sid, "f4")
+	if !assistWaitUntil(5*time.Second, func() bool { return !stillRegistered() }) {
+		t.Fatal("consecutive failures must reach the threshold and unregister")
+	}
+	s.assist.viewsMu.Lock()
+	failsLeft := len(s.assist.fanFails)
+	s.assist.viewsMu.Unlock()
+	if failsLeft != 0 {
+		t.Fatalf("failure counts must be cleaned up with the unregistration, left=%d", failsLeft)
+	}
+	// 收尾(防 -race 假红):cleanup 恢复阈值常量前先终态收摊——杀终端使
+	// copy 循环退出,f4 之后的扇出再无触发源;views 空证最后一次扇出(含
+	// 对 assistFanFailThreshold 的读)已落地,cleanup 的写不再有并发读者。
+	_, _ = s.assist.EndAndSignal(AssistEndClient)
+	if !assistWaitUntil(5*time.Second, func() bool {
+		s.assist.viewsMu.Lock()
+		defer s.assist.viewsMu.Unlock()
+		return len(s.assist.views) == 0
+	}) {
+		t.Fatal("session end must drain the view registry")
 	}
 }
 
@@ -1793,7 +2053,7 @@ func TestAssistTerminalReplayToTombstone(t *testing.T) {
 
 // TestAssistTimeTerminalSideEffects 时间终态的副作用链(A5 测试网):懒扫落
 // duration_cap 终态不只需 Snapshot 汇报,还须物理关掉 PTY+上行 assist.end
- // +观看端收终帧——此前用例只断言 Snapshot 字段,「终态钩子断链导致懒扫落
+// +观看端收终帧——此前用例只断言 Snapshot 字段,「终态钩子断链导致懒扫落
 // 终态却不关终端」对套件不可见(测试有效性审计:过期路径零副作用断言)。
 func TestAssistTimeTerminalSideEffects(t *testing.T) {
 	h := newTestAssistManagerWithFakeTerminal(t)
@@ -1813,18 +2073,26 @@ func TestAssistTimeTerminalSideEffects(t *testing.T) {
 	h.svc.assist.RegisterViewSink(sid, "view-cap", probe.fan)
 
 	// 时钟越过 2h 上限 → 懒扫收敛 → 副作用链:PTY 物理关闭 + 观看端收
-	// assist.end(本地扇出)。注:懒扫终态的上行 assist.end(device→cloud)
-	// 是挂账缺口(终态帧族上行缝,审计台账 medium),不在此钉成期望。
+	// assist.end(本地扇出)+ 上行 assist.end{reason=duration_cap}(S1:
+	// 设备侧时间终态与客户端路径同样上行,云端房间定时器有对账依据)。
 	h.svc.assist.AdvanceClock(2*time.Hour + time.Minute)
 	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
 		t.Fatal("duration cap must kill the assist PTY (side effect of sweep's end hook)")
 	}
-	endFrame, ok := probe.endFrame()
-	if !ok {
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := probe.endFrame()
+		return ok
+	}) {
 		t.Fatalf("view sink must receive assist.end on duration cap, got %v", probe.frames)
 	}
+	endFrame, _ := probe.endFrame()
 	if endFrame["reason"] != string(AssistEndDurationCap) {
 		t.Fatalf("assist.end reason = %v, want %s", endFrame["reason"], AssistEndDurationCap)
+	}
+	// S1 上行:懒扫终态的 assist.end(device→cloud)。
+	ups := h.upOfTypes(models.AgentEventAssistEnd)
+	if len(ups) == 0 || ups[len(ups)-1]["session_id"] != sid || ups[len(ups)-1]["reason"] != string(AssistEndDurationCap) {
+		t.Fatalf("duration cap sweep must uplink assist.end{reason=duration_cap}, got %v", h.upOfTypes(models.AgentEventAssistEnd))
 	}
 }
 
@@ -1861,6 +2129,18 @@ func TestAssistSweepTickerDrivesTimeout(t *testing.T) {
 		return h.svc.assist.Snapshot().EndReason == AssistEndDurationCap && !h.fakeTerminalAlive(sid)
 	}) {
 		t.Fatal("periodic sweep ticker must converge duration cap without manual Snapshot/AdvanceClock")
+	}
+	// S1:周期 sweep 收敛的时间终态同样上行 assist.end{reason=duration_cap}
+	// (Sink 装置见 harness;此断言钉「ticker 路径的上行」而非懒扫路径)。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		ups := h.upOfTypes(models.AgentEventAssistEnd)
+		if len(ups) == 0 {
+			return false
+		}
+		last := ups[len(ups)-1]
+		return last["session_id"] == sid && last["reason"] == string(AssistEndDurationCap)
+	}) {
+		t.Fatalf("periodic sweep must uplink assist.end{reason=duration_cap}, got %v", h.upOfTypes(models.AgentEventAssistEnd))
 	}
 
 	h.svc.assist.stopSweep()
@@ -2000,4 +2280,270 @@ func TestConfirmAssistCreateAlivePrimitives(t *testing.T) {
 	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
 		t.Fatal("confirm must kill the PTY after terminal state")
 	}
+}
+
+// ——— S2/S4:remote_terminal 闸与 assist 腿的收敛联动 ———
+
+// setAgentDeviceTerminalGate 把 Device.RemoteTerminalEnabled 置为给定值(生产由
+// settings 推送在 s.mu 下落地;夹具直写同字段,remoteTerminalEnabled 读侧
+// 同源)。
+func setAgentDeviceTerminalGate(s *AgentService, enabled bool) {
+	s.mu.Lock()
+	s.state.Device = &models.AgentDevice{RemoteTerminalEnabled: enabled}
+	s.mu.Unlock()
+}
+
+// TestRemoteTerminalGateOffEndsActiveAssist S2:remote_terminal 闸翻关与总闸
+// 同构收敛协助腿。closeAll 只杀含 assist 前缀的 PTY,不动状态机/观看桶——
+// 观看 WS 被 assistViewPingLoop 持续保活、不收终帧就永不收摊;关闸处理器
+// (applyRemoteDeviceSettings 的 terminalDisabled 分支)在 closeAll 后补
+// assistEndForRemoteTerminalGate,终态+上行+观看收摊全链一次到位。本测试
+// 复刻调用点序(closeAll→联动体)断言四件。
+func TestRemoteTerminalGateOffEndsActiveAssist(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	s := h.svc
+	sid, err := s.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+	probe := &assistViewProbe{}
+	s.assist.RegisterViewSink(sid, "view-gate", probe.fan)
+
+	// 翻关 remote_terminal 闸(settings 推送落地的同字段),复刻关闸处理器
+	// 的调用点序:closeAll → assistEndForRemoteTerminalGate。
+	setAgentDeviceTerminalGate(s, false)
+	s.terminal.closeAll()
+	s.assistEndForRemoteTerminalGate()
+
+	// ① 快照终态(关闸族=client_end,与 assistEndForDisable 同形)。
+	if snap := s.assist.Snapshot(); snap.State != assistStateEnded || snap.EndReason != AssistEndClient {
+		t.Fatalf("remote_terminal gate off must end the active session client_end, got %+v", snap)
+	}
+	// ② assist 前缀 PTY 已被 closeAll 杀。
+	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
+		t.Fatal("closeAll must kill the assist-prefixed PTY")
+	}
+	// ③ 上行有关闸帧(附录 A #4:关闸恒 cancel 帧型)。
+	cancels := h.upOfTypes(models.AgentEventAssistCancel)
+	if len(cancels) == 0 || cancels[len(cancels)-1]["session_id"] != sid {
+		t.Fatalf("gate off must uplink assist.cancel{session_id}, got %v", h.upOfTypes(models.AgentEventAssistCancel))
+	}
+	// ④ 观看端收 assist.end + 桶清(收摊异步化,S5,轮询)。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := probe.endFrame()
+		return ok
+	}) {
+		t.Fatalf("view sink must receive assist.end on gate off, got %v", probe.frames)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return s.AssistViewBucketEmpty(sid) }) {
+		t.Fatal("gate off must clear the view bucket")
+	}
+}
+
+// TestAssistApprovalRejectedWhenRemoteTerminalGateClosed S2②:闸已在关态时
+// approved → 不建 PTY 且会话终态。审批与激活之间翻关的竞窗由激活钩子的闸
+// 复核兜住(关闸处理器只收敛已活跃会话,竞窗里的批准不能照常起 PTY)。
+func TestAssistApprovalRejectedWhenRemoteTerminalGateClosed(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	s := h.svc
+	sid, err := s.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 闸先关(approved 在途)。
+	setAgentDeviceTerminalGate(s, false)
+	if _, err := s.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 不建 PTY(激活钩子闸复核直接收口,create 根本不起跑)。
+	if got := h.spawner.spawnedCount(); got != 0 {
+		t.Fatalf("approved behind a closed remote_terminal gate must not spawn a PTY, spawned=%d", got)
+	}
+	if s.terminal.get(sid) != nil {
+		t.Fatal("no terminal may exist behind a closed remote_terminal gate")
+	}
+	// 会话终态(关闸族 client_end)+ 上行 cancel 帧。
+	if snap := s.assist.Snapshot(); snap.State != assistStateEnded || snap.EndReason != AssistEndClient {
+		t.Fatalf("gate-closed approval must end client_end, got %+v", snap)
+	}
+	cancels := h.upOfTypes(models.AgentEventAssistCancel)
+	if len(cancels) == 0 || cancels[len(cancels)-1]["session_id"] != sid {
+		t.Fatalf("gate-closed approval must uplink assist.cancel, got %v", h.upOfTypes(models.AgentEventAssistCancel))
+	}
+}
+
+// TestConfirmAssistCreateAliveGateClosed S4 闸假分支直测:confirm 在闸假时
+// 杀+收敛(先杀后 EndAndSignal——close 钩子对已删表会话 get==nil skip,不再
+// 挂 creating 等待);闸真时维持既有语义(仅终态才杀)。不改
+// agentTerminalCreateWaitTimeout 全局旋钮(理由见
+// TestGateFlipBeforeLandingConvergesAssistSession 头注:后台关闭 goroutine
+// 裸读该旋钮,测试改写即竞态);本测试 create 早已落地、无在途条目,钩子
+// 等待天然即时归返,不受影响。
+func TestConfirmAssistCreateAliveGateClosed(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	s := h.svc
+	sid, err := s.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+	// 闸假:确认杀 PTY + 会话收敛 client_end。
+	setAgentDeviceTerminalGate(s, false)
+	s.confirmAssistCreateAlive(sid)
+	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
+		t.Fatal("confirm must kill the PTY when the gate is closed")
+	}
+	if snap := s.assist.Snapshot(); snap.State != assistStateEnded || snap.EndReason != AssistEndClient {
+		t.Fatalf("confirm behind a closed gate must end client_end, got %+v", snap)
+	}
+	// 幂等复跑(双收敛幂等:已终态时 isActiveSession=false→只走 kill skip)。
+	s.confirmAssistCreateAlive(sid)
+	if snap := s.assist.Snapshot(); snap.EndReason != AssistEndClient {
+		t.Fatalf("repeated confirm must stay idempotent, got %+v", snap)
+	}
+}
+
+// ——— S6:headroom 过但落地失败 ———
+
+// TestAssistApprovalTerminalCreateFailureEndsTerminalLimit S6:hasHeadroom
+// 快照过但 create 落地失败(startProcess 定向报错,既有上限闸只错误帧上抛、
+// 状态机零收敛)→ 落地后收敛 terminal_limit:快照 ended/terminal_limit+上行
+// assist.end{reason=terminal_limit}+观看 probe 收终帧。镜像
+// TestAssistTerminalPoolHeadroom(池满在入口臂收口)的落地后互补面。
+func TestAssistApprovalTerminalCreateFailureEndsTerminalLimit(t *testing.T) {
+	// 不改 agentTerminalCreateWaitTimeout 全局旋钮(理由见
+	// TestGateFlipBeforeLandingConvergesAssistSession 头注);S6 收敛的
+	// EndAndSignal 钩子在 create 闭包内跑、creating 条目仍在途,钩子等待
+	// 以默认窗(2s)自限——上行断言本就轮询,不受时序影响。
+	h := newTestAssistManagerWithFakeTerminal(t)
+	s := h.svc
+	sid, err := s.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &assistViewProbe{}
+	s.assist.RegisterViewSink(sid, "view-limit", probe.fan)
+	// headroom 已过(池空),create 起跑后定向失败——入口 limit 臂触不到,
+	// 缺口在落地后。
+	s.terminal.startProcess = func(sessionID string, shell string, cwd string, rows int, cols int) (*agentTerminalSession, []io.Reader, error) {
+		return nil, nil, errors.New("spawn failed")
+	}
+	if _, err := s.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 快照终态 terminal_limit。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		snap := s.assist.Snapshot()
+		return snap.State == assistStateEnded && snap.EndReason == AssistEndTerminalLimit
+	}) {
+		t.Fatalf("failed landing must end the session terminal_limit, got %+v", s.assist.Snapshot())
+	}
+	// 上行 assist.end{reason=terminal_limit}。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		ups := h.upOfTypes(models.AgentEventAssistEnd)
+		return len(ups) > 0 && ups[len(ups)-1]["session_id"] == sid && ups[len(ups)-1]["reason"] == string(AssistEndTerminalLimit)
+	}) {
+		t.Fatalf("failed landing must uplink assist.end{reason=terminal_limit}, got %v", h.upOfTypes(models.AgentEventAssistEnd))
+	}
+	// 观看 probe 收终帧(S5 异步化,轮询)。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		end, ok := probe.endFrame()
+		return ok && end["reason"] == string(AssistEndTerminalLimit)
+	}) {
+		t.Fatalf("view probe must receive assist.end{terminal_limit}, got %v", probe.frames)
+	}
+	// 无 PTY 落地。
+	if s.terminal.get(sid) != nil {
+		t.Fatal("failed start must not leave a terminal behind")
+	}
+}
+
+// ——— S5:观看收摊异步化 ———
+
+// TestAssistEndNotifyAsyncDoesNotBlockCaller S5 钉测:一个卡死观看端(睡眠
+// 远超断言阈值)+ 一个健康 probe,CloudEnd 必须远早于卡死时长归返(终态钩子
+// 不被逐 sink 串行写拖住,读循环不被焊死);健康 probe 稍后仍收到 assist.end
+// (drain 异步落地)。进程退出路径(Shutdown 直调 DrainViewsForShutdown)保持
+// 同步,由 TestShutdownIdleAssistSilentAndDrainsGhostViews 钉住。
+func TestAssistEndNotifyAsyncDoesNotBlockCaller(t *testing.T) {
+	h := newTestAssistManagerWithFakeTerminal(t)
+	s := h.svc
+	sid, err := s.assist.RequestAndSignal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.assist.OnRemoteFrame(map[string]interface{}{
+		"type": models.AgentEventAssistApproved, "session_id": sid,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !assistWaitUntil(5*time.Second, func() bool { return h.fakeTerminalAlive(sid) }) {
+		t.Fatal("approved must spawn the assist PTY")
+	}
+	// 卡死观看端:阻塞 1s(远超 CloudEnd 的断言阈值 300ms;串行扇出里无论
+	// 迭代序,healthy 都会在阈值后的有界窗内收到终帧)。
+	block := make(chan struct{})
+	var blockOnce sync.Once
+	unblock := func() { blockOnce.Do(func() { close(block) }) }
+	t.Cleanup(unblock)
+	s.assist.RegisterViewSink(sid, "v-wedge", func(map[string]interface{}) error {
+		select {
+		case <-block:
+			return nil
+		case <-time.After(1 * time.Second):
+			return nil
+		}
+	})
+	healthy := &assistViewProbe{}
+	s.assist.RegisterViewSink(sid, "v-ok", healthy.fan)
+
+	start := time.Now()
+	if err := s.assist.CloudEnd(sid, AssistEndAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("cloud end must not wait on view drains, took %v", elapsed)
+	}
+	// 放行卡死 fan(若 drain 正卡在它上面):此后 healthy 的终帧必达。
+	unblock()
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := healthy.endFrame()
+		return ok
+	}) {
+		t.Fatalf("healthy view must receive assist.end (async drain), got %v", healthy.frames)
+	}
+}
+
+// ——— S10:remote_assist_v1 能力位 ———
+
+// TestAgentCapabilitiesAdvertiseRemoteAssistV1 S10 能力位声明:服务端按位门控
+// 下发 assist 帧族流量(含 rrweb 中继),老设备自动落不支持兼容路径——位
+// 缺席=服务端无从门控,等于能力面回退。
+func TestAgentCapabilitiesAdvertiseRemoteAssistV1(t *testing.T) {
+	caps := agentCapabilities()
+	for _, cap := range caps {
+		if cap == "remote_assist_v1" {
+			return
+		}
+	}
+	t.Fatalf("agentCapabilities() must advertise remote_assist_v1, got %v", caps)
 }

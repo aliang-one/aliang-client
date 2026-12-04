@@ -50,6 +50,11 @@
           />
         </template>
 
+        <!-- 远程协助：总开关真开关（自取状态，无 config/save 透传依赖）。 -->
+        <template v-else-if="active === 'assist'">
+          <AssistGatesSettings />
+        </template>
+
         <!-- aliangcode：customerConfig 依赖登录态，唯一带登录占位的子 tab
              （records / user-agent 未登录也可看，占位语义见 spec §5.4）。 -->
         <template v-else>
@@ -144,6 +149,7 @@ import AgentSkillsGlobalSettings from '../AgentSkillsGlobalSettings.vue';
 import AgentMemorySettings from '../AgentMemorySettings.vue';
 import CustomEnvSettings from '../CustomEnvSettings.vue';
 import PeerAccessSettings from './PeerAccessSettings.vue';
+import AssistGatesSettings from './AssistGatesSettings.vue';
 import OpenVikingSettings from './OpenVikingSettings.vue';
 import SystemStatusSettings from '../SystemStatusSettings.vue';
 import AgentFileAccessSettings from '../AgentFileAccessSettings.vue';
@@ -157,7 +163,8 @@ const agentSubTabs = [
   { key: 'records', labelKey: 'agent_subRecords' },
   { key: 'user-agent', labelKey: 'agent_subUserAgent' },
   { key: 'aliangcode', labelKey: 'agent_subAliangCode' },
-  { key: 'peer-access', labelKey: 'agent_subPeerAccess' }
+  { key: 'peer-access', labelKey: 'agent_subPeerAccess' },
+  { key: 'assist', labelKey: 'agent_subAssist' }
 ];
 
 export default {
@@ -175,6 +182,7 @@ export default {
     AgentMemorySettings,
     CustomEnvSettings,
     PeerAccessSettings,
+    AssistGatesSettings,
     SystemStatusSettings,
     AgentFileAccessSettings,
     OpenVikingSettings

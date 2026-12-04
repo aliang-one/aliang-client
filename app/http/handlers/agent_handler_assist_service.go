@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -95,6 +96,18 @@ func (h *AgentHandler) HandleAssistServiceProxy(w http.ResponseWriter, r *http.R
 		common.ErrorBadRequest(w, "Invalid assist service path", nil)
 		return
 	}
+	// 点段守卫(审计 P1):剥离后路径切段任一 "."/".." 即 400。r.URL.Path
+	// 已被 url.Parse 解码(%2e/%2e%2e/../../ 变体在入腿即成字面点段),切段
+	// 判定全覆盖且不误杀合法尾斜杠;刻意不 unescape 重编码——解码已完成,
+	// 再编码只会引入新缝隙。守卫与上方嵌套守卫同位同序(先于会话闸):
+	// 点段进上游 mux 会 cleanPath 失配 301,反代腿跟随即形成 loopback 自拨
+	// (第二跳 RemoteAddr=127.0.0.1,LAN cookie 形态借以够到本应 cookie 闸
+	// 的端点、审计真源被洗成 loopback)。线上资产 URL 全是内容寻址哈希名、
+	// 浏览器先解析 ./ 相对路径,无合法点段面,零误杀。
+	if assistServicePathHasDotSegment(stripped) {
+		common.ErrorBadRequest(w, "Invalid assist service path", nil)
+		return
+	}
 
 	// 会话闸(段④,requested/active 放行;写方法同闸——镜像操作只在会话期
 	// 放行,评审修订①的闸序前提)。
@@ -144,6 +157,19 @@ func assistServiceStrippedPath(path string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// assistServicePathHasDotSegment 点段判定(审计 P1,守卫在 handler 层):
+// 按 '/' 切段,任一段为 "."/".." 即点段形态。用切段而非 path.Clean 全路径
+// 对比——合法尾斜杠/多点段以外形态不误杀,且不改变 assistServiceStrippedPath
+// 的纯函数契约(表测语义不变)。
+func assistServicePathHasDotSegment(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // assistServiceEntryLoopbackMarker 入腿真源决策(透传腿背书的唯一真值源):
@@ -259,7 +285,12 @@ func (h *AgentHandler) proxyAssistService(w http.ResponseWriter, r *http.Request
 	req.Header.Del(services.AgentForwardedAuthorizationHeader)
 	req.Header.Del(services.AgentForwardedUserKeyHeader)
 
-	resp, err := h.fsClient.Do(req)
+	// 镜像专用 client(审计 P3):不跟随重定向(CheckRedirect=
+	// ErrUseLastResponse,3xx 原样返回交由观看端浏览器裁决)——共享 fsClient
+	// 默认跟随 10 跳,与点段 301 自拨链直接互锁;改共享 client 会波及 FS
+	// 上传下载/数据面代理腿,故单独增字段(assistClient,零硬超时与 fsClient
+	// 同口径,ctx 取消兜底)。
+	resp, err := h.assistClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -273,11 +304,77 @@ func (h *AgentHandler) proxyAssistService(w http.ResponseWriter, r *http.Request
 	// 那边 Set-Cookie 是登录流程必需。
 	w.Header().Del("Set-Cookie")
 	stripAssistFrameHeaders(w.Header())
+	// 3xx Location 归一(审计 P3 附加):上游回的是绝对地址
+	// (http://127.0.0.1:56431/…),原样透传会让观看端浏览器去拨自己机器的
+	// 同端口——归一成同源相对(保入腿挂载前缀,评审返工:admin 隧道腿的
+	// iframe 落在 /assist/:id/service/* 之下,归一成裸 path 会解析到平台
+	// origin 根、逃出镜像前缀)。
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if location := w.Header().Get("Location"); location != "" {
+			w.Header().Set("Location", assistServiceRelativeLocation(location,
+				assistServiceMountPrefix(r.URL.Path, strippedPath)))
+		}
+	}
 	w.WriteHeader(resp.StatusCode)
+	// 逐写 flush(审计 P2):小体积 SSE/事件帧(io.Copy 走 chunkWriter 的
+	// bufio,约 2KB)在 handler 返回或缓冲填满前不出网,镜像页
+	// operations/events 事件流整段迟滞——照 operationStreamWriter 惯例包
+	// Write 后即 flush 的 ResponseWriter;不支持 Flusher 的底层不包(行为同
+	// 改前),且只在头发出之后装(头未发出时 flush 无意义)。
+	if flusher, ok := w.(http.Flusher); ok {
+		w = assistServiceFlushWriter{ResponseWriter: w, flush: flusher.Flush}
+	}
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		return fmt.Errorf("copy assist service response: %w", err)
 	}
 	return nil
+}
+
+// assistServiceFlushWriter Write 后即 flush 的流穿包装(审计 P2,
+// operationStreamWriter 同形)。刻意不实现 ReaderFrom——io.Copy 优先走
+// ReadFrom 通道会绕过 per-Write flush,小帧滞缓冲的迟滞原样复现;嵌入字段
+// 是 http.ResponseWriter 接口,底层具体类型的 ReadFrom 不外露,io.Copy 恒走
+// per-Write 通道。
+type assistServiceFlushWriter struct {
+	http.ResponseWriter
+	flush func()
+}
+
+func (w assistServiceFlushWriter) Write(data []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(data)
+	w.flush()
+	return n, err
+}
+
+// assistServiceMountPrefix 入腿挂载前缀(评审返工):mux 子树注册下能到达
+// 本 handler 的路径前缀不变恒为 assistServicePrefix,剥前缀后的上游路径只
+// 对上游 origin 根成立,3xx Location 归一时重挂它——浏览器侧 Location 必须
+// 解析回镜像子树内,否则 admin 隧道腿对根相对重定向的追链会解析到平台
+// origin 根、逃出 /assist/:id/service 镜像前缀(平台侧 :id 段入设备前已剥,
+// 设备侧不可见;若未来平台改透传,重挂责任在平台腿,本层无从得知)。
+// 刻意从常量推导而非从入腿路径切割——精确前缀形(/assist/service 无尾斜杠)
+// 的 stripped 是归一产物 "/",从请求路径上取不出这个「后缀」。
+func assistServiceMountPrefix(_, _ string) string {
+	return strings.TrimSuffix(assistServicePrefix, "/")
+}
+
+// assistServiceRelativeLocation 3xx Location 归一为同源相对(审计 P3 附加):
+// 仅保 path+query,scheme://host 与 fragment 剥除;mountPrefix 非空时重挂入腿
+// 前缀(stripped 恒以 / 开头,直接拼接即可)。解析失败原样返回(畸形交由
+// 观看端浏览器自行裁决,代理腿不吞重定向)。
+func assistServiceRelativeLocation(location string, mountPrefix string) string {
+	u, err := url.Parse(location)
+	if err != nil {
+		return location
+	}
+	rel := u.EscapedPath()
+	if u.RawQuery != "" {
+		rel += "?" + u.RawQuery
+	}
+	if rel == "" {
+		rel = "/"
+	}
+	return mountPrefix + rel
 }
 
 // stripAssistFrameHeaders 剥 iframe 阻断头(spec §8.3):X-Frame-Options 全剥;

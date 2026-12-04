@@ -1681,6 +1681,10 @@ func agentCapabilities() []string {
 		// 设备互访阶段 2 增量 2（spec §6）：LAN 协商/直连数据面。具备该位才
 		// 参与 transfer.receive 的 direct_candidates 协商与 peer.lan.listen。
 		"peer_path_v1",
+		// 远程协助 assist 帧族+rrweb 中继能力位（S10）：服务端按位门控下发
+		// assist 流量，老设备自动落不支持兼容路径。位是声明性的，设备侧零
+		// 门控逻辑改动。
+		"remote_assist_v1",
 	)
 	return caps
 }

@@ -171,6 +171,96 @@ func TestContractPeerPunchFrames(t *testing.T) {
 	}
 }
 
+// 远程协助帧族契约锁(remote-assist P1/P2,审计 P6 补登):帧族常量早已
+// 登记(AgentEventAssist* 块)但契约自述此前漏登整族——对外下发表缺族=
+// 按契约构建的生产端断链。want 表照 TestContractPeerPunchFrames 形态锁
+// Required/Optional/Emits;方向基准同文件头注(client=设备,server=云端)。
+// assist.end 双向帧两端各登一条;rr 三帧载荷键真源在管理端采集侧,Optional
+// 键按帧语义保守登记(url/event/snapshot),设备纯中继不改写不回帧。
+func TestContractAssistFrames(t *testing.T) {
+	for typ, want := range map[string]string{
+		AgentEventAssistRequestUp:  "assist.request",
+		AgentEventAssistCancel:     "assist.cancel",
+		AgentEventAssistApproved:   "assist.approved",
+		AgentEventAssistRejected:   "assist.rejected",
+		AgentEventAssistEnd:        "assist.end",
+		AgentEventAssistState:      "assist.state",
+		AgentEventAssistRrEvent:    "assist.rr.event",
+		AgentEventAssistRrSnapshot: "assist.rr.snapshot",
+		AgentEventAssistNav:        "assist.nav",
+	} {
+		if typ != want {
+			t.Fatalf("常量 %q 漂移, want %q", typ, want)
+		}
+	}
+	c := DefaultAgentProtocolContract()
+	want := map[string]struct {
+		client   bool
+		server   bool
+		required []string
+		optional []string
+	}{
+		AgentEventAssistRequestUp:  {client: true, server: false, required: []string{"type", "session_id"}, optional: []string{"message"}},
+		AgentEventAssistCancel:     {client: true, server: false, required: []string{"type", "session_id"}},
+		AgentEventAssistApproved:   {client: false, server: true, required: []string{"type", "session_id"}},
+		AgentEventAssistRejected:   {client: false, server: true, required: []string{"type", "session_id"}},
+		AgentEventAssistEnd:        {client: true, server: true, required: []string{"type", "session_id", "reason"}},
+		AgentEventAssistState:      {client: false, server: true, required: []string{"type", "session_id"}, optional: []string{"state"}},
+		AgentEventAssistRrEvent:    {client: false, server: true, required: []string{"type", "session_id"}, optional: []string{"event"}},
+		AgentEventAssistRrSnapshot: {client: false, server: true, required: []string{"type", "session_id"}, optional: []string{"snapshot"}},
+		AgentEventAssistNav:        {client: false, server: true, required: []string{"type", "session_id", "url"}},
+	}
+	for typ, w := range want {
+		if gotClient := findProtocolEvent(c.WebSocket.ClientSends, typ) != nil; gotClient != w.client {
+			t.Fatalf("contract %s ClientSends=%t, want %t", typ, gotClient, w.client)
+		}
+		if gotServer := findProtocolEvent(c.WebSocket.ServerSends, typ) != nil; gotServer != w.server {
+			t.Fatalf("contract %s ServerSends=%t, want %t", typ, gotServer, w.server)
+		}
+		// 评审返工(P6):双端登记帧(client&&server,如 assist.end)两侧
+		// schema 各断言一遍——此前 if/else 只验一侧,云侧 Required 漏 reason
+		// 这类漂移对测试不可见。
+		legs := make([]*AgentProtocolEvent, 0, 2)
+		if w.client {
+			if schema := findProtocolEvent(c.WebSocket.ClientSends, typ); schema != nil {
+				legs = append(legs, schema)
+			}
+		}
+		if w.server {
+			if schema := findProtocolEvent(c.WebSocket.ServerSends, typ); schema != nil {
+				legs = append(legs, schema)
+			}
+		}
+		if len(legs) == 0 {
+			t.Fatalf("contract %s: 帧已登记但 schema 未找到", typ)
+		}
+		for _, schema := range legs {
+			if !sameStringSet(schema.Required, w.required) {
+				t.Fatalf("contract %s Required=%v, want %v", typ, schema.Required, w.required)
+			}
+			if !sameStringSet(schema.Optional, w.optional) {
+				t.Fatalf("contract %s Optional=%v, want %v", typ, schema.Optional, w.optional)
+			}
+		}
+	}
+	// assist.rr 中继流登记(Streams 表):rrweb 事件纯中继,只保 session_id。
+	var stream *AgentProtocolStream
+	for i := range c.Streams {
+		if c.Streams[i].Name == "assist_rr" {
+			stream = &c.Streams[i]
+		}
+	}
+	if stream == nil {
+		t.Fatalf("Streams 缺 assist_rr(rrweb 事件纯中继流)")
+	}
+	if stream.Event != AgentEventAssistRrEvent {
+		t.Fatalf("assist_rr Event=%q, want %q", stream.Event, AgentEventAssistRrEvent)
+	}
+	if !sameStringSet(stream.Required, []string{"session_id"}) {
+		t.Fatalf("assist_rr Required=%v, want [session_id]", stream.Required)
+	}
+}
+
 func findProtocolEvent(events []AgentProtocolEvent, typ string) *AgentProtocolEvent {
 	for i := range events {
 		if events[i].Type == typ {

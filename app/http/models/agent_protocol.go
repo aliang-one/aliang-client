@@ -356,6 +356,15 @@ func DefaultAgentProtocolContract() AgentProtocolContract {
 				// 终态写在 fail_reason；正常结束回 shell 真实退出码。stdout/stderr
 				// 各 256KiB 封顶，超出置 truncated。
 				{Type: AgentEventPeerExecResult, Required: []string{"type", "request_id", "target_device_id", "exit_code"}, Optional: []string{"stdout", "stderr", "truncated", "duration_ms", "fail_reason"}},
+				// 远程协助信令(remote-assist P1,审计 P6 补登):帧族常量早已
+				// 登记(AgentEventAssist* 块)但契约自述漏登整族——对外下发表
+				// 缺族=按契约构建的生产端断链。载荷最小(session_id 恒带,设备
+				// 身份由平台侧从连接取):request 带留言,cancel 是设备侧收口
+				// (client_end/撤销);end 双向帧设备侧形态,reason 云侧必填
+				// 缺失拒帧(云侧形态另登 ServerSends 尾块,两端各一条)。
+				{Type: AgentEventAssistRequestUp, Required: []string{"type", "session_id"}, Optional: []string{"message"}},
+				{Type: AgentEventAssistCancel, Required: []string{"type", "session_id"}},
+				{Type: AgentEventAssistEnd, Required: []string{"type", "session_id", "reason"}},
 			},
 			ServerSends: []AgentProtocolEvent{
 				{Type: AgentEventRegistered, Optional: []string{"device_id"}},
@@ -443,6 +452,21 @@ func DefaultAgentProtocolContract() AgentProtocolContract {
 				// public=公网直连声明(punch-public-peer):B 判本机候选可直拨。
 				{Type: AgentEventPeerPunchSessionResult, Required: []string{"type", "request_id", "ok"}, Optional: []string{"port", "fingerprint", "fail_reason", "public"}},
 				{Type: AgentEventPeerPunchCandidates, Required: []string{"type", "session_id", "candidates"}},
+				// 远程协助信令 + rrweb 中继(remote-assist P1/P2,审计 P6 补登):
+				// 云端→设备裁决回包 + assist.end 双向帧云侧形态(reason 云侧
+				// 必填缺失拒帧,与 ClientSends 尾块同一帧两端各登一条);state
+				// 是房间状态镜像(P1 仅日志,帧值可能缺省)。rr 三帧对设备不
+				// 透明纯扇出——enabled-device 门覆盖全族,设备不改写载荷、不
+				// 进状态机、无回帧;载荷键真源在管理端采集侧,本仓只有
+				// session_id 硬证据,Optional 键名按帧语义保守登记
+				// (event/snapshot/url),不虚标 Required。
+				{Type: AgentEventAssistApproved, Required: []string{"type", "session_id"}},
+				{Type: AgentEventAssistRejected, Required: []string{"type", "session_id"}},
+				{Type: AgentEventAssistEnd, Required: []string{"type", "session_id", "reason"}},
+				{Type: AgentEventAssistState, Required: []string{"type", "session_id"}, Optional: []string{"state"}},
+				{Type: AgentEventAssistRrEvent, Required: []string{"type", "session_id"}, Optional: []string{"event"}},
+				{Type: AgentEventAssistRrSnapshot, Required: []string{"type", "session_id"}, Optional: []string{"snapshot"}},
+				{Type: AgentEventAssistNav, Required: []string{"type", "session_id", "url"}},
 			},
 		},
 		Streams: []AgentProtocolStream{
@@ -450,6 +474,7 @@ func DefaultAgentProtocolContract() AgentProtocolContract {
 			{Name: "ai_chat", Event: AgentEventAIDelta, Required: []string{"session_id", "message_id", "channel", "delta", "run_id", "event_seq"}, Optional: []string{"provider"}, Description: "Headless AI CLI stdout/stderr is streamed as soon as bytes arrive."},
 			{Name: "ai_approval", Event: AgentEventAIApprovalRequest, Required: []string{"session_id", "message_id", "approval_id", "provider", "kind", "status", "run_id", "event_seq"}, Optional: []string{"title", "reason", "command", "cwd", "tool_name", "tool_input", "file_changes", "available_decisions", "decision", "matched_rule_id", "policy_version", "expires_at"}, Description: "Headless AI CLI permission requests are surfaced to the user and resumed only after an ai.approval.response decision. matched_rule_id/policy_version carry the approval-policy context that triggered the escalation (optional; absent for auto-approved tools, which never reach the cloud)."},
 			{Name: "ai_run_notice", Event: AgentEventAIRunNotice, Required: []string{"session_id", "code"}, Optional: []string{"message_id", "detail"}, Description: "Non-fatal run notices (e.g. resume_missing: native session absent, continuing as a fresh conversation). Informational; runs always continue."},
+			{Name: "assist_rr", Event: AgentEventAssistRrEvent, Required: []string{"session_id"}, Description: "rrweb page-mirror events are relayed verbatim to the viewer; the device never parses or rewrites the payload."},
 		},
 	}
 }

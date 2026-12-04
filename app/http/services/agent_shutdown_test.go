@@ -128,10 +128,16 @@ func TestShutdownEndsActiveAssistAndNotifiesViews(t *testing.T) {
 	if snap := h.svc.assist.Snapshot(); snap.State != "ended" || snap.EndReason != AssistEndDeviceRestart {
 		t.Fatalf("shutdown must land ended/device_restart, got %+v", snap)
 	}
-	if _, ok := probe.endFrame(); !ok {
+	// 观看收摊已异步化(S5:assistOnEnded 的 notifyAndClearViews 包 safeGo,
+	// 终态钩子不被卡死观看端拖住)——终帧改轮询断言;上行腿(EndAndSignal)
+	// 仍同步,可直接断言。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := probe.endFrame()
+		return ok
+	}) {
 		t.Fatalf("view sink must receive assist.end on shutdown, got %v", probe.frames)
 	}
-	if end, ok := probe.endFrame(); ok && end["reason"] != string(AssistEndDeviceRestart) {
+	if end, _ := probe.endFrame(); end["reason"] != string(AssistEndDeviceRestart) {
 		t.Fatalf("assist.end reason = %v, want device_restart", end["reason"])
 	}
 	found := false
@@ -173,7 +179,7 @@ func TestShutdownRequestedAssistEndsWithDeviceRestart(t *testing.T) {
 }
 
 // TestShutdownIdleAssistSilentAndDrainsGhostViews idle(无会话):上行无帧
- // (EndAndSignal 幂等吞)+ DrainViewsForShutdown 收幽灵观看桶;二次 Shutdown
+// (EndAndSignal 幂等吞)+ DrainViewsForShutdown 收幽灵观看桶;二次 Shutdown
 // 幂等不 panic。
 func TestShutdownIdleAssistSilentAndDrainsGhostViews(t *testing.T) {
 	h := newTestAssistManagerWithFakeTerminal(t)

@@ -170,10 +170,15 @@ func TestAssistContractCloudPeerFullChain(t *testing.T) {
 	if !assistWaitUntil(5*time.Second, func() bool { return !h.fakeTerminalAlive(sid) }) {
 		t.Fatal("cloud end must close the assist PTY")
 	}
-	endFrame, ok := probe.endFrame()
-	if !ok {
+	// 观看收摊已异步化(S5:assistOnEnded 的 notifyAndClearViews 包 safeGo)
+	// ——终帧改轮询断言,不再依赖钩子 goroutine 上的同步时序。
+	if !assistWaitUntil(5*time.Second, func() bool {
+		_, ok := probe.endFrame()
+		return ok
+	}) {
 		t.Fatalf("view sink must receive assist.end, got %v", probe.frames)
 	}
+	endFrame, _ := probe.endFrame()
 	if endFrame["reason"] != string(AssistEndAdmin) || endFrame["session_id"] != sid {
 		t.Fatalf("assist.end to viewer = %v, want reason=%s session=%s", endFrame, AssistEndAdmin, sid)
 	}

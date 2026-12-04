@@ -2156,4 +2156,10 @@ export default {
   assist_watch_tab_page: '页面',
   assist_watch_tab_terminal: '终端',
   assist_watch_page_syncing: '等待画面同步…',
+  // -- 远程协助总开关(F3,设置页卡片)--
+  agent_subAssist: '远程协助',
+  assistGates_title: '远程协助',
+  assistGates_desc: '协助会话总开关：关闭后本设备不再接受新的协助申请，进行中的协助立即结束。',
+  assistGates_loadFailed: '读取失败',
+  assistGates_saveFailed: '保存失败',
 };

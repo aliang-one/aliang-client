@@ -38,6 +38,12 @@ type AgentHandler struct {
 	// agent 未运行」(proxyDataIfNeeded 同族事故,2026-10-21);取消由浏览器
 	// 请求 ctx 管(客户端断开即取消),期限不设上限。
 	fsClient *http.Client
+	// assistClient 页面镜像代理专用(审计 P3):零硬超时与 fsClient 同口径
+	// (镜像大资产流不吃硬期限,ctx 取消兜底),但不跟随重定向
+	// (ErrUseLastResponse=3xx 原样返回)——共享 fsClient 默认跟随 10 跳,
+	// 镜像腿的点段 301 loopback 自拨链由此断掉;不就地改 fsClient(FS 上传
+	// 下载/数据面代理共用,行为面外溢)。
+	assistClient *http.Client
 }
 
 func NewAgentHandler(service *services.AgentService) *AgentHandler {
@@ -45,10 +51,11 @@ func NewAgentHandler(service *services.AgentService) *AgentHandler {
 		service = services.GetSharedAgentService()
 	}
 	return &AgentHandler{
-		service:    service,
-		client:     &http.Client{Timeout: 12 * time.Second},
-		dataClient: &http.Client{},
-		fsClient:   &http.Client{},
+		service:      service,
+		client:       &http.Client{Timeout: 12 * time.Second},
+		dataClient:   &http.Client{},
+		fsClient:     &http.Client{},
+		assistClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 

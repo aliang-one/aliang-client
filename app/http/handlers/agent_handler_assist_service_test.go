@@ -203,6 +203,32 @@ func TestHandleAssistServiceReentryGuard(t *testing.T) {
 	}
 }
 
+func TestHandleAssistServiceDotSegmentRejected(t *testing.T) {
+	// 点段守卫(审计 P1):剥离后路径切段任一 "."/".." 即 400 且零拨号。
+	// 守卫先于会话探针与反代(夹具纪律同回环守卫用例:不注入任何拨号通道,
+	// 真拨了测试必挂)。攻击面:url.Parse 已把 %2e/%2e%2e 解码成字面点段,
+	// 点段进上游 mux 被 cleanPath 失配 301,反代腿(改前默认跟随)在 loopback
+	// 自拨第二跳——LAN cookie 形态借以够到本应 cookie 闸的端点、审计真源洗
+	// 成 loopback。三臂钉编码形/字面形/深层形。
+	h := NewAgentHandler(nil)
+	for name, path := range map[string]string{
+		"%2e%2e编码形": "/assist/service/%2e%2e/api/foo",
+		"字面../形":    "/assist/service/../api/foo",
+		"深层assets形": "/assist/service/assets/%2e%2e/%2e%2e/api/foo",
+	} {
+		rec := httptest.NewRecorder()
+		req := assistServiceRequest(path, nil)
+		req.RemoteAddr = "127.0.0.1:55555"
+		h.HandleAssistServiceProxy(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 应 400, got %d body=%s", name, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "Invalid assist service path") {
+			t.Fatalf("%s 400 语义应指向路径非法: %s", name, rec.Body.String())
+		}
+	}
+}
+
 func TestHandleAssistServiceCoreSessionGate(t *testing.T) {
 	// core 腿会话闸:会话真源在 user agent runtime,本路由经探针取值
 	// (admin 隧道腿落在 core,spec §8.3)。上游=覆盖链指到的 httptest。
@@ -651,6 +677,7 @@ func TestAssistServiceStrippedPath(t *testing.T) {
 		{"/assist/service/assets/styles.css", "/assets/styles.css", true},
 		{"/assist/service/api/agent/assist/session", "/api/agent/assist/session", true},
 		{"/assist/service/assist/service/x", "/assist/service/x", true}, // 回环守卫在 handler 层 400
+		{"/assist/service/../api/foo", "/../api/foo", true},             // 点段原样返回(点段守卫在 handler 层 400,纯函数语义不变)
 		{"/assets/styles.css", "", false},
 		{"/assist/serviceother/x", "", false}, // 子树注册不匹配的相邻字面量
 	}
@@ -659,5 +686,119 @@ func TestAssistServiceStrippedPath(t *testing.T) {
 		if ok != tc.wantOK || got != tc.want {
 			t.Fatalf("assistServiceStrippedPath(%q) = (%q,%v), want (%q,%v)", tc.in, got, ok, tc.want, tc.wantOK)
 		}
+	}
+}
+
+func TestHandleAssistServiceStreamFlush(t *testing.T) {
+	// 流穿逐写 flush(审计 P2):上游事件流的小帧经代理必须及时出网——
+	// io.Copy 走 chunkWriter 的 bufio(约 2KB),小于缓冲余量的 SSE 事件帧
+	// 在 handler 返回或缓冲填满前不出网,镜像页
+	// /assist/service/api/agent/operations/events 事件流整段迟滞。夹具照
+	// FrameHeaderStrip 用例同形(requested 态放行);httptest.ResponseRecorder
+	// 自实现 http.Flusher(Flushed 布尔),代理一次即断言已 flush 且体完整
+	// 透传。
+	h, _ := newAssistSessionHandler(t)
+	up := newAssistServiceUpstream(t, nil, "event: delta\ndata: 1\n\n")
+	h.service.SetRemoteAssistEnabled(true)
+	cookie := mintDashboardCookie(t)
+
+	r1 := httptest.NewRecorder()
+	h.HandleAssistRequest(r1, webTerminalGateRequest(http.MethodPost, "/api/agent/assist/request", `{"message":"x"}`, cookie))
+	if r1.Code != 200 {
+		t.Fatalf("申请应 200, got %d body=%s", r1.Code, r1.Body.String())
+	}
+	rec := httptest.NewRecorder()
+	h.HandleAssistServiceProxy(rec, assistServiceRequest("/assist/service/api/agent/operations/events", cookie))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("放行应 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !rec.Flushed {
+		t.Fatalf("代理响应应 WriteHeader 后逐写 flush(rec.Flushed), got false")
+	}
+	if rec.Body.String() != "event: delta\ndata: 1\n\n" {
+		t.Fatalf("上游响应体应完整透传, got %q", rec.Body.String())
+	}
+	if got := up.requests(); len(got) != 1 || got[0] != "/api/agent/operations/events" {
+		t.Fatalf("上游应恰收到剥离后事件流路径, got %v", got)
+	}
+}
+
+func TestHandleAssistServiceRedirectNotFollowed(t *testing.T) {
+	// 3xx 不跟随(审计 P3):镜像腿走专属 assistClient(CheckRedirect=
+	// ErrUseLastResponse),301 原样透传给观看端浏览器裁决、零跟随——共享
+	// fsClient(默认跟随 10 跳)刻意不动(FS 上传下载/数据面代理共用,行为
+	// 面外溢)。附加小刀两臂:上游绝对 Location 归一成仅 path+query 的同源
+	// 相对(原样透传会让观看端浏览器去拨自己机器的同端口),相对 Location
+	// 原样保留。
+	h, _ := newAssistSessionHandler(t)
+	var hits int
+	var location string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++ // 测试内两臂顺序驱动,无并发,普通计数即可
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusMovedPermanently)
+		_, _ = w.Write([]byte("moved"))
+	}))
+	t.Cleanup(up.Close)
+	services.SetSessionOwnerAddrOverride(up.URL)
+	t.Cleanup(func() { services.SetSessionOwnerAddrOverride("") })
+	h.service.SetRemoteAssistEnabled(true)
+	cookie := mintDashboardCookie(t)
+
+	r1 := httptest.NewRecorder()
+	h.HandleAssistRequest(r1, webTerminalGateRequest(http.MethodPost, "/api/agent/assist/request", `{"message":"x"}`, cookie))
+	if r1.Code != 200 {
+		t.Fatalf("申请应 200, got %d body=%s", r1.Code, r1.Body.String())
+	}
+
+	// 臂①:上游绝对地址 Location → 301 原样透传不跟随,Location 归一成
+	// 同源相对(剥 scheme://host+fragment,保 query)+ 重挂入腿前缀
+	// /assist/service(评审返工:浏览器侧必须解析回镜像子树内)。
+	location = "http://127.0.0.1:56431/elsewhere?hash=abc#frag"
+	rec := httptest.NewRecorder()
+	h.HandleAssistServiceProxy(rec, assistServiceRequest("/assist/service/assets/old.css", cookie))
+	if rec.Code != http.StatusMovedPermanently {
+		t.Fatalf("301 应原样透传不跟随, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "moved" {
+		t.Fatalf("重定向响应体应原样透传, got %q", rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/assist/service/elsewhere?hash=abc" {
+		t.Fatalf("Location 应归一成同源相对并重挂入腿前缀, got %q", got)
+	}
+	if hits != 1 {
+		t.Fatalf("上游应恰命中一次(零跟随), got %d", hits)
+	}
+
+	// 臂②:相对 Location 保留 path+query 并重挂入腿前缀,仍未跟随。
+	location = "/elsewhere?hash=abc"
+	rec = httptest.NewRecorder()
+	h.HandleAssistServiceProxy(rec, assistServiceRequest("/assist/service/assets/old.css", cookie))
+	if rec.Code != http.StatusMovedPermanently {
+		t.Fatalf("相对 Location 形 301 应原样透传, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/assist/service/elsewhere?hash=abc" {
+		t.Fatalf("相对 Location 应保留 path+query 并重挂入腿前缀, got %q", got)
+	}
+	if hits != 2 {
+		t.Fatalf("两臂应恰命中上游两次(每臂一次,零跟随), got %d", hits)
+	}
+
+	// 臂③(评审返工):无尾斜杠根路径形态(/assist/service,stripped="/")
+	// —— mountPrefix 取 TrimSuffix 余段,Location 同样重挂前缀。注:本
+	// handler 的挂载前缀恒为 /assist/service(mux 子树注册;admin 隧道腿的
+	// /assist/:id/service 平台前缀在入设备前已被剥掉,设备侧不可见——若未来
+	// 平台改透传 :id 段,Location 重挂得由平台腿负责,本层无从得知)。
+	location = "http://upstream.internal/elsewhere?h=1"
+	rec = httptest.NewRecorder()
+	h.HandleAssistServiceProxy(rec, assistServiceRequest("/assist/service", cookie))
+	if rec.Code != http.StatusMovedPermanently {
+		t.Fatalf("根路径形 301 应原样透传, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/assist/service/elsewhere?h=1" {
+		t.Fatalf("Location 应重挂入腿前缀, got %q", got)
+	}
+	if hits != 3 {
+		t.Fatalf("三臂应恰命中上游三次(每臂一次,零跟随), got %d", hits)
 	}
 }
