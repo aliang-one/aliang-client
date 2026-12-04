@@ -53,8 +53,10 @@ func TestTarget(t *testing.T) {
 				SSHIngress: &config.SSHIngressConfig{Enable: &disabled},
 			}}
 		}(), "127.0.0.1:56432"},
-		{"port=0(跟随统一口)", enabledCfg(0), "127.0.0.1:56432"},
-		{"port=56442(旧默认哨兵,UI 留空时落盘的值)", enabledCfg(config.SSHIngressDefaultPort), "127.0.0.1:56432"},
+		// port=0/56442:Server 内部归一成 56442 起 dedicated,dedicated 优先
+		// ——否则 start 形态(unified 56432 未监听)的对端永远拨不通。
+		{"port=0(跟随,归一成 56442)", enabledCfg(0), "127.0.0.1:56442"},
+		{"port=56442(旧默认哨兵,UI 留空时落盘的值)", enabledCfg(config.SSHIngressDefaultPort), "127.0.0.1:56442"},
 		{"专用口 56499", enabledCfg(56499), "127.0.0.1:56499"},
 	}
 	for _, tc := range cases {
@@ -74,8 +76,10 @@ func TestTargetsFollowOrder(t *testing.T) {
 	if len(got) != 2 || got[0] != "127.0.0.1:56499" || got[1] != "127.0.0.1:56432" {
 		t.Fatalf("Targets(dedicated) = %v, want [127.0.0.1:56499 127.0.0.1:56432]", got)
 	}
-	if got := Targets(enabledCfg(0)); len(got) != 1 || got[0] != "127.0.0.1:56432" {
-		t.Fatalf("Targets(follow) = %v, want [127.0.0.1:56432]", got)
+	// port=0 跟随形态:Server 内部归一成 56442 起 dedicated,转发目标须含它
+	// ——否则 start 形态(unified 未监听)的对端永远拨不通(222.1 真机实证)。
+	if got := Targets(enabledCfg(0)); len(got) != 2 || got[0] != "127.0.0.1:56442" || got[1] != "127.0.0.1:56432" {
+		t.Fatalf("Targets(follow) = %v, want [127.0.0.1:56442 127.0.0.1:56432]", got)
 	}
 }
 

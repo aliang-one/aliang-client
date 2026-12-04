@@ -63,10 +63,18 @@ func Targets(cfg *config.Config) []string {
 	if eff == nil {
 		return []string{unified}
 	}
-	if eff.Port == 0 || eff.Port == config.SSHIngressDefaultPort {
+	// port=0 是「跟随」形态,但 Server 内部把 0 归一成 SSHIngressDefaultPort
+// 起 dedicated listener——转发目标必须用归一后的口,否则 start 形态
+// (unified 56432 未监听)的对端永远拨不通(222.1 真机实证)。
+	port := eff.Port
+	if port == 0 {
+		port = config.SSHIngressDefaultPort
+	}
+	dedicated := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	if dedicated == unified {
 		return []string{unified}
 	}
-	return []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(int(eff.Port))), unified}
+	return []string{dedicated, unified}
 }
 
 // ServeOrForward 本进程单例在跑 → serve(阻塞至会话结束,返回 true);

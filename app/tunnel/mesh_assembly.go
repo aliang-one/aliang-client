@@ -485,20 +485,28 @@ func WireMeshAutoPeerProbe(rosterLookup func(deviceID string) (pubLine, fp strin
 		}
 		pubLine, rosterFp, rok := meshRosterFor(deviceID)
 		if !rok {
+			logger.Info(fmt.Sprintf("[MESH-AUTO] roster miss device=%s", deviceID))
 			return config.MeshAutoPeerView{}, false
 		}
+		matched := false
 		for _, ap := range lanbeacon.AutoPeers() {
 			if ap.DeviceID != deviceID {
 				continue
 			}
 			if strings.TrimSpace(ap.MeshPubKey) != pubLine || ap.HostKey != rosterFp {
+				logger.Info(fmt.Sprintf("[MESH-AUTO] mismatch device=%s beacon_pub=%.24s.. roster_pub=%.24s.. beacon_fp=%s roster_fp=%s",
+					deviceID, strings.TrimSpace(ap.MeshPubKey), pubLine, ap.HostKey, rosterFp))
 				continue // beacon 自报与 roster 不一致:拒(fail-closed)
 			}
+			matched = true
 			return config.MeshAutoPeerView{
 				DeviceID: ap.DeviceID,
 				LANAddrs: autoPeerLANAddrs(ap),
 				HostKey:  rosterFp, // 权威值(roster),非 beacon 自报
 			}, true
+		}
+		if !matched {
+			logger.Info(fmt.Sprintf("[MESH-AUTO] beacon has no entry for device=%s", deviceID))
 		}
 		return config.MeshAutoPeerView{}, false
 	})
