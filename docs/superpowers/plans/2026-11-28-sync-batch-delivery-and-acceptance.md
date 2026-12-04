@@ -1260,4 +1260,19 @@ LAN)→ roster 同步失败 → auto peer 失效 → 规则不编译 → 走直�
 (`[MESH-RELAY-FWD] forwarding piko-xxx.mesh -> core`),而 56432 的绑定面
 随 `ssh_ingress` 开关走——停 ingress 会连带断 piko B 侧。这是既有的跨进程
 约束,记录备查。
+
+**缓存键补 piko 装配位**——提交 c6add42f,0.196 升 **v1.1.191-local**
+
+`meshExits` 的缓存键含 Relay/Punch 位但不含「piko 拨号器是否装配」。core
+进程的首次 mesh 拨号若早于 `sync_tunnel_relay` 到达,会以 `pikoDial=nil`
+构造 ExitClient 并按 `Relay=true` 的键缓存;同步后键不变、缓存命中,piko
+永远不进切片。真机这次是 agent 连得快才没踩到(首次拨号晚于同步),换成
+网络差的机器就是必现。加 `meshExitCacheKey`(spec 键 + pikoWired 位),
+手填/auto peer 两条装配路径同用。
+
+**DEBT-02 的方向说明**:需求清单写的是「收敛到 agent」(core 的 piko 拨号
+经 IPC 让 agent 代拨),本次按方案一做的是「配置同步、拨号留 core」——
+改动小、连接归属不变。两者都是对「跨进程责任不完整」的解,DEBT-02 的
+验收(服务模式和 start 形态下跨网设备可经中继互访、诊断可核对路径)在
+方案一下同样可满足,是否还要做 agent 代拨的收敛留待你定。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
