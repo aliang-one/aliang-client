@@ -173,6 +173,14 @@ func (m *agentAIManager) create(msg map[string]interface{}, writeJSON agentTermi
 		if approvalModeSet && m.coreJournal != nil {
 			m.coreJournal.syncSessionApprovalMode(sessionID, approvalMode, approvalModeSet)
 		}
+		// model/effort 换档同步 journal 头行(2026-12-05 洗回事故):头行
+		// model 首跑写入后冻结,用户在手机上改模型只更新内存,扫盘/详情上报
+		// 读头行把旧模型回传服务端,托管会话每轮被洗回。sync 只认本次下发的
+		// 非空值(服务端权威),空串 preserve,同值零写——标量无水合问题,与
+		// 上方开关名单的「不做每 run 进门同步」纪律不冲突。
+		if provider == "agentcore" && m.coreJournal != nil {
+			m.coreJournal.syncSessionModelEffort(sessionID, model, effort)
+		}
 		// 身份三字段空值不覆写已钉值(与 mergeRunStartIdentityLocked 同纪律):
 		// 聊天页每条消息前都重发一次 create 且不带 resume/reserved/binding_version
 		// 键——无条件覆写会把 confirmBinding 上一轮钉下的原生会话 id 抹空,下一

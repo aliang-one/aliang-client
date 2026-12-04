@@ -477,6 +477,68 @@ func (j *agentCoreJournal) syncSessionApprovalMode(sessionID, approvalMode strin
 	}
 }
 
+// syncSessionModelEffort 把会话级 model/effort 同步进 journal 头行(显式改键
+// 点调用:ai.session.create/run.start 里键非空时)。2026-12-05 洗回事故:头行
+// model 首跑写入后冻结——ensureSessionHeader 幂等,用户在手机上改模型后头行
+// 停留旧值,agent 周期扫盘/详情上报把冻结值回传服务端,托管会话每次都被洗回
+// 旧模型。model 空=本次未下发(preserve,create 内存侧同纪律:空值视为沿用
+// 既有);effort 空同 preserve(agentcore 内核不传达 effort,头行空=默认)。
+// 同值去重:聊天页每条消息前都重发一次 create,无变化时零 IO 写。
+func (j *agentCoreJournal) syncSessionModelEffort(sessionID, model, effort string) {
+	if j == nil || j.dir == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	path := filepath.Join(j.dir, agentCoreJournalFileName(sessionID))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	nl := bytes.IndexByte(data, '\n')
+	if nl < 0 {
+		return
+	}
+	var head map[string]interface{}
+	if json.Unmarshal(data[:nl], &head) != nil || head["kind"] != "session" {
+		return
+	}
+	changed := false
+	if model != "" {
+		if stored, _ := head["model"].(string); stored != model {
+			head["model"] = model
+			changed = true
+		}
+	}
+	if effort != "" {
+		if stored, _ := head["effort"].(string); stored != effort {
+			head["effort"] = effort
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	line, err := jsonMarshalLine(head)
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	buf := append([]byte{}, line...)
+	buf = append(buf, data[nl+1:]...)
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		logger.Warn(fmt.Sprintf("agentcore-journal: header model write failed session=%s err=%v", sessionID, err))
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		logger.Warn(fmt.Sprintf("agentcore-journal: header model rename failed session=%s err=%v", sessionID, err))
+		_ = os.Remove(tmp)
+		return
+	}
+}
+
 // headerSwitchesEqual 判断头行已存的开关名单与会话当前值是否一致。缺键与
 // 空数组等价（都=未关任何项）；非字符串元素按缺失计（旧文件/畸形容忍）。
 func headerSwitchesEqual(stored interface{}, list []string) bool {

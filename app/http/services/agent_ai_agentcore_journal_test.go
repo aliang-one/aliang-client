@@ -1138,3 +1138,62 @@ func TestHealMergeJournalSealsTornTail(t *testing.T) {
 		t.Fatal("源文件应已删除")
 	}
 }
+
+// journal 头行 model/effort 同步(2026-12-05 洗回事故):头行 model 首跑写入后
+// 冻结,用户手机改模型后 sync 把新值落头行,扫盘/详情上报不再回传旧值。
+func TestJournalModelEffortHeaderSync(t *testing.T) {
+	dir := t.TempDir()
+	j := &agentCoreJournal{dir: dir}
+	j.ensureSessionHeader("sess-model", "/proj", "glm-5.3-flash[1m]", "", "2026-12-05T00:00:00Z", "phone", nil, nil, "")
+	path := filepath.Join(dir, agentCoreJournalFileName("sess-model"))
+
+	readHead := func() map[string]interface{} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var head map[string]interface{}
+		if err := json.Unmarshal(raw[:len(raw)-1], &head); err != nil {
+			t.Fatal(err)
+		}
+		return head
+	}
+
+	// 首跑头行:冻结在首跑模型(事故现场)
+	if head := readHead(); head["model"] != "glm-5.3-flash[1m]" {
+		t.Fatalf("头行应带首跑 model, got %v", head["model"])
+	}
+
+	// 用户改模型 → create 重发非空 model → sync 落新值
+	j2 := &agentCoreJournal{dir: dir}
+	j2.syncSessionModelEffort("sess-model", "glm-6.2", "")
+	if head := readHead(); head["model"] != "glm-6.2" {
+		t.Fatalf("sync 后头行 model 应为 glm-6.2, got %v", head["model"])
+	}
+
+	// 空串 preserve(本次未下发,沿用既有)
+	j2.syncSessionModelEffort("sess-model", "", "high")
+	head := readHead()
+	if head["model"] != "glm-6.2" {
+		t.Fatalf("空 model 不应改头行, got %v", head["model"])
+	}
+	if head["effort"] != "high" {
+		t.Fatalf("effort 应落 high, got %v", head["effort"])
+	}
+
+	// 同值零写(每条消息前 create 重发,无变化不产生 IO 写;此处只验证值不变)
+	j2.syncSessionModelEffort("sess-model", "glm-6.2", "high")
+	head = readHead()
+	if head["model"] != "glm-6.2" || head["effort"] != "high" {
+		t.Fatalf("同值 sync 后头行应不变, got model=%v effort=%v", head["model"], head["effort"])
+	}
+
+	// 读侧:journal head 回填新模型(扫盘/详情上报的数据源)
+	_, headRead, err := readAgentCoreJournalHistoryFrom(dir, "sess-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headRead.model != "glm-6.2" {
+		t.Fatalf("读侧应回填 glm-6.2, got %q", headRead.model)
+	}
+}
