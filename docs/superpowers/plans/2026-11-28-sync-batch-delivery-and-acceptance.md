@@ -1340,4 +1340,51 @@ attempts=[{lan failed: forbidden},
 开关),怀疑 host key 或 mesh 公钥在重启中变化、roster 未同步更新。
 影响 NET-02 搭桥的 fallback 出口,待单独查(需暴露 roster 条目的诊断
 接口对比两侧值)。
+
+### 9.24 NET-03 ③④ 通过——中继互访 + 直连恢复自动切回（2026-12-04）
+
+两台真机升 **v1.1.198-local**,master 推到 `3c5f8c77`。
+
+**③「无法直连时经平台中继互访」**——两个修复叠加后真机通过
+
+1. `ea59ead0` custom 放开上中继:`PikoTransport.Admit` 从只放行 self/ai
+   改为三类全放(未知类别仍拒)。鉴权由 piko token(同账号)+ mesh-exit
+   SSH 公钥两层保证,与 LAN 直连同源。
+2. `3c5f8c77` piko B 侧转发目标补 dedicated 口:`Targets` 在 port=0/56442
+   时只返回 unified 56432,但 start 形态的 56432 不监听——222.1 真机
+   `forwarding -> core 127.0.0.1:56432 connection refused`,0.196 侧 SSH
+   握手 `use of closed network connection`。改 port=0 归一成 56442,
+   dedicated 优先、unified 兜底。
+
+防火墙阻断 0.196→222.1 的 56442/56432 制造「LAN 不通但 piko 可达」:
+
+```
+0.196 last_dial=[{lan failed: forbidden},{udp failed: agent punch},{piko used}]
+        carriers={lan_ok:0, udp_ok:0, piko_ok:1, udp_err:1, dial_fail:0}
+222.1 [MESH-RELAY-FWD] forwarding piko-dev-78671e4e.mesh -> core 127.0.0.1:56442
+应用层 R2=764 bytes: SSH-2.0-Go banner + KEXINIT 往返
+```
+
+**④「直连恢复后自动切回」**——删防火墙后立即测:
+
+```
+last_dial=[{lan used},{udp not_reached},{piko not_reached}]
+应用层 SSH 握手照常成功
+```
+
+LAN 恢复即切回,piko 回到 not_reached。「界面可核对实际路径」的数据面
+由 `last_dial` 提供(lan used / piko used 即路径证据),前端渲染待做。
+
+**顺带修掉的两个坑**
+
+- `fallback.enable` 被配置同步路径覆盖成 false(mtime 17:34,非我操作),
+  导致 `delegate.active=false`、`MeshDelegateNextHop` 首关即返回——之前
+  以为是公钥不匹配,实际是配置被改。改回 true 后 delegate 恢复 active。
+  **待查**:哪个路径会把本地 `fallback.enable` 覆盖成 false(PhoneServer
+  下发的 customer 配置同步?),否则下次同步又会改回去。
+- `[MESH-AUTO]` 诊断日志(roster miss / 公钥不匹配 / beacon 无条目)保留
+  在 Info 级,只在失败时打,正常匹配零输出。
+
+**NET-03 四条验收状态**:① 不填参数自动组网 ✓(9.18) ② LAN 直连不经
+云端 ✓(9.18) ③ 中继互访 ✓ ④ 直连恢复自动切回 ✓。前端路径展示待做。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
