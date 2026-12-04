@@ -1490,12 +1490,31 @@ var meshDialCarrierLog = func(msg string) { logger.Info(msg) }
 // 行,由 dialViaMesh 既有 Warn 行携带分桶错误(direct_last_err 含 udp
 // 失败原因,直连载体共桶末次覆盖)。
 func logMeshDialCarrier(connID, deviceID string, trace meshproxy.DialTrace) {
+	if len(trace.Attempts) > 0 {
+		// 轨迹快照存全局最近一次(诊断读面):拨号成功路径才有落点,失败的
+		// 轨迹由 dialViaMesh 的 Warn 行携带——诊断页两条路径都能对上。
+		lastMeshDialAttempts.Store(append([]meshproxy.CarrierAttempt(nil), trace.Attempts...))
+	}
 	msg := fmt.Sprintf("[MESH-OUT] conn_id=%s mesh dial to %s via carrier=%s",
 		connID, deviceID, trace.Used)
 	if trace.UDPErr != nil {
 		msg += fmt.Sprintf(" (udp failed: %v)", trace.UDPErr)
 	}
 	meshDialCarrierLog(msg)
+}
+
+// lastMeshDialAttempts 最近一次 mesh 拨号的逐载体轨迹(NET-09:全局计数桶
+// 只记拨号尝试,答不了「这次为什么没走 piko」)。atomic.Value 恒存
+// []meshproxy.CarrierAttempt 一类型。
+var lastMeshDialAttempts atomic.Value
+
+// LastMeshDialAttempts 最近一次 mesh 拨号的逐载体轨迹(诊断读面)。
+// 无拨号记录=空数组(不冒充 null,与 carriers/stun_servers 同款守卫)。
+func LastMeshDialAttempts() []meshproxy.CarrierAttempt {
+	if v, ok := lastMeshDialAttempts.Load().([]meshproxy.CarrierAttempt); ok {
+		return v
+	}
+	return []meshproxy.CarrierAttempt{}
 }
 
 // dialViaMesh 执行 toNode:<deviceID>[:policy] 决策(错误回源语义,链头就地
