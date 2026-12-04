@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseOperation, mergeOperation, operationElapsedLabel, operationPercent } from '../operationActivity';
+import { parseOperation, mergeOperation, mergeOperationSnapshot, operationDurationLabel, operationElapsedLabel, operationPercent } from '../operationActivity';
 
 // 合法 wire 帧工厂:测试逐字段改坏,其余字段保持合法
 const frame = extra => ({
@@ -339,5 +339,117 @@ describe('端到端:parse → merge → percent 一条龙', () => {
     expect(operationPercent(ledger.get('op-1'))).toBeNull();
     ledger = mergeOperation(ledger, frame({ revision: 2, phase: 'completed' }));
     expect(operationPercent(ledger.get('op-1'))).toBeNull();
+  });
+});
+
+describe('mergeOperationSnapshot(快照整表替换 + 零变化短路)', () => {
+  it('非数组 operations 原样返回 state(防御直接调用者)', () => {
+    const state = seed(frame());
+    expect(mergeOperationSnapshot(state, undefined)).toBe(state);
+    expect(mergeOperationSnapshot(state, 'junk')).toBe(state);
+  });
+
+  it('state 非 Map(null/undefined/脏值)以空账为基,产出新 Map', () => {
+    for (const state of [null, undefined, 42]) {
+      const out = mergeOperationSnapshot(state, [frame()]);
+      expect(out).toBeInstanceOf(Map);
+      expect(out.size).toBe(1);
+    }
+  });
+
+  it('空快照 + 空账 → 原引用;空快照 + 非空账 → 新空 Map(列表清空同现状)', () => {
+    const empty = new Map();
+    expect(mergeOperationSnapshot(empty, [])).toBe(empty);
+    const state = seed(frame());
+    const out = mergeOperationSnapshot(state, []);
+    expect(out).not.toBe(state);
+    expect(out.size).toBe(0);
+  });
+
+  it('全旧行(内容不变)→ 原引用,零响应式', () => {
+    const state = seed(frame({ revision: 2 }));
+    const out = mergeOperationSnapshot(state, [frame({ revision: 2 })]);
+    expect(out).toBe(state);
+  });
+
+  it('单行 revision 升级 → 新 Map;未变行同引用,原 Map 不动', () => {
+    const state = seed(frame({ revision: 1, phase: 'running' }), frame({ operation_id: 'op-2', revision: 1 }));
+    const out = mergeOperationSnapshot(state, [frame({ revision: 2, phase: 'waiting' }), frame({ operation_id: 'op-2', revision: 1 })]);
+    expect(out).not.toBe(state);
+    expect(out.get('op-1')).toMatchObject({ revision: 2, phase: 'waiting' });
+    expect(out.get('op-2')).toBe(state.get('op-2'));
+    expect(state.get('op-1')).toMatchObject({ revision: 1 });
+  });
+
+  it('快照缺行 → 该行删除(快照替换语义,服务端 prune 传导)', () => {
+    const state = seed(frame(), frame({ operation_id: 'op-2' }));
+    const out = mergeOperationSnapshot(state, [frame()]);
+    expect(out.size).toBe(1);
+    expect(out.has('op-2')).toBe(false);
+  });
+
+  it('终态钉死:快照行翻活跃被拒收,行保持旧引用;为唯一变更时整体原引用', () => {
+    const state = seed(frame({ revision: 3, phase: 'completed' }));
+    const out = mergeOperationSnapshot(state, [frame({ revision: 4, phase: 'running' })]);
+    expect(out).toBe(state);
+    expect(out.get('op-1')).toMatchObject({ phase: 'completed', revision: 3 });
+  });
+
+  it('同帧重复 operation_id 按累积账单调合并(帧内 revision 递增生效)', () => {
+    const state = new Map();
+    const out = mergeOperationSnapshot(state, [
+      frame({ revision: 1, phase: 'running' }),
+      frame({ revision: 2, phase: 'waiting' }),
+    ]);
+    expect(out.size).toBe(1);
+    expect(out.get('op-1')).toMatchObject({ revision: 2, phase: 'waiting' });
+  });
+
+  it('同帧重复 id 帧内倒退不生效(revision 不单调拒收)', () => {
+    const out = mergeOperationSnapshot(new Map(), [
+      frame({ revision: 2, phase: 'running' }),
+      frame({ revision: 1, phase: 'queued' }),
+    ]);
+    expect(out.get('op-1')).toMatchObject({ revision: 2, phase: 'running' });
+  });
+
+  it('坏帧跳过:已有行保持,无行不入账,不污染账本', () => {
+    const state = seed(frame({ revision: 2 }));
+    const out = mergeOperationSnapshot(state, [frame({ revision: 2 }), { operation_id: 'bad' }]);
+    expect(out.size).toBe(1);
+    expect(out).toBe(state);
+  });
+});
+
+describe('operationDurationLabel(秒进位:秒/分/时,非有限负值 null)', () => {
+  const t = (key, params = {}) => ({
+    operation_duration_seconds: `${params.value} sec`,
+    operation_duration_minutes: `${params.value} min`,
+    operation_duration_hours: `${params.value} hr ${params.extra} min`,
+    operation_duration_hours_exact: `${params.value} hr`,
+  }[key] ?? key);
+
+  it('秒档(<60,含小数向上取整;59.5 规整为 60 落分档)', () => {
+    expect(operationDurationLabel(45, t)).toBe('45 sec');
+    expect(operationDurationLabel(0, t)).toBe('0 sec');
+    expect(operationDurationLabel(59.5, t)).toBe('1 min');
+  });
+
+  it('分档(<1h,分钟向上取整)', () => {
+    expect(operationDurationLabel(90, t)).toBe('2 min');
+    expect(operationDurationLabel(3540, t)).toBe('59 min');
+  });
+
+  it('时档(≥1h:小时 floor + 余分钟 floor,余 0 走整小时键)', () => {
+    expect(operationDurationLabel(3661, t)).toBe('1 hr 1 min');
+    expect(operationDurationLabel(3900, t)).toBe('1 hr 5 min');
+    expect(operationDurationLabel(3600, t)).toBe('1 hr');
+    expect(operationDurationLabel(7200, t)).toBe('2 hr');
+  });
+
+  it('非有限/负值 → null(调用方隐藏 ETA 行)', () => {
+    expect(operationDurationLabel(-1, t)).toBeNull();
+    expect(operationDurationLabel(NaN, t)).toBeNull();
+    expect(operationDurationLabel(Infinity, t)).toBeNull();
   });
 });

@@ -121,3 +121,45 @@ export function operationElapsedLabel(operation, now) {
   const remainder = String(seconds % 60).padStart(2, '0');
   return hours ? `${hours}:${minutes}:${remainder}` : `${minutes}:${remainder}`;
 }
+
+// ETA/时长人话:非有限或负 → null(渲染层隐藏该行);秒先 ceil 规整再分支,
+// <60s→秒文案,<1h→分钟向上取整,≥1h→小时 floor + 余分钟 floor(余 0 走
+// 整小时键)。接 i18n 模板键,替代 Intl unit 样式(62 分钟不进位小时那族)。
+export function operationDurationLabel(seconds, t) {
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  const s = Math.ceil(seconds);
+  if (s < 60) return t('operation_duration_seconds', { value: s });
+  if (s < 3600) return t('operation_duration_minutes', { value: Math.ceil(s / 60) });
+  const hours = Math.floor(s / 3600);
+  const extra = Math.floor((s % 3600) / 60);
+  return extra === 0
+    ? t('operation_duration_hours_exact', { value: hours })
+    : t('operation_duration_hours', { value: hours, extra });
+}
+
+// 快照批量归账:与 onmessage 现状同义的快照整表替换——产出账本只含本帧
+// 快照行,不在快照中的存量行删除(服务端 7 天 prune/400 截断由此传导);
+// 逐条复用 mergeOperation 三不变量,同一快照内重复 operation_id 按累积账
+// 单调合并。零变化短路:候选与 state 同尺寸且逐键同引用 → 返回原引用,
+// 零响应式触发(15s 心跳全量快照不再打醒全列表)。
+export function mergeOperationSnapshot(state, rawOperations) {
+  if (!Array.isArray(rawOperations)) return state;
+  const base = state instanceof Map ? state : null;
+  const next = new Map();
+  for (const raw of rawOperations) {
+    const id = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.operation_id : undefined;
+    const prev = (typeof id === 'string' && id)
+      ? (next.get(id) ?? (base ? base.get(id) : undefined))
+      : undefined;
+    const merged = mergeOperation(prev ? new Map([[prev.operation_id, prev]]) : new Map(), raw);
+    for (const [key, value] of merged) next.set(key, value);
+  }
+  if (base && next.size === base.size) {
+    let identical = true;
+    for (const [key, value] of next) {
+      if (base.get(key) !== value) { identical = false; break; }
+    }
+    if (identical) return state;
+  }
+  return next;
+}

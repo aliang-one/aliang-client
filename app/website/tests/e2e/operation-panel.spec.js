@@ -16,6 +16,13 @@ async function push(page, operation) {
   }), operation);
 }
 
+// 快照整表替换语义:Device chip 要出现必须单帧推全部行——逐条推会删前一行
+async function pushSnapshot(page, operations) {
+  await page.evaluate(rows => window.__operationSource.onmessage({
+    data: JSON.stringify({ connected: true, operations: rows }),
+  }), operations);
+}
+
 test('desktop task drawer updates measured progress and restores focus on Escape', async ({ page }) => {
   await push(page, task);
   const entry = page.getByTestId('chat-operation-entry').last();
@@ -96,4 +103,20 @@ test('shell output count grows in the same task row without a percentage', async
   await expect(row).toContainText('654 bytes');
   await expect(row).toHaveCount(1);
   await expect(drawer.getByRole('progressbar')).toHaveCount(0);
+});
+
+test('filter chips render and a second device adds the device chip', async ({ page }) => {
+  await push(page, { ...task, source_device_id: 'dev_a', source_device_name: 'Mac' });
+  await page.getByTestId('chat-operation-entry').last().click();
+  const drawer = page.getByTestId('chat-operation-panel');
+  await expect(drawer.getByRole('combobox', { name: 'Status' })).toBeVisible();
+  await expect(drawer.getByRole('combobox', { name: 'Task type' })).toBeVisible();
+  await expect(drawer.getByRole('combobox', { name: 'Device' })).toHaveCount(0);
+  await pushSnapshot(page, [
+    { ...task, source_device_id: 'dev_a', source_device_name: 'Mac', revision: 2 },
+    { operation_id: 'op_2', title: 'Upload logs', source_kind: 'transfer',
+      phase: 'completed', revision: 1, updated_at: timestamp,
+      source_device_id: 'dev_b', source_device_name: '0.196' },
+  ]);
+  await expect(drawer.getByRole('combobox', { name: 'Device' })).toBeVisible();
 });

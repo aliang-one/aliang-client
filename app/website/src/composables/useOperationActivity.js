@@ -1,6 +1,6 @@
 import { computed, onMounted, onUnmounted, shallowRef, ref } from 'vue';
 import { assistPrefix } from '../services/assistPrefix';
-import { isActiveOperation, mergeOperation } from '../utils/operationActivity';
+import { isActiveOperation, mergeOperationSnapshot } from '../utils/operationActivity';
 
 export function useOperationActivity() {
   const rows = shallowRef(new Map());
@@ -16,13 +16,9 @@ export function useOperationActivity() {
       let snapshot;
       try { snapshot = JSON.parse(event.data); } catch { return; }
       if (!Array.isArray(snapshot?.operations)) return;
-      const next = new Map();
-      for (const operation of snapshot.operations) {
-        const previous = rows.value.get(operation?.operation_id);
-        const merged = mergeOperation(previous ? new Map([[previous.operation_id, previous]]) : new Map(), operation);
-        for (const [id, value] of merged) next.set(id, value);
-      }
-      rows.value = next;
+      // 快照批量归账:零变化帧返回原引用,不触发任何响应式(spec §②);
+      // 坏帧早退守卫保留在此,connected/syncedAt 不被畸形帧触碰。
+      rows.value = mergeOperationSnapshot(rows.value, snapshot.operations);
       connected.value = snapshot.connected === true;
       syncedAt.value = typeof snapshot.synced_at === 'string' ? snapshot.synced_at : '';
     };
