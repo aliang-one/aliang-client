@@ -1197,3 +1197,27 @@ NET-03 的三个修复全落在 `processor/tcp`、`processor/routing`、
 `piko_proxy_url`,`meshDialSnapshot().proxyURL == nil` 时整个 piko 载体
 不进切片。日志里无任何 piko 记录,服务端 piko 基础设施(piko server +
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
+
+**更正(2026-12-04 下午)**:上面"服务端未部署"的判断错了。集群里
+`aliang-tunnul-piko`(proxy 8000/upstream 8001/admin 8002)和
+`aliang-tunnul-gateway` 都是 ready 1/1,PhoneServer 代码
+(`control.ts:109`)也支持下发 `piko_proxy_url`,线上 deployment 缺的只是
+`ALIANG_TUNNEL_PIKO_PROXY_URL` 这个 env。已用 JSON patch 补上并滚动更新
+(新 pod `588586564-dn7g6` 确认 env 生效)。
+
+补完 env 后 piko 仍 absent,继续挖到真因:**configure 帧在 agent 进程处理
+(WS 连接在 agent),mesh 拨号在 core 进程(56432 代理流量),而
+`SetMeshTransportDialSource` 的缝是 `processor/tcp` 的进程级变量,跨进程
+不共享**。core 进程从不调 `Configure`,它的 piko 拨号缝永远空着——手填
+peers 时 LAN 载体不需要这条缝所以能用,piko 载体则始终 absent。加了
+`relay_wired` 诊断字段(`/api/mesh/diag`)实证:0.196 core 进程
+`relay_wired=false`,agent 进程才是 true。
+
+这是 NET-03 ③④ 的真正阻塞,修法有两条,都要跨进程:
+- agent 收到 configure 后把 `piko_proxy_url`+token 经 IPC 同步给 core
+  (新增 action,token 续期时同步刷新);
+- core 的 piko 拨号经 IPC 让 agent 代拨(连接归属在 agent)。
+
+前者改动小但要处理 token 续期一致性,后者连接归属清晰但 IPC 面扩大。
+约 1-2 人日,需要你定方向。
+ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。

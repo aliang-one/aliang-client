@@ -24,6 +24,7 @@ import (
 	"aliang.one/nursorgate/processor/runtime"
 	"aliang.one/nursorgate/processor/setup"
 	"aliang.one/nursorgate/processor/statistic"
+	tcphandler "aliang.one/nursorgate/processor/tcp"
 	"github.com/spf13/cobra"
 
 	"aliang.one/nursorgate/internal/ipc"
@@ -269,6 +270,7 @@ func registerIPCHandlers(s *ipc.Server) {
 	s.Register(ipc.ActionPing, handlePing)
 	s.Register(ipc.ActionStartHTTP, handleStartHTTP)
 	s.Register(ipc.ActionSyncAgentAuth, handleSyncAgentAuth)
+	s.Register(ipc.ActionSyncTunnelRelay, handleSyncTunnelRelay)
 	s.Register(ipc.ActionStopHTTP, handleStopHTTP)
 	s.Register(ipc.ActionGetStatus, handleGetStatus)
 	s.Register(ipc.ActionStartProxy, handleStartProxy)
@@ -282,6 +284,24 @@ var (
 	currentAgentRegisterAuthorizationHeader = services.CurrentAgentRegisterAuthorizationHeader
 	syncUserAgentAfterAuthWithRetry         = services.SyncUserAgentAfterAuthWithRetry
 )
+
+// handleSyncTunnelRelay 收 agent 同步来的 piko 中继配置(NET-03 ③④):隧道
+// 在 agent 进程,56432 代理流量的 mesh 拨号在 core 进程,piko 拨号缝跨进程
+// 不共享——agent 每次 configure(含 token 续期)后推送,core 存进包级配置
+// 供 ExitClient 的 piko 载体拨号。空 URL = 清除。
+func handleSyncTunnelRelay(raw json.RawMessage) (interface{}, error) {
+	var args ipc.SyncTunnelRelayArgs
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, fmt.Errorf("invalid sync_tunnel_relay args: %w", err)
+		}
+	}
+	if err := tcphandler.SetMeshRelayConfig(args.PikoProxyURL, args.TunnelToken); err != nil {
+		return nil, err
+	}
+	logger.Info(fmt.Sprintf("[MESH-SEAM] tunnel relay config synced proxy_url_set=%v", args.PikoProxyURL != ""))
+	return map[string]interface{}{"status": "ok"}, nil
+}
 
 func handleSyncAgentAuth(raw json.RawMessage) (interface{}, error) {
 	reason := "agent_started"

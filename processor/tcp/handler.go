@@ -1435,18 +1435,68 @@ var meshTransportDialSource atomic.Value // func() meshproxy.PikoDialFunc
 // SetMeshTransportDialSource 注入 piko 中继载体拨号提供器(生产接线:
 // app/tunnel manager.validateConfig);nil = 清除。并发安全。
 func SetMeshTransportDialSource(fn func() meshproxy.PikoDialFunc) {
+	wired := fn != nil
 	if fn == nil {
 		fn = func() meshproxy.PikoDialFunc { return nil }
 	}
 	meshTransportDialSource.Store(fn)
+	logger.Info(fmt.Sprintf("[MESH-SEAM] transport dial source set wired=%v", wired))
 }
 
 func meshTransportDialFromSource() meshproxy.PikoDialFunc {
-	fn, _ := meshTransportDialSource.Load().(func() meshproxy.PikoDialFunc)
-	if fn == nil {
+	// 注入缝优先(agent 进程:Manager.dialMeshEndpoint,读调用时刻配置)。
+	if fn, ok := meshTransportDialSource.Load().(func() meshproxy.PikoDialFunc); ok && fn != nil {
+		if d := fn(); d != nil {
+			return d
+		}
+	}
+	// 包级配置(core 进程:没有隧道,配置经 IPC 从 agent 同步)。
+	if cfg, ok := meshRelayConfigStore.Load().(meshRelayConfig); ok && cfg.proxyURL != nil {
+		return func(ctx context.Context, endpointID string) (net.Conn, error) {
+			return meshproxy.DialPikoRelay(ctx, cfg.proxyURL, cfg.token, endpointID)
+		}
+	}
+	return nil
+}
+
+// meshRelayConfig core 进程的 piko 中继配置(经 IPC 从 agent 同步)。
+// agent 进程有隧道,走注入缝;core 进程(56432 代理流量的 mesh 拨号在此)
+// 只拿得到两个字符串——两套路径在 meshTransportDialFromSource 汇合。
+type meshRelayConfig struct {
+	proxyURL *url.URL
+	token    string
+}
+
+var meshRelayConfigStore atomic.Value // meshRelayConfig
+
+// SetMeshRelayConfig core 进程的 IPC handler 调用:存 agent 同步来的 piko
+// 代理面配置。空 URL = 清除(隧道停止/配置撤销)。URL 规则与 app/tunnel
+// 的 validatePikoProxyURL 同款(https,回环 http 开发例外)。
+func SetMeshRelayConfig(rawProxyURL, token string) error {
+	rawProxyURL = strings.TrimSpace(rawProxyURL)
+	if rawProxyURL == "" {
+		meshRelayConfigStore.Store(meshRelayConfig{})
 		return nil
 	}
-	return fn()
+	parsed, err := url.Parse(rawProxyURL)
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("invalid piko proxy url %q", rawProxyURL)
+	}
+	if parsed.User != nil || parsed.Fragment != "" {
+		return errors.New("piko proxy url must not contain user info or a fragment")
+	}
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHostName(parsed.Hostname())) {
+		return errors.New("piko proxy url must use https except for loopback development")
+	}
+	meshRelayConfigStore.Store(meshRelayConfig{proxyURL: parsed, token: strings.TrimSpace(token)})
+	return nil
+}
+
+// MeshTransportWired 报告 piko 中继载体拨号缝是否已接线且提供器非空
+// (诊断读面,NET-09:diag 的 last_dial 里 piko 恒 absent 时,用本字段区分
+// 「缝没接」与「接了但 proxy url 未下发」两种阻塞)。
+func MeshTransportWired() bool {
+	return meshTransportDialFromSource() != nil
 }
 
 // meshPunchDialSource 打洞载体拨号提供器注入缝(与 meshTransportDialSource

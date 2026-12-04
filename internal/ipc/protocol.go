@@ -34,6 +34,10 @@ const (
 	ActionStopProxy     = "stop_proxy"
 	ActionSwitchMode    = "switch_mode"
 	ActionShutdown      = "shutdown"
+	// ActionSyncTunnelRelay 把 agent 收到的 piko 中继配置同步给 core:隧道
+	// 在 agent 进程,56432 代理流量的 mesh 拨号在 core 进程,piko 拨号缝是
+	// 进程级变量跨进程不共享——不同步则 core 的 piko 载体恒 absent。
+	ActionSyncTunnelRelay = "sync_tunnel_relay"
 
 	// ActionProxyStartBlockedReason reports why the current login/session state
 	// blocks starting the proxy ("", "" when starting is permitted).
@@ -63,6 +67,13 @@ type SwitchModeArgs struct {
 // identity handoff from the session-owner core.
 type SyncAgentAuthArgs struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+// SyncTunnelRelayArgs 承载 piko 代理面配置(两个字符串,不落盘)。
+// PikoProxyURL 空 = 清除(隧道停止/配置撤销)。
+type SyncTunnelRelayArgs struct {
+	PikoProxyURL string `json:"piko_proxy_url,omitempty"`
+	TunnelToken  string `json:"tunnel_token,omitempty"`
 }
 
 // ErrorResponse creates an error response.
