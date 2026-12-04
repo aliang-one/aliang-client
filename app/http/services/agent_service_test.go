@@ -3856,6 +3856,15 @@ func TestAgentProtocolContractDefinesRemoteFlow(t *testing.T) {
 }
 
 func TestAgentHelloPayloadIncludesProjectsAndVibeSessionSummaries(t *testing.T) {
+	// authorized-dirs 缓存清理:本测试经 agentHelloPayload 把 temp 项目目录
+	// 灌进全局 agentAuthorizedDirsCache,不清理会毒化后续终端族测试
+	// (fallback cwd 拿到已删路径 → create 失败 → S6 terminal_limit 竞态翻车,
+	// 2026-12-04 全量套件实锤)。照 dispatch 族 :2974 同款惯例。
+	t.Cleanup(func() {
+		agentAuthorizedDirsMu.Lock()
+		agentAuthorizedDirsCache = nil
+		agentAuthorizedDirsMu.Unlock()
+	})
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -3946,6 +3955,15 @@ func TestAgentHelloPayloadIncludesProjectsAndVibeSessionSummaries(t *testing.T) 
 }
 
 func TestAgentHelloPayloadOverlaysActiveAIRun(t *testing.T) {
+	// authorized-dirs 缓存清理:本测试经 agentHelloPayload 把 temp 项目目录
+	// 灌进全局 agentAuthorizedDirsCache,不清理会毒化后续终端族测试
+	// (fallback cwd 拿到已删路径 → create 失败 → S6 terminal_limit 竞态翻车,
+	// 2026-12-04 全量套件实锤)。照 dispatch 族 :2974 同款惯例。
+	t.Cleanup(func() {
+		agentAuthorizedDirsMu.Lock()
+		agentAuthorizedDirsCache = nil
+		agentAuthorizedDirsMu.Unlock()
+	})
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -4359,6 +4377,15 @@ func TestReadCodexSessionMetaWithOptionsPaginatesTranscript(t *testing.T) {
 }
 
 func TestAgentHelloPayloadSanitizesReportedVibeSessions(t *testing.T) {
+	// authorized-dirs 缓存清理:本测试经 agentHelloPayload 把 temp 项目目录
+	// 灌进全局 agentAuthorizedDirsCache,不清理会毒化后续终端族测试
+	// (fallback cwd 拿到已删路径 → create 失败 → S6 terminal_limit 竞态翻车,
+	// 2026-12-04 全量套件实锤)。照 dispatch 族 :2974 同款惯例。
+	t.Cleanup(func() {
+		agentAuthorizedDirsMu.Lock()
+		agentAuthorizedDirsCache = nil
+		agentAuthorizedDirsMu.Unlock()
+	})
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -4592,6 +4619,12 @@ func newAssistTestService(t *testing.T) *AgentService {
 	t.Helper()
 	t.Setenv("ALIANG_DATA_DIR", t.TempDir())
 	cache.ResetCacheDirForTest()
+	// 防御性隔离:前置测试若漏清全局 agentAuthorizedDirsCache,assist 激活
+	// 的终端 create 走 fallback 会拿到已删除的 stale 目录 → S6 按
+	// terminal_limit 收口 → 抢在 client_end 前翻车(2026-12-04 全量套件实锤)。
+	agentAuthorizedDirsMu.Lock()
+	agentAuthorizedDirsCache = nil
+	agentAuthorizedDirsMu.Unlock()
 	auth.ResetAuthPersistenceForTest()
 	config.ResetGlobalConfigForTest()
 	t.Cleanup(func() {
