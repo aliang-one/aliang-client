@@ -260,9 +260,9 @@ func TestExitClientLanPreferredOverRelay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExitClient: %v", err)
 	}
-	// 显式 self 类是必须的:默认推断 custom 会让 piko 在 Admit 即被拦
-	// (custom 禁公共中继),本用例就退化成「custom 禁中继」而非「LAN 优先
-	// 于中继」——即使 transports 顺序被改成 [Piko, LAN] 它也照样绿。
+	// 显式 self 类是必须的:本用例要断言「LAN 优先于中继」,class 必须是
+	// 三类中任一能上中继的(self/ai/custom 均可)——用默认推断的 custom 也
+	// 行(NET-03 ③ 起 custom 同样上中继),显式 self 只是让意图更清楚。
 	ctx := WithClass(context.Background(), meshproto.ClassSelf)
 	conn, err := client.DialContext(ctx, &M.Metadata{HostName: "x.com:443"})
 	if err != nil {
@@ -339,14 +339,20 @@ func TestExitClientNoTransportAdmits(t *testing.T) {
 			t.Fatalf("want errNoTransportAdmits, got %v", err)
 		}
 	})
-	t.Run("empty lan custom cannot ride relay", func(t *testing.T) {
+	t.Run("empty lan custom rides relay", func(t *testing.T) {
 		client, err := NewExitClient(PeerSpec{DeviceID: "dev-b", HostKey: hostFP, SSHUser: "mesh", Relay: true}, keyPEM, "", pikoDial, nil)
 		if err != nil {
 			t.Fatalf("NewExitClient: %v", err)
 		}
 		ctx := WithClass(context.Background(), meshproto.ClassCustom)
-		if _, err := client.DialContext(ctx, md); !errors.Is(err, errNoTransportAdmits) {
-			t.Fatalf("custom must not ride relay, want errNoTransportAdmits, got %v", err)
+		// NET-03 ③:custom(设备互访)也上中继——鉴权由 piko token(同账号)
+		// + mesh-exit SSH 公钥认证两层保证,与 LAN 直连同源。pikoDial 在
+		// 本矩阵里恒返回错误,断言「被尝试」而非「成功」。
+		if _, err := client.DialContext(ctx, md); errors.Is(err, errNoTransportAdmits) {
+			t.Fatal("custom must ride relay (NET-03 ③), got errNoTransportAdmits")
+		}
+		if pikoCalls != 1 {
+			t.Fatalf("piko calls = %d, want 1 (custom 经中继)", pikoCalls)
 		}
 	})
 	t.Run("empty lan ai but relay unwired", func(t *testing.T) {
@@ -359,8 +365,9 @@ func TestExitClientNoTransportAdmits(t *testing.T) {
 			t.Fatalf("unwired relay must degrade to no transport, got %v", err)
 		}
 	})
-	if pikoCalls != 0 {
-		t.Fatalf("piko dialed %d times across no-admit cases; must be 0", pikoCalls)
+	// custom 子用例按 NET-03 ③ 应当尝试中继(1 次);其余 no-admit 用例零拨号。
+	if pikoCalls != 1 {
+		t.Fatalf("piko dialed %d times; want 1 (custom 经中继,其余零拨号)", pikoCalls)
 	}
 }
 
