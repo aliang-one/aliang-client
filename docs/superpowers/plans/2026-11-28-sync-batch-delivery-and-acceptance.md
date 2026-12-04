@@ -1311,4 +1311,33 @@ stdout 记录,无崩溃堆栈。
 | DEBT-08 | Unix socket 0666 / Windows 管道 AU 全开 | 确认方案(简单版 IU+0600 有部署兼容风险) |
 
 前端/RN 侧(不在 Go 仓):NET-04/06/07/09/12、SYNC 手机端验收。
+
+### 9.23 NET-03 ③ 真正阻塞定位——custom 类别不上中继（2026-12-04）
+
+你指出 222.1/0.196 够用之后,用防火墙阻断 0.196→222.1 的 56442/56432
+制造「LAN 不通但 piko 可达」,逐载体 trace 显示:
+
+```
+attempts=[{lan failed: forbidden},
+          {udp failed: agent punch: remote writer offline},
+          {piko skipped: class custom not allowed on relay}]
+```
+
+**toNode 流量(设备互访)的 class 是 custom**,`PikoTransport.Admit` 设计上
+只放行 self/ai(`meshproto/header.go`:`custom 仅 LAN`)。所以「无法直连时
+经中继互访」在代码层面被 Admit 拦住,与 piko 接线无关——接线本身是通的
+(`transports=[lan udp piko]`,`relay_wired=True`)。
+
+这是产品决策:放开 custom 上中继 = 平台承载用户的设备互访流量(带宽/
+成本/滥用面),不放开 = NET-03 ③ 的「互访」只能 LAN。需求清单 NET-03
+写的是「设备互访和文件传输优先直连,云端兜底」,字面要求 custom 也能
+兜底,但实现与需求有差距。待你定。
+
+**顺带发现的另一个问题**:`delegate.active=false`(稳定复现),即
+`MeshDelegateNextHop()` 拿不到 auto peer——roster `synced=true`、beacon
+有 222.1(3s 新鲜),失败点只可能在 `MeshAutoPeerFor` 的公钥/指纹精确
+匹配(beacon 自报 vs roster 权威值)。222.1 今晚多次重启(部署 + ssh_ingress
+开关),怀疑 host key 或 mesh 公钥在重启中变化、roster 未同步更新。
+影响 NET-02 搭桥的 fallback 出口,待单独查(需暴露 roster 条目的诊断
+接口对比两侧值)。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
