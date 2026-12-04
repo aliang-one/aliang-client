@@ -1417,4 +1417,46 @@ root 形态的组权限方案待需要时再做。
 - DEBT-03 组网与 SSH 入口解耦:跟 NET-12 组网页面一起做
 - NET-08 ③ 吊销验证:放一轮测试最后,会破坏 0.196 登录态
 - NET-10 / DEBT-02 进一步收敛 / NET-05:按前述判断不做或延后
+
+### 9.26 NET-12 第一块——mesh 诊断区块真机渲染（2026-12-05）
+
+提交 `08173042`,0.196 升 **v1.1.200-local**。`MeshSettings` 卡片加只读
+诊断区,同时是 NET-09「为什么没用这条路径」的展示面和 NET-11④「界面可
+核对实际路径」的数据呈现。
+
+**真机渲染**(临时 portproxy 15643→56431 暴露管理口,验完即删):
+
+```
+最近一次 mesh 拨号                          [刷新]
+每个候选载体的实际结果。used=本次承载;failed=尝试后失败;
+skipped=准入拒绝;not_reached=前序载体已打通;absent=未装配。
+中继拨号器 [已接线]
+  lan   [已使用]
+  udp   [未尝试]  earlier carrier succeeded
+  piko  [未尝试]  earlier carrier succeeded
+```
+
+三行与 `/api/mesh/diag` 的 `last_dial` 逐字段对应;`relay_wired` 徽标
+在 piko 恒 absent 时能区分「缝没接」与「接了但 proxy url 未下发」。
+
+实现:`agentApi.getMeshDiag()` + `MeshSettings.vue` 的 `loadMeshDiag`/
+`dialRows`/`dialStatusClass` + i18n 12 个键(zh/en 键集相等,i18n 守卫
+测试通过)。358 个前端测试全绿,build 通过。
+
+**NET 板块最终状态**
+
+| 条目 | 状态 |
+|---|---|
+| NET-01 | ✓ 收口 |
+| NET-02 | ✓ ①②③④ 全通 |
+| NET-03 | ✓ ①②③④ 全通,前端路径展示 ✓(9.26) |
+| NET-04 | 含在 NET-12 |
+| NET-05 | P2,排在 SYNC-05/DEBT-05 后 |
+| NET-06 | P1,8-10 人日,RN 侧为主 |
+| NET-07 | 后端 ✓,前端会话列表页待做 |
+| NET-08 | ①② ✓,③ 待服务端配合吊销 |
+| NET-09 | ✓ 后端数据面 + 前端展示 |
+| NET-10 | 挂起(逻辑身份已统一,物理合并不动) |
+| NET-11 | gzip ✓ + 令牌 TTL 86400 ✓ + 路径展示 ✓ |
+| NET-12 | 诊断区块 ✓(第一块),设备页/下一跳页/拓扑/流量策略待做 |
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
