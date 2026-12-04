@@ -1387,4 +1387,34 @@ LAN 恢复即切回,piko 回到 not_reached。「界面可核对实际路径」�
 
 **NET-03 四条验收状态**:① 不填参数自动组网 ✓(9.18) ② LAN 直连不经
 云端 ✓(9.18) ③ 中继互访 ✓ ④ 直连恢复自动切回 ✓。前端路径展示待做。
+
+### 9.25 三项低风险决策落地（2026-12-04）
+
+**1. 配置写入审计**——提交 af27c656,0.196 升 **v1.1.199-local**
+
+`SaveConfigToFile` 此前只有 Debug 日志,`fallback.enable` 被覆盖时生产
+看不到。写文件前对比旧配置,只看影响数据面的字段(mesh 四开关、fallback
+两字段、peers 数量、ssh_ingress.enable),有变化打 Info 并带
+`runtime.Caller` 的调用方文件:行。旧文件缺失/损坏静默跳过。
+下次 `fallback.enable` 再被改,日志会直接给出写入源。
+
+**2. NET-11 令牌 TTL 3600→86400**——PhoneServer deployment
+`ALIANG_TUNNEL_TOKEN_TTL_SECONDS=86400`,滚动更新完成(新 pod
+`5f5f844745-4klxf` 确认)。续期从每小时一次变成每天一次,1 小时内不再
+断连。代价是 token 有效期变长,但 token 是 HMAC 签的、绑定设备 ID,
+泄露也只能冒充那一台。piko 的 token 热替换(`Upstream.Token` 是 string,
+并发写撕裂)不做——投入大收益小。
+
+**3. DEBT-08 简单版**——提交 f95bb855
+
+Unix socket 从 0666(所有本机用户可读写)收到:非 root 部署 0600、root
+部署保持 0666。此前任何本机进程都能连上执行 `start_http`/`shutdown`/
+`sync_agent_auth` 等 IPC 操作。Windows 管道的 `AU` 保持不变——那是
+SYSTEM 服务 + 用户态 agent 的必要配置,换 `IU` 会断掉服务账号形态。
+root 形态的组权限方案待需要时再做。
+
+**未动的**(按方案排序,等条件):
+- DEBT-03 组网与 SSH 入口解耦:跟 NET-12 组网页面一起做
+- NET-08 ③ 吊销验证:放一轮测试最后,会破坏 0.196 登录态
+- NET-10 / DEBT-02 进一步收敛 / NET-05:按前述判断不做或延后
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
