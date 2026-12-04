@@ -21,28 +21,49 @@
       </p>
       <div class="relative flex min-h-0 flex-1 flex-col md:flex-row">
         <div :class="selected ? 'hidden md:flex' : 'flex'" class="min-h-0 flex-1 flex-col md:w-60 md:flex-none md:border-r md:border-slate-200 md:dark:border-slate-700">
-          <div class="grid gap-2 border-b border-slate-200 p-3 dark:border-slate-700">
-            <button v-if="sessionId" type="button" class="min-h-11 text-left text-sm text-primary"
-              @click="sessionId = ''; source = ''">{{ t('operation_all') }}</button>
-            <button v-if="sessionId && source === 'subagent'" type="button" class="min-h-11 text-left text-sm text-primary"
+          <div class="border-b border-slate-200 p-3 dark:border-slate-700">
+            <!-- chip 一行制(spec §①):前缀 span 表义 + 透明 select 供选,
+                 胶囊换行排布替代竖排四控件;「本会话」可关闭 chip 替代旧
+                 「全部任务」链接(字面撞车根治)。 -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <label class="flex min-h-9 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
+                <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('operation_statusFilter') }}</span>
+                <select v-model="status" :aria-label="t('operation_statusFilter')" class="bg-transparent text-sm">
+                  <option value="all">{{ t('operation_allShort') }}</option>
+                  <option value="active">{{ t('operation_active') }}</option>
+                  <option value="finished">{{ t('operation_finished') }}</option>
+                </select>
+              </label>
+              <label class="flex min-h-9 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
+                <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('operation_typeFilter') }}</span>
+                <select v-model="source" :aria-label="t('operation_typeFilter')" class="bg-transparent text-sm">
+                  <option value="">{{ t('operation_allShort') }}</option>
+                  <option v-for="kind in sources" :key="kind" :value="kind">{{ sourceLabel(kind) }}</option>
+                </select>
+              </label>
+              <label v-if="devices.length > 1" class="flex min-h-9 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
+                <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('operation_deviceFilter') }}</span>
+                <select v-model="device" :aria-label="t('operation_deviceFilter')" class="bg-transparent text-sm">
+                  <option value="">{{ t('operation_allShort') }}</option>
+                  <option v-for="id in devices" :key="id" :value="id">{{ deviceLabel(id) }}</option>
+                </select>
+              </label>
+              <span v-if="sessionId" data-testid="chat-operation-session-chip"
+                class="flex min-h-9 items-center gap-0.5 rounded-full bg-primary/10 pl-2.5 pr-1 text-sm text-primary">
+                <span class="text-xs">{{ t('operation_sessionChip') }}</span>
+                <button type="button"
+                  class="grid h-7 w-7 place-items-center rounded-full hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary"
+                  :aria-label="t('operation_clearSessionFilter')" @click="sessionId = ''; source = ''">
+                  <span class="material-symbols-outlined text-base" aria-hidden="true">close</span>
+                </button>
+              </span>
+            </div>
+            <button v-if="sessionId && source === 'subagent'" type="button" class="mt-2 min-h-9 text-left text-sm text-primary focus-visible:ring-2 focus-visible:ring-primary"
               @click="emit('open-subagents')">{{ t('chat_subagentEntryView') }}</button>
-            <select v-model="status" :aria-label="t('operation_statusFilter')" class="min-h-11 rounded-md border border-slate-300 bg-transparent px-2 dark:border-slate-600 dark:bg-slate-900">
-              <option value="all">{{ t('operation_all') }}</option>
-              <option value="active">{{ t('operation_active') }}</option>
-              <option value="finished">{{ t('operation_finished') }}</option>
-            </select>
-            <select v-model="source" :aria-label="t('operation_typeFilter')" class="min-h-11 rounded-md border border-slate-300 bg-transparent px-2 dark:border-slate-600 dark:bg-slate-900">
-              <option value="">{{ t('operation_allTypes') }}</option>
-              <option v-for="kind in sources" :key="kind" :value="kind">{{ sourceLabel(kind) }}</option>
-            </select>
-            <select v-if="devices.length > 1" v-model="device" :aria-label="t('operation_deviceFilter')" class="min-h-11 rounded-md border border-slate-300 bg-transparent px-2 dark:border-slate-600 dark:bg-slate-900">
-              <option value="">{{ t('operation_allDevices') }}</option>
-              <option v-for="id in devices" :key="id" :value="id">{{ deviceLabel(id) }}</option>
-            </select>
           </div>
           <div class="min-h-0 flex-1 overflow-y-auto">
             <p v-if="!visible.length" class="p-4 text-sm text-slate-500 dark:text-slate-400">{{ t('operation_empty') }}</p>
-            <button v-for="item in visible" :key="item.operation_id" type="button"
+            <button v-for="item in visible" :key="item.operation_id" type="button" data-testid="chat-operation-item"
               class="block min-h-11 w-full border-b border-slate-100 px-3 py-3 text-left hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary dark:border-slate-800 dark:hover:bg-slate-800"
               :class="item.operation_id === selectedId ? 'bg-primary/10' : ''"
               :aria-pressed="item.operation_id === selectedId" @click="selectedId = item.operation_id">
@@ -83,7 +104,7 @@
             class="mt-3 text-sm text-slate-600 dark:text-slate-400">{{ t('operation_shellStopScope') }}</p>
           <p v-if="selected.rate > 0" class="mt-2 text-sm tabular-nums">
             {{ t('operation_rate', { value: numberLabel(selected.rate), unit: selected.progress?.unit ? t('operation_unit_' + selected.progress.unit) : '' }) }}
-            <span v-if="selected.eta_seconds != null"> · {{ t('operation_eta', { value: durationLabel(selected.eta_seconds) }) }}</span>
+            <span v-if="selectedEtaLabel !== null"> · {{ t('operation_eta', { value: selectedEtaLabel }) }}</span>
           </p>
           <dl class="mt-4 space-y-3 border-t border-slate-200 pt-4 text-sm dark:border-slate-700">
             <div><dt class="text-slate-500">{{ t('operation_typeFilter') }}</dt><dd>{{ sourceLabel(selected.source_kind) }}</dd></div>
@@ -111,9 +132,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref, watchEffect } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import { useI18n } from '../../i18n';
-import { isActiveOperation, operationElapsedLabel, operationPercent } from '../../utils/operationActivity';
+import { isActiveOperation, operationDurationLabel, operationElapsedLabel, operationPercent } from '../../utils/operationActivity';
 
 const props = defineProps({
   operations: { type: Array, required: true },
@@ -140,6 +161,10 @@ const visible = computed(() => props.operations.filter(row =>
   (!source.value || source.value === row.source_kind) &&
   (!device.value || device.value === row.source_device_id)));
 const selected = computed(() => visible.value.find(row => row.operation_id === selectedId.value));
+// 选中残留清理(spec §④):选中行被筛选隐藏/被快照删掉后,详情卸载但
+// selectedId 会留陈旧值——清除筛选时旧选中静默复活。这里主动清掉:
+// 清除筛选不再恢复旧选中(有意的行为变化)。
+watch(selected, value => { if (!value && selectedId.value) selectedId.value = ''; });
 const now = ref(Date.now());
 const showLiveElapsed = computed(() => visible.value.some(row =>
   (row.phase === 'running' || row.phase === 'waiting') && Number.isFinite(Date.parse(row.started_at))));
@@ -158,11 +183,22 @@ const elapsedById = computed(() => {
   return labels;
 });
 const sourceLabel = kind => t('operation_type_' + kind);
-const deviceLabel = id => props.operations.find(row => row.source_device_id === id && row.source_device_name)?.source_device_name ?? id;
-const durationLabel = seconds => {
-  const formatter = new Intl.NumberFormat(undefined, { style: 'unit', unit: seconds >= 60 ? 'minute' : 'second' });
-  return formatter.format(seconds >= 60 ? Math.ceil(seconds / 60) : seconds);
-};
+// ETA 进位时长(spec §③):operationDurationLabel 对非有限/负返回 null,
+// 调用方契约= null 时隐藏整段(解析层白名单下不可达,守卫为契约兜底)。
+const selectedEtaLabel = computed(() =>
+  selected.value?.eta_seconds != null ? operationDurationLabel(selected.value.eta_seconds, t) : null);
+// 设备名预计算(spec §④):列表每行渲染都要查名,线性扫描全账本 O(n²);
+// 收敛成一次 Map 构建,渲染 O(1)。取首个带名字的行,与原 find 语义一致。
+const deviceNames = computed(() => {
+  const names = new Map();
+  for (const row of props.operations) {
+    if (row.source_device_id && row.source_device_name && !names.has(row.source_device_id)) {
+      names.set(row.source_device_id, row.source_device_name);
+    }
+  }
+  return names;
+});
+const deviceLabel = id => deviceNames.value.get(id) ?? id;
 const dateLabel = value => new Date(value).toLocaleString();
 const numberLabel = value => new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value);
 const progressLabel = ({ current, total, unit }) =>
