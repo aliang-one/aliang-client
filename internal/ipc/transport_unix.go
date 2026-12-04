@@ -29,8 +29,15 @@ func (t *unixTransport) Listen() (net.Listener, error) {
 		return nil, fmt.Errorf("failed to listen on unix socket %s: %w", t.path, err)
 	}
 
-	// Set socket file permissions to 0666 (all users can read/write)
-	if err := os.Chmod(t.path, 0666); err != nil {
+	// 权限:非 root 部署收到 0600(同用户可读写,其他本机用户连不上,
+	// DEBT-08 简单版);root 部署保持 0666——core 以 root 跑、agent 以
+	// 普通用户跑的形态下收紧会让 agent 连不上,那套形态的组权限方案
+	// 待需要时再做。Windows 管道(SYSTEM 服务 + 用户态 agent)保持现状。
+	perm := os.FileMode(0600)
+	if os.Geteuid() == 0 {
+		perm = 0666
+	}
+	if err := os.Chmod(t.path, perm); err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("failed to set socket permissions: %w", err)
 	}
