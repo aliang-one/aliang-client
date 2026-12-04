@@ -1602,8 +1602,11 @@ func (h *TCPConnectionHandler) dialViaMesh(ctx context.Context, metadata *M.Meta
 	}
 
 	client, peerErr := h.getMeshExitForExecution(deviceID)
+	var trace meshproxy.DialTrace
 	if peerErr == nil {
-		conn, trace, err := client.DialContextTraced(ctx, metadata)
+		var conn net.Conn
+		var err error
+		conn, trace, err = client.DialContextTraced(ctx, metadata)
 		if err == nil {
 			metadata.Route = "RouteToNode"
 			logMeshDialCarrier(ensureTCPConnID(metadata), deviceID, trace)
@@ -1614,6 +1617,8 @@ func (h *TCPConnectionHandler) dialViaMesh(ctx context.Context, metadata *M.Meta
 
 	logger.Warn(fmt.Sprintf("[MESH-OUT] conn_id=%s dial to %s failed, executing head failure policy (policy=%q): %v",
 		ensureTCPConnID(metadata), deviceID, policy, peerErr))
+	logger.Warn(fmt.Sprintf("[MESH-OUT] conn_id=%s trace device=%s attempts=%+v",
+		ensureTCPConnID(metadata), deviceID, trace.Attempts))
 
 	// 规则失败策略(缺省 = direct)。
 	switch policy {
