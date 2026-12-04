@@ -1220,4 +1220,44 @@ peers 时 LAN 载体不需要这条缝所以能用,piko 载体则始终 absent�
 
 前者改动小但要处理 token 续期一致性,后者连接归属清晰但 IPC 面扩大。
 约 1-2 人日,需要你定方向。
+
+### 9.21 NET-03 ③ 前置打通——piko 中继跨进程接线（2026-12-04）
+
+按方案一(agent 经 IPC 同步配置给 core)做完,0.196 升 **v1.1.190-local**,
+master 推到 `3ecf9b1c`。
+
+**三个提交**
+
+1. `6339caef` 跨进程接线:`outbound/proxy/mesh.DialPikoRelay`(不依赖
+   Manager 的拨号器)+ `processor/tcp` 包级 `meshRelayConfig` +
+   `SetMeshRelayConfig`(校验与 `validatePikoProxyURL` 同款)+
+   `meshTransportDialFromSource` 注入缝优先、无缝回落包级配置;
+   `internal/ipc` 加 `sync_tunnel_relay` action;agent 的
+   `configureTunnel` 每次(含 token 续期)成功后推配置给 core。
+2. `3ecf9b1c` egress 回落:`dialMeshEndpoint` 在 Manager 未 Configure 时
+   用包级配置——core 进程的 fallback 出口也能走 piko。
+3. PhoneServer deployment 补 `ALIANG_TUNNEL_PIKO_PROXY_URL`(JSON patch,
+   滚动更新)。
+
+**真机验证**
+
+```
+[MESH-SEAM] tunnel relay config synced proxy_url_set=true  (启动+续期各一次)
+relay_wired=True
+last_dial=[{lan used},{udp not_reached},{piko not_reached}]
+```
+
+piko 从 `absent: piko not wired` 变成 `not_reached: earlier carrier
+succeeded`——已在 ExitClient 的 Transport 切片里,只是 LAN 先打通没轮到。
+
+**③ 完整验证的环境限制**:要验「无法直连时经中继互访」,需要 LAN 全断但
+piko 可达。当前双机环境下 LAN 全断会让 fallback egress 一起断(它也走
+LAN)→ roster 同步失败 → auto peer 失效 → 规则不编译 → 走直连也被挡,
+构造不出「LAN 断但 piko 通」的窗口。需要一台不在 172.16 网段的设备
+(跨网场景天然 LAN 不通)才能验。
+
+**顺带发现**:222.1 的 piko B 侧收到连接后要转发给 core 的 56432
+(`[MESH-RELAY-FWD] forwarding piko-xxx.mesh -> core`),而 56432 的绑定面
+随 `ssh_ingress` 开关走——停 ingress 会连带断 piko B 侧。这是既有的跨进程
+约束,记录备查。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
