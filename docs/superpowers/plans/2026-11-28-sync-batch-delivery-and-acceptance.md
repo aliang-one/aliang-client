@@ -1149,3 +1149,51 @@ disabled)。展示侧(诊断页逐条核对 + 前端渲染)待做。
 **本轮提交链**(a95c8dd1 → 25249535,7 个):
 私网守卫放行 toNode / fallback.next_hop 放行 auto peer / auto peer 地址优先
 SSH 入口 / NET-08 ① 退避 / NET-09 载体轨迹 + not_reached 补位 / 两份文档。
+
+### 9.20 NET-08 ② 验证 / NET-11 gzip / DEBT-07 门禁（2026-12-04）
+
+两台真机升 **v1.1.186-local**,master 推到 `0222a508`。
+
+**NET-08 ②「刷新 token 后连接不断」真机验证通过**
+
+0.196 agent 日志:`10:08:22 auth_sync success reason=session_refreshed` 后
+无重拨;`10:14:28 remote_connection connected` 建立的 WS 持续到 12:36+(2h22m)
+无 `dialing`/`session_ended`。期间的两次重拨(10:08:33/10:14:24)是部署
+184/185 重启 core 导致,与 token 刷新无关。③(吊销)仍需服务端配合。
+
+顺带核实:`auth_sync retrying delay=2s` 不是缺口——那是本地 IPC
+(127.0.0.1:56433)的有界重试,500ms 起步、2s 封顶、45s 窗口后放弃,
+与到云端的重连(NET-08 ① 已修)是两条路径。
+
+**NET-11 仪表盘首屏:静态资产 gzip**——提交 0222a508
+
+`/assets/` 下内容寻址资产(一年 immutable,无 304/Range 需求)在客户端
+`Accept-Encoding` 含 gzip 且非 Range 请求时服务预压缩副本,`sync.Map`
+进程内缓存(embed 内容构建期固定);html/字体/位图与其余请求回落
+`ServeContent`,语义零变化。真机(222.1)实测:
+
+```
+identity: 2,097,944 bytes
+gzip:       593,745 bytes  (28%)
+Cache-Control: public, max-age=31536000, immutable
+Content-Encoding: gzip
+Vary: Accept-Encoding
+```
+
+真实 dist 全量:main 2048KB→573KB、elk 1482KB→454KB、mermaid.core
+647KB→155KB;js+css 合计 7.69MB→2.23MB。NET-11 的另一半(隧道令牌
+每小时续期重建整会话)未动。
+
+**DEBT-07 发布门禁补入 processor/outbound**——提交 ea3b267d
+
+NET-03 的三个修复全落在 `processor/tcp`、`processor/routing`、
+`processor/config`、`outbound/proxy/mesh`,这些树此前不在
+`ai-regression` job 的 `$pkgs` 里——改坏了也能出包。本地
+`./processor/... ./outbound/...` 全绿 15.5s,纳入门禁。
+
+**NET-03 ③④ 的 piko 阻塞定位**:0.196 的 `last_dial` 显示
+`piko absent: piko not wired`,但 `SetMeshTransportDialSource` 注入的是
+方法值(恒非 nil)——真因是 `dialMeshEndpoint` 依赖 configure 帧下发的
+`piko_proxy_url`,`meshDialSnapshot().proxyURL == nil` 时整个 piko 载体
+不进切片。日志里无任何 piko 记录,服务端 piko 基础设施(piko server +
+ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
