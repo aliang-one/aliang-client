@@ -1153,6 +1153,12 @@ export default {
   mesh_diagStatusSkipped: 'skipped',
   mesh_diagStatusNotReached: 'not reached',
   mesh_diagStatusAbsent: 'absent',
+  mesh_trafficTitle: 'Traffic policy',
+  mesh_trafficHint: 'Current link per traffic class. Control plane and business messages always go via cloud; peer access and file transfer prefer direct once meshed; egress follows the next hop in platform proxy settings. Edit links in proxy rules or next-hop settings.',
+  mesh_trafficLinkCloud: 'cloud',
+  mesh_trafficLinkDirect: 'direct',
+  mesh_trafficLinkNextHop: 'next hop',
+  mesh_trafficLinkOff: 'off',
   // -- EgressTargetSettings (rule egress truth; the only UI writer of the canonical) --
   egress_title: 'Rule egress (actual)',
   egress_desc: 'Shows the compiled runtime result of which egress each proxy rule actually takes, with a switch. What you see here is the data-plane truth and may differ from the intent shown on the rules page.',

@@ -1155,6 +1155,13 @@ export default {
   mesh_diagStatusSkipped: '已跳过',
   mesh_diagStatusNotReached: '未尝试',
   mesh_diagStatusAbsent: '未装配',
+  // -- 流量策略(NET-04/NET-12:五类流量的当前链路,只读视图)--
+  mesh_trafficTitle: '流量策略',
+  mesh_trafficHint: '五类流量当前的链路。控制面与业务消息流固定走云端；设备互访与文件传输在组网后优先直连；出口流量由「平台流量代理」的下一跳决定。改链路请到代理规则或下一跳设置。',
+  mesh_trafficLinkCloud: '云端',
+  mesh_trafficLinkDirect: '直连',
+  mesh_trafficLinkNextHop: '下一跳',
+  mesh_trafficLinkOff: '未启用',
   // -- EgressTargetSettings(规则分流实际出口;canonical 唯一 UI 写者) --
   egress_title: '规则分流实际出口',
   egress_desc: '展示代理规则命中后实际走哪条出口的运行态编译结果，并提供开关。这里显示的是数据面真值，与规则页的配置意图可能不一致。',

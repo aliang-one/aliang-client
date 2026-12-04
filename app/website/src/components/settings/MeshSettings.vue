@@ -126,6 +126,33 @@
       </ul>
     </section>
 
+    <!-- —— 流量策略(NET-04/NET-12:五类流量的当前链路,只读视图)——
+         链路判据由后端从现有配置推导(proxy_rules 的 mesh: 尾段、
+         punch_enable、fallback),改链路仍走既有入口。 -->
+    <section class="space-y-2" data-mesh-traffic-section>
+      <h4 class="text-sm font-semibold text-slate-900 dark:text-white">{{ t('mesh_trafficTitle') }}</h4>
+      <p class="text-xs text-slate-500">{{ t('mesh_trafficHint') }}</p>
+      <div v-if="meshDiagLoading" class="text-xs text-slate-500">{{ t('mesh_loading') }}</div>
+      <ul
+        v-else
+        class="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800"
+      >
+        <li
+          v-for="row in trafficRows"
+          :key="row.id"
+          class="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
+          :data-mesh-traffic-row="row.id"
+          :data-mesh-traffic-link="row.link"
+        >
+          <span class="min-w-20 font-semibold text-slate-700 dark:text-slate-200">{{ row.name }}</span>
+          <span class="rounded-full border px-2 py-0.5 font-semibold" :class="trafficLinkClass(row.link)">
+            {{ t(trafficLinkKey(row.link)) }}
+          </span>
+          <span class="min-w-0 flex-1 text-slate-500 dark:text-slate-400">{{ row.detail }}</span>
+        </li>
+      </ul>
+    </section>
+
     <!-- —— 拓扑画布（§9.2;零依赖 SVG,本机居中+peers 环形布局）——
          拖拽位置 localStorage 持久（后端无位置字段,属前端视觉状态）;
          连线=节点对容器,徽标数字=该 peer 的 mesh 规则条数（数据源
@@ -768,6 +795,27 @@ export default {
       }
       return map;
     },
+    // 五类流量的当前链路(NET-04/NET-12 流量策略页,只读视图)。链路判据
+    // 由后端从现有配置推导,改链路仍走 proxy_rules/fallback 的既有入口。
+    trafficRows() {
+      const raw = this.meshDiag?.traffic;
+      if (!Array.isArray(raw)) return [];
+      return raw.map((c) => ({
+        id: typeof c?.id === 'string' ? c.id : '',
+        name: typeof c?.name === 'string' ? c.name : '',
+        link: typeof c?.link === 'string' ? c.link : '',
+        detail: typeof c?.detail === 'string' ? c.detail : ''
+      }));
+    },
+    trafficLinkKey() {
+      const map = {
+        cloud: 'mesh_trafficLinkCloud',
+        direct: 'mesh_trafficLinkDirect',
+        next_hop: 'mesh_trafficLinkNextHop',
+        off: 'mesh_trafficLinkOff'
+      };
+      return (link) => map[link] || link;
+    },
     // 状态条状态机:降级 > 加载 > 未配置 > 离线(兜底/无兜底) > 在线。
     // 「未装配」优先于离线——peers 空+不转发+无兜底时没有 mesh 可言,
     // 离线琥珀会误导用户去配兜底（§9.4 兜底是 mesh 出口的最后分支）。
@@ -1287,6 +1335,20 @@ export default {
         failed: 'border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300'
       };
       return map[status] || neutral;
+    },
+    // 流量链路徽标配色:云端蓝、直连绿、下一跳紫、未启用灰。
+    trafficLinkClass(link) {
+      const map = {
+        cloud: 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300',
+        direct:
+          'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
+        next_hop:
+          'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300'
+      };
+      return (
+        map[link] ||
+        'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400'
+      );
     },
     // LAN 候选一键入表(任务 10b 打通):push 进 form.peerRows,随下次整体
     // 保存带出(整份 canonical 铁律——不单独发请求);host_key 直填对端指纹
