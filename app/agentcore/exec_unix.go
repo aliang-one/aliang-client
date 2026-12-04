@@ -89,3 +89,26 @@ func newProcessGroupKiller(cmd *exec.Cmd, tree *ProcessGroupTree) func() {
 		}
 	}
 }
+
+// PrepareManagedCommand 给调用方自建的 *exec.Cmd 装上进程树治理,供
+// services 侧的长驻子进程(MCP server)复用 agentcore 的进程组语义。
+// POSIX 用 Setpgid 让子进程成为组长,收尾时 kill(-pid) 一次干掉整组
+// (含孙进程)——与 newToolCommandContext 同款,只是 cmd 由调用方构造。
+func PrepareManagedCommand(cmd *exec.Cmd) *ProcessGroupTree {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return NewProcessGroupTree()
+}
+
+// KillManagedCommand 终止 PrepareManagedCommand 处理过的 cmd 的整棵
+// 进程树。顺序与 newToolCommandContext 的 Cancel 一致:先 kill 直接
+// 子进程(确认还活着,防 pid 复用误杀),再组杀漏网孙进程。
+func KillManagedCommand(cmd *exec.Cmd, tree *ProcessGroupTree) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Process.Kill(); err != nil {
+		return // 已被 waitpid 回收:组大概率已散,不再盲杀(防 pid 复用)
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}

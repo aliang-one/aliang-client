@@ -45,3 +45,29 @@ func newToolCommandContext(ctx context.Context, name string, args ...string) (*e
 func newProcessGroupKiller(cmd *exec.Cmd, tree *ProcessGroupTree) func() {
 	return func() { _ = tree.KillTree() }
 }
+
+// PrepareManagedCommand 给调用方自建的 *exec.Cmd 装上进程树治理,供
+// services 侧的长驻子进程(MCP server)复用 agentcore 的同一套 Job Object
+// 语义——agent 退出时 Job 句柄被内核回收(KILL_ON_JOB_CLOSE),树内进程
+// 连带终止(RUN-03)。
+//
+// 调用方契约:cmd.Start() 成功后 tree.Attach(cmd);收尾时
+// KillManagedCommand(cmd, tree)。cmd 无 ctx 时 cmd.Cancel 不会触发,
+// 必须显式走 KillManagedCommand。
+func PrepareManagedCommand(cmd *exec.Cmd) *ProcessGroupTree {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return NewProcessGroupTree()
+}
+
+// KillManagedCommand 终止 PrepareManagedCommand 处理过的 cmd 的整棵
+// 进程树并释放 Job。tree 不可用(创建失败)时降级直接子进程 kill。
+func KillManagedCommand(cmd *exec.Cmd, tree *ProcessGroupTree) {
+	if tree != nil && tree.Ok() {
+		_ = tree.KillTree()
+		tree.Release()
+		return
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}

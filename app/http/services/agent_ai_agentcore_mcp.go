@@ -471,17 +471,22 @@ func withAgentCoreMCPHeaders(headers map[string]string) *http.Client {
 // 返回 session 与关闭函数。
 func agentCoreMCPDial(ctx context.Context, raw agentCoreMCPRawServer) (*mcp.ClientSession, func(), error) {
 	var transport mcp.Transport
+	var cmd *exec.Cmd
+	var tree *agentcore.ProcessGroupTree
 	switch {
 	case strings.EqualFold(raw.Type, "http"):
 		transport = &mcp.StreamableClientTransport{Endpoint: raw.URL, HTTPClient: withAgentCoreMCPHeaders(raw.Headers)}
 	case strings.EqualFold(raw.Type, "sse"):
 		transport = &mcp.SSEClientTransport{Endpoint: raw.URL, HTTPClient: withAgentCoreMCPHeaders(raw.Headers)}
 	default:
-		cmd := exec.Command(raw.Command, raw.Args...)
+		cmd = exec.Command(raw.Command, raw.Args...)
 		cmd.Env = os.Environ()
 		for k, v := range raw.Env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
+		// RUN-03:MCP server 是长驻子进程(常再 spawn 孙进程,如 npx→node),
+		// 必须接入进程树治理——agent 退出时连带终止,不留仍会写文件的孤儿。
+		tree = agentcore.PrepareManagedCommand(cmd)
 		transport = &mcp.CommandTransport{Command: cmd}
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "aliang-agentcore", Version: agentVersion()}, nil)
@@ -489,7 +494,14 @@ func agentCoreMCPDial(ctx context.Context, raw agentCoreMCPRawServer) (*mcp.Clie
 	if err != nil {
 		return nil, nil, err
 	}
-	return session, func() { _ = session.Close() }, nil
+	// Connect 返回时库已 Start 进程,此时 Attach 进 Job(Windows;POSIX 空壳)。
+	if cmd != nil && cmd.Process != nil && tree != nil {
+		_ = tree.Attach(cmd)
+	}
+	return session, func() {
+		_ = session.Close()
+		agentcore.KillManagedCommand(cmd, tree)
+	}, nil
 }
 
 // agentCoreMCPBridgeName 组装桥工具名，锁两条硬约束：
