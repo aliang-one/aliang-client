@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1557,6 +1558,7 @@ func logMeshDialCarrier(connID, deviceID string, trace meshproxy.DialTrace) {
 		// 轨迹由 dialViaMesh 的 Warn 行携带——诊断页两条路径都能对上。
 		lastMeshDialAttempts.Store(append([]meshproxy.CarrierAttempt(nil), trace.Attempts...))
 	}
+	recordMeshDialByPeer(deviceID, trace)
 	msg := fmt.Sprintf("[MESH-OUT] conn_id=%s mesh dial to %s via carrier=%s",
 		connID, deviceID, trace.Used)
 	if trace.UDPErr != nil {
@@ -1569,6 +1571,52 @@ func logMeshDialCarrier(connID, deviceID string, trace meshproxy.DialTrace) {
 // 只记拨号尝试,答不了「这次为什么没走 piko」)。atomic.Value 恒存
 // []meshproxy.CarrierAttempt 一类型。
 var lastMeshDialAttempts atomic.Value
+
+// MeshDialRecord 一次成功拨号的 per-peer 记录:拓扑边标的数据源
+// (NET-12「边上标载体和延迟」)。Attempts 供边标的 tooltip 展示逐载体结果。
+type MeshDialRecord struct {
+	DeviceID string                     `json:"device_id"`
+	Carrier  string                     `json:"carrier"`
+	Elapsed  time.Duration              `json:"elapsed_ns"`
+	Attempts []meshproxy.CarrierAttempt `json:"attempts"`
+}
+
+// meshDialByPeer 按 peer 记最近一次成功拨号(map 不能 atomic 更新,用 RWMutex)。
+var (
+	meshDialByPeerMu sync.RWMutex
+	meshDialByPeer   = map[string]MeshDialRecord{}
+)
+
+// recordMeshDialByPeer 成功拨号后更新该 peer 的记录。只保留最近一次——
+// 拓扑边标要的是「此刻这条边实际走什么、多久」,历史轨迹由全局
+// last_dial 与日志承担。
+func recordMeshDialByPeer(deviceID string, trace meshproxy.DialTrace) {
+	if deviceID == "" || trace.Used == "" {
+		return
+	}
+	rec := MeshDialRecord{
+		DeviceID: deviceID,
+		Carrier:  trace.Used,
+		Elapsed:  trace.Elapsed,
+		Attempts: append([]meshproxy.CarrierAttempt(nil), trace.Attempts...),
+	}
+	meshDialByPeerMu.Lock()
+	meshDialByPeer[deviceID] = rec
+	meshDialByPeerMu.Unlock()
+}
+
+// MeshDialByPeer 返回每个 peer 最近一次成功拨号的记录(按 device_id 排序,
+// 确定性输出)。无记录=空数组。
+func MeshDialByPeer() []MeshDialRecord {
+	meshDialByPeerMu.RLock()
+	out := make([]MeshDialRecord, 0, len(meshDialByPeer))
+	for _, rec := range meshDialByPeer {
+		out = append(out, rec)
+	}
+	meshDialByPeerMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].DeviceID < out[j].DeviceID })
+	return out
+}
 
 // LastMeshDialAttempts 最近一次 mesh 拨号的逐载体轨迹(诊断读面)。
 // 无拨号记录=空数组(不冒充 null,与 carriers/stun_servers 同款守卫)。

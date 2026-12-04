@@ -40,6 +40,7 @@ type MeshDiagHandler struct {
 	carriers      func() meshexit.CarrierBucketSnapshot
 	delegate      func() egress.DelegateDiagnostics
 	lastDial      func() []meshexit.CarrierAttempt
+	dialByPeer    func() []tcphandler.MeshDialRecord
 
 	// 运行态真值双缝(D2 假绿治理,与 MeshHandler 同款):Enable/Effective
 	// 是配置推导,下面两缝才是「活着」事实——开关开而 beacon_running=false
@@ -74,6 +75,7 @@ func NewMeshDiagHandler() *MeshDiagHandler {
 		carriers:      meshexit.SnapshotCarrierBuckets,
 		delegate:      egress.SnapshotDelegateDiagnostics,
 		lastDial:      tcphandler.LastMeshDialAttempts,
+		dialByPeer:    tcphandler.MeshDialByPeer,
 
 		beaconRunning: func() bool {
 			if b := lanbeacon.Default(); b != nil {
@@ -135,6 +137,7 @@ type meshDiagResponse struct {
 	Beacon      meshDiagBeaconSection          `json:"beacon"`
 	Carriers    meshexit.CarrierBucketSnapshot `json:"carriers"`
 	LastDial    []meshexit.CarrierAttempt      `json:"last_dial"`
+	DialByPeer  []tcphandler.MeshDialRecord    `json:"dial_by_peer"`
 	RelayWired  bool                           `json:"relay_wired"`
 	Delegate    egress.DelegateDiagnostics     `json:"delegate"`
 	Punch       meshDiagPunchSection           `json:"punch"`
@@ -181,9 +184,10 @@ func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
 			Stats:    lanbeacon.BeaconStats{},
 			LANPeers: []lanbeacon.LanPeerCandidate{},
 		},
-		Carriers: meshexit.CarrierBucketSnapshot{},
-		LastDial: []meshexit.CarrierAttempt{},
-		Delegate: egress.DelegateDiagnostics{},
+		Carriers:   meshexit.CarrierBucketSnapshot{},
+		LastDial:   []meshexit.CarrierAttempt{},
+		DialByPeer: []tcphandler.MeshDialRecord{},
+		Delegate:   egress.DelegateDiagnostics{},
 		Punch: meshDiagPunchSection{
 			Classify: emptyPunchClassify(),
 			Sessions: emptyPunchSessions(),
@@ -212,6 +216,9 @@ func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.lastDial != nil {
 		resp.LastDial = h.lastDial()
+	}
+	if h.dialByPeer != nil {
+		resp.DialByPeer = h.dialByPeer()
 	}
 	resp.RelayWired = tcphandler.MeshTransportWired()
 	if h.delegate != nil {

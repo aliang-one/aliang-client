@@ -197,6 +197,18 @@
                 font-weight="600"
                 text-anchor="middle"
               >{{ edge.count }}</text>
+              <!-- 边标载体与延迟(NET-12「边上标载体和延迟」):该 peer 最近
+                   一次成功拨号的 carrier + 总耗时(含 SSH 握手)。无记录
+                   (从未拨过)不渲染,不占位。 -->
+              <text
+                v-if="peerDialMap[edge.peerId]"
+                :x="edge.badgeX"
+                :y="edge.badgeY + 24"
+                fill="#64748b"
+                font-size="10"
+                text-anchor="middle"
+                :data-mesh-edge-label="edge.peerId"
+              >{{ peerDialMap[edge.peerId].carrier }} · {{ Math.round((peerDialMap[edge.peerId].elapsed_ns || 0) / 1e6) }}ms</text>
             </g>
           </g>
 
@@ -746,6 +758,15 @@ export default {
         absent: 'mesh_diagStatusAbsent'
       };
       return (status) => map[status] || status;
+    },
+    // 每个 peer 最近一次成功拨号(载体+耗时),拓扑边标的数据源。
+    // elapsed_ns 是后端 time.Duration 的纳秒,展示转 ms。
+    peerDialMap() {
+      const map = {};
+      for (const rec of this.meshDiag?.dial_by_peer || []) {
+        if (rec?.device_id) map[rec.device_id] = rec;
+      }
+      return map;
     },
     // 状态条状态机:降级 > 加载 > 未配置 > 离线(兜底/无兜底) > 在线。
     // 「未装配」优先于离线——peers 空+不转发+无兜底时没有 mesh 可言,
