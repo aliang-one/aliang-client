@@ -1049,3 +1049,50 @@ bug),用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()` 才对。前端 JS `Date
 不受影响。
 
 **N1 余量**:优化 B/C 页面完整版(出口设备页/下一跳页)、AI 请求经 B(待决策)。
+
+### 9.18 NET-03 验收①② 通过——不填参数自动组网 + LAN 直连（2026-12-04）
+
+**验收①「两台同账号、同一局域网的设备不填任何参数即可直连」**
+
+0.196 的 `customer.mesh.peers` 清空,只留 `auto_peers=true`;靠 beacon 自报
+(3s 周期广播,四要素:同账号哈希/指纹/公钥/签名)+ 平台 roster 核验
+(`WireMeshAutoPeerProbe`:beacon 自报的公钥行与指纹必须与 roster 精确相等,
+HostKey 取 roster 权威值)自动拿到 222.1 的拨号凭据。
+
+**验收②「局域网直连可用时,设备互访不经过云端」**
+
+0.196 经代理口 CONNECT `172.16.222.1:56442`(222.1 的 SSH 入口),载体
+`carrier=lan`,222.1 侧 `sshing-31 Connection established -> 172.16.222.1:56442`,
+应用层 SSH 版本串 + KEXINIT 往返。`piko_ok=0`,全程未经平台中继。
+
+```
+0.196: [MESH] private target 172.16.222.1:56442 covered by mesh rule,
+             forwarding via toNode:dev-78671e4e
+       [MESH-OUT] conn_id=tcp-1 mesh dial to dev-78671e4e via carrier=lan
+       [TCP] conn_id=tcp-1 Connection established ... via RouteToNode
+222.1: [TCP] conn_id=sshing-31 Connection established: 172.16.0.196:63186
+             -> 172.16.222.1:56442 via RouteDirect
+```
+
+**修了三个阻塞**(提交 a95c8dd1 / e213589a / 6574e431,两台已升 v1.1.183-local):
+
+1. `handleNonTLS` 的私网/回环守卫在路由决策之前无条件 `dialDirect`,把
+   toNode 决策静默降成直连——mesh 转发的目标常是下一跳所在内网地址。
+   修法:守卫内先决策,toNode 命中即走 mesh L4 转发。
+2. 清空手填 peers 后 `fallback.next_hop` 校验报 `must reference a configured
+   peer`,core 启动失败(fail-fast);关掉 fallback 则 C 断网、roster 同步超时。
+   修法:`auto_peers` 开启时 next_hop 允许指向 roster 设备(钉扎由 roster
+   权威供给,运行时 `MeshDelegateNextHop` 已有自动表回查)。
+3. auto peer 的可拨地址只取 beacon 自报的 carrier 口(56432),222.1 是 start
+   形态 56432 未监听,LAN 载体必败。修法:`AutoPeer` 带 `SSHPort`,SSH 入口
+   优先、carrier 口兜底。
+
+**两个记录在案的坑**:① 规则里 mesh 尾段的写法是 `mesh:<deviceID>`,`toNode:`
+是编译后的内部形态,写错会被当普通 ip-cidr 规则编译成 direct;② SSH 入口注入
+不设 DstIP(管线在隧道期拨号时重试解析),测试客户端必须先发 SSH 版本串,
+否则 222.1 侧 `prefetchApplicationData` 空读阻塞。
+
+**③④ 待验**:`piko_ok=0`,日志无 piko 记录——平台中继链路(piko 服务端 +
+PhoneServer 经 agent_tunnel 下发 `piko_upstream_url`)当前环境未就位,③(无法
+直连时经中继互访)、④(直连恢复自动切回 + 界面核对路径)待中继链路就位后
+补验;④ 的界面侧还依赖 PhoneServer/前端。
