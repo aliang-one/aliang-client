@@ -3,12 +3,14 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"aliang.one/nursorgate/app/http/models"
 	"aliang.one/nursorgate/app/tunnel"
 	"aliang.one/nursorgate/common/logger"
+	"aliang.one/nursorgate/internal/ipc"
 )
 
 func (s *AgentService) configureTunnel(msg map[string]interface{}, writeJSON func(interface{}) error) {
@@ -33,11 +35,13 @@ func (s *AgentService) configureTunnel(msg map[string]interface{}, writeJSON fun
 		return
 	}
 
+	pikoProxyURL := remoteString(msg, "piko_proxy_url")
+	tunnelToken := remoteString(msg, "tunnel_token")
 	status, changed, err := s.tunnel.Configure(tunnel.Config{
 		DeviceID:            deviceID,
 		PikoUpstreamURL:     remoteString(msg, "piko_upstream_url"),
-		PikoProxyURL:        remoteString(msg, "piko_proxy_url"),
-		TunnelToken:         remoteString(msg, "tunnel_token"),
+		PikoProxyURL:        pikoProxyURL,
+		TunnelToken:         tunnelToken,
 		RoutePublicKey:      remoteString(msg, "route_public_key"),
 		ExpiresAt:           expiresAt,
 		AllowPrivateTargets: remoteBool(msg, "allow_private_targets", true),
@@ -58,6 +62,10 @@ func (s *AgentService) configureTunnel(msg map[string]interface{}, writeJSON fun
 			return
 		}
 	}
+	// core 进程没有隧道(56432 代理流量的 mesh 拨号在此),piko 拨号缝跨进程
+	// 不共享——每次 configure(含 token 续期)后把配置推过去。失败只日志:
+	// core 侧 piko 载体退化为 absent,LAN 载体不受影响。
+	s.syncTunnelRelayToCore(pikoProxyURL, tunnelToken)
 	_ = writeJSON(map[string]interface{}{
 		"type":       models.AgentEventTunnelConfigured,
 		"request_id": requestID,
@@ -65,6 +73,29 @@ func (s *AgentService) configureTunnel(msg map[string]interface{}, writeJSON fun
 		"state":      status.State,
 		"changed":    changed,
 	})
+}
+
+// syncTunnelRelayToCore 把 piko 中继配置推给 core 进程(NET-03 ③④)。
+// start 形态(Linux `aliang` 无参数)没有 IPC server,连不上即静默返回——
+// 那个形态的 core 不处理代理流量,不需要 piko 拨号能力。
+func (s *AgentService) syncTunnelRelayToCore(proxyURL, token string) {
+	client := ipc.NewClient()
+	if err := client.Connect(); err != nil {
+		_ = client.Close()
+		return
+	}
+	resp, err := client.Send(ipc.ActionSyncTunnelRelay, ipc.SyncTunnelRelayArgs{
+		PikoProxyURL: strings.TrimSpace(proxyURL),
+		TunnelToken:  strings.TrimSpace(token),
+	})
+	_ = client.Close()
+	if err != nil {
+		logger.Debug(fmt.Sprintf("[AGENT-TUNNEL] relay sync to core failed: %v", err))
+		return
+	}
+	if !resp.OK {
+		logger.Debug(fmt.Sprintf("[AGENT-TUNNEL] relay sync to core rejected: %s", resp.Error))
+	}
 }
 
 func (s *AgentService) emitTunnelStatus(status tunnel.Status) {
