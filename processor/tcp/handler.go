@@ -1649,6 +1649,18 @@ func (h *TCPConnectionHandler) dialViaMesh(ctx context.Context, metadata *M.Meta
 	}
 }
 
+// meshExitCacheKey 缓存键 = spec 键 + piko 装配位。piko 拨号器来自进程级
+// 缝(core 进程经 IPC 同步、agent 进程经隧道 Configure),装配与否不体现
+// 在 spec 里——不进键则「同步前构造的无 piko 客户端」在同步后继续命中
+// 缓存,piko 永远不可用(NET-03 ③ 真机时序隐患)。
+func meshExitCacheKey(spec meshproxy.PeerSpec, privateKeyPEM, passphrase string, pikoWired bool) string {
+	key := spec.CacheKey(privateKeyPEM, passphrase)
+	if pikoWired {
+		key += "\x1fpiko"
+	}
+	return key
+}
+
 // getMeshExitForExecution 从 customer.mesh.peers 装配并缓存 toNode:<deviceID>
 // 的 ExitClient(SPEC §5.1/§7.3)。peer 不存在/未配置/缺身份 → 错误:编译期
 // meshForwardAvailable 已把关(含 SSH 依赖与钉扎/身份检查,A3),此处兜住
@@ -1690,7 +1702,7 @@ func (h *TCPConnectionHandler) getMeshExitForExecution(deviceID string) (*meshpr
 			punchDial = nil
 		}
 		spec.Punch = punchDial != nil
-		key := spec.CacheKey(meshCfg.PrivateKey, meshCfg.KeyPassphrase)
+		key := meshExitCacheKey(spec, meshCfg.PrivateKey, meshCfg.KeyPassphrase, pikoDial != nil)
 		h.meshExitsMu.RLock()
 		client, ok := h.meshExits[key]
 		h.meshExitsMu.RUnlock()
@@ -1732,7 +1744,7 @@ func (h *TCPConnectionHandler) getMeshExitForExecution(deviceID string) (*meshpr
 			punchDial = nil
 		}
 		spec.Punch = punchDial != nil
-		autoKey := spec.CacheKey(meshCfg.PrivateKey, meshCfg.KeyPassphrase)
+		autoKey := meshExitCacheKey(spec, meshCfg.PrivateKey, meshCfg.KeyPassphrase, pikoDial != nil)
 		h.meshExitsMu.RLock()
 		client, cached := h.meshExits[autoKey]
 		h.meshExitsMu.RUnlock()

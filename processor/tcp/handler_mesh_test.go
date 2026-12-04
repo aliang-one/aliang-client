@@ -1010,6 +1010,41 @@ func TestMeshSelfIDSeamConcurrentSetAndRead(t *testing.T) {
 	wg.Wait()
 }
 
+// TestMeshExitCacheRebuildsOnPikoWired piko 装配位进缓存键:core 进程的
+// 首次 mesh 拨号若早于 IPC 同步,会构造一个无 piko 的 ExitClient;同步后
+// 必须因键变化重建,否则 piko 永远不可用(NET-03 ③ 真机时序隐患)。
+func TestMeshExitCacheRebuildsOnPikoWired(t *testing.T) {
+	keyPEM := newMeshDialTestEnv(t)
+	setMeshDialConfig(t, keyPEM, []config.MeshPeer{{DeviceID: "dev-b", HostKey: "SHA256:AAAA"}})
+	SetMeshTransportDialSource(nil)
+	t.Cleanup(func() { SetMeshTransportDialSource(nil) })
+
+	handler := NewTCPConnectionHandler(NewDefaultProtocolDetector(), NewDefaultTLSHandler(), nil, nil)
+	first, err := handler.getMeshExitForExecution("dev-b")
+	if err != nil {
+		t.Fatalf("first: %v", err)
+	}
+
+	SetMeshTransportDialSource(func() meshproxy.PikoDialFunc {
+		return func(context.Context, string) (net.Conn, error) { return nil, errors.New("piko") }
+	})
+	second, err := handler.getMeshExitForExecution("dev-b")
+	if err != nil {
+		t.Fatalf("second: %v", err)
+	}
+	if first == second {
+		t.Fatal("piko 装配后应重建客户端, got 同一实例")
+	}
+
+	third, err := handler.getMeshExitForExecution("dev-b")
+	if err != nil {
+		t.Fatalf("third: %v", err)
+	}
+	if third != second {
+		t.Fatal("同键应命中缓存, got 新实例")
+	}
+}
+
 // TestHandleNonTLSPrivateTargetMeshRuleOverridesBypass 私网/回环目标的
 // 直连捷径(handleNonTLS)不得吞掉显式 mesh 规则:决策为 toNode 时放行到
 // 路由执行,否则维持直连捷径。NET-03 验收②线上复现:0.196 规则
