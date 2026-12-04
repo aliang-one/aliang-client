@@ -1499,6 +1499,18 @@ func MeshTransportWired() bool {
 	return meshTransportDialFromSource() != nil
 }
 
+// MeshRelayDialFunc 返回包级 relay 配置的拨号器(无配置=nil)。供
+// app/tunnel 的 dialMeshEndpoint 在 Manager 未 Configure 时回落——core
+// 进程没有隧道,egress 委托的 piko 载体同样要靠这份经 IPC 同步的配置。
+func MeshRelayDialFunc() meshproxy.PikoDialFunc {
+	if cfg, ok := meshRelayConfigStore.Load().(meshRelayConfig); ok && cfg.proxyURL != nil {
+		return func(ctx context.Context, endpointID string) (net.Conn, error) {
+			return meshproxy.DialPikoRelay(ctx, cfg.proxyURL, cfg.token, endpointID)
+		}
+	}
+	return nil
+}
+
 // meshPunchDialSource 打洞载体拨号提供器注入缝(与 meshTransportDialSource
 // 平行,atomic.Value 形态同款——nil 归一空提供器,任务 10b 落缝):
 // 生产写方 services 侧 init(agent_peer_punch.go),读方 Task 12 工厂
