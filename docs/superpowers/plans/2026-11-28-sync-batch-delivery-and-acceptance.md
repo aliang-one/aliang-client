@@ -1096,3 +1096,56 @@ HostKey 取 roster 权威值)自动拿到 222.1 的拨号凭据。
 PhoneServer 经 agent_tunnel 下发 `piko_upstream_url`)当前环境未就位,③(无法
 直连时经中继互访)、④(直连恢复自动切回 + 界面核对路径)待中继链路就位后
 补验;④ 的界面侧还依赖 PhoneServer/前端。
+
+### 9.19 NET-08 ① / NET-09 后端落地 + NET 板块状态盘点（2026-12-04）
+
+两台真机已升 **v1.1.185-local**(222.1 Linux / 0.196 Windows),master 推到
+`25249535`。
+
+**NET-08 ①「连续失败后的重连间隔逐步拉长」**——提交 91f09915
+
+`remoteConnectionLoop` 的 ws_url_failed/dial_failed 此前固定 2s 重试;现与
+握手 401 同款指数退避(2s 起步翻倍、60s 封顶),与 401 分开计数(401 走会话
+自愈语义,共用计数器会让自愈期间的退避被无关失败推高),连接成功即归零。
+
+②「刷新 token 后连接不断」③「被吊销后不再能连上」代码路径已满足
+(`RecoverOrExpireLocalSession` 不触碰已建 WS;吊销→握手 401→HardInvalid→
+清会话→循环退出),属真机验证项,待服务端配合吊销操作。
+
+**NET-09「诊断页说明为什么没用这条路径」后端**——提交 4da3f1c5 + 25249535
+
+全局计数桶(`carriers.lan_ok/udp_ok/piko_ok`)只记拨号尝试,答不了「未使用
+的候选路径为什么没用」。`DialTrace.Attempts` 按 lan/udp/piko 固定序记录
+逐载体结果,`/api/mesh/diag` 新增 `last_dial` 字段。真机实测:
+
+```json
+[{"name":"lan","status":"used"},
+ {"name":"udp","status":"not_reached","reason":"earlier carrier succeeded"},
+ {"name":"piko","status":"absent","reason":"piko not wired"}]
+```
+
+状态枚举:used(打通)/failed(错误文本)/skipped(准入拒因:no lan addrs、
+punch not wired、class 不许上中继)/not_reached(前序载体打通即 break,
+未遍历)/absent(构造期未装配:punch not wired、piko not wired、relay
+disabled)。展示侧(诊断页逐条核对 + 前端渲染)待做。
+
+**NET 板块状态**
+
+| 条目 | 状态 | 余量 |
+|---|---|---|
+| NET-01 | 已收口 | — |
+| NET-02 | 验收①②③④ 全通 | — |
+| NET-03 | ①② 通过(9.18) | ③④ 阻塞:piko 中继链路未就位(`piko_ok=0`,PhoneServer 未下发 `piko_upstream_url`) |
+| NET-04 | 含在 NET-12 | 前端 |
+| NET-05 | P2 | 排在 SYNC-05/DEBT-05 后,15–20 人日 |
+| NET-06 | P1 | 8–10 人日,RN 侧为主 |
+| NET-07 | 后端闭环(list/kick/批量 kick 均接 handler) | 前端会话列表页 |
+| NET-08 | ① 已做 | ②③ 真机验证(需服务端配合吊销) |
+| NET-09 | 后端数据面已交付 | 前端展示 + 逐条状态核对 |
+| NET-10 | 未动 | 3–4 人日;core(SYSTEM,`C:\ProgramData\Aliang\`)与 agent(用户态,`~/.aliang/`)身份文件路径不同,统一方案 + 存量迁移策略待确认 |
+| NET-11 | P2 | 待评估 |
+| NET-12 | 未动 | 8 人日,前端为主 |
+
+**本轮提交链**(a95c8dd1 → 25249535,7 个):
+私网守卫放行 toNode / fallback.next_hop 放行 auto peer / auto peer 地址优先
+SSH 入口 / NET-08 ① 退避 / NET-09 载体轨迹 + not_reached 补位 / 两份文档。
