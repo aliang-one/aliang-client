@@ -11,6 +11,7 @@ import (
 	pikoclient "github.com/andydunstall/piko/client"
 
 	"aliang.one/nursorgate/common/logger"
+	"aliang.one/nursorgate/processor/tcp"
 	meshproxy "aliang.one/nursorgate/outbound/proxy/mesh"
 )
 
@@ -83,6 +84,12 @@ func (m *Manager) DialPeerMesh(ctx context.Context, deviceID string) (net.Conn, 
 func (m *Manager) dialMeshEndpoint(ctx context.Context, endpointID string) (net.Conn, error) {
 	snapshot := m.meshDialSnapshot()
 	if snapshot.proxyURL == nil {
+		// core 进程的 Manager 从未 Configure(隧道在 agent 进程):回落
+		// processor/tcp 的包级 relay 配置(经 IPC 从 agent 同步),egress
+		// 委托的 piko 载体才可用。两处都空才是真的「中继不可用」。
+		if d := tcp.MeshRelayDialFunc(); d != nil {
+			return d(ctx, endpointID)
+		}
 		return nil, errMeshRelayUnavailable
 	}
 	dialer := &pikoclient.Dialer{URL: snapshot.proxyURL, Token: snapshot.token}
