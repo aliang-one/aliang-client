@@ -1487,4 +1487,33 @@ of activity」——防的是真实事故(僵尸 run 刷 filler `echo` 11 小时
 **配置一致性**:PhoneServer 仓内 `deploy/k8s/deployment.yaml` 的
 `ALIANG_TUNNEL_TOKEN_TTL_SECONDS` 已同步为 86400(提交 `10b026f`,未推送,
 该仓有并行会话的脏文件),避免下次 yaml 部署把线上值覆盖回 3600。
+
+### 9.28 NET-12 拓扑边标——载体与延迟真机渲染（2026-12-05）
+
+提交 `ccfc638c`,0.196 升 **v1.1.201-local**。
+
+后端:`DialTrace` 加 `Elapsed`(含 SSH 握手的总耗时,失败路径为 0);
+`processor/tcp` 加 per-peer 记录(`meshDialByPeer` map,同 peer 覆盖为
+最近一次,空 deviceID/空载体不记),`/api/mesh/diag` 新增 `dial_by_peer`。
+前端:拓扑连线 badge 下方标「carrier · Nms」,无记录不渲染不占位。
+
+**真机渲染**(恢复 peers 后,临时 portproxy 验完即删):
+
+```
+  dev-78671e4e (172.16.222.1:56442) 在线
+         │
+         ● 1          ← 规则条数徽标
+      lan · 12ms      ← 边标(新增)
+         │
+  本机 dev-6480f6bc 在线
+```
+
+后端实测 `dial_by_peer={carrier:"lan", elapsed_ns:16649800, attempts:[...]}`
+——16.6ms 是载体拨号+SSH 握手+开 channel 的总耗时。
+
+**NET-12 六页最终状态**:设备页 ✓ 下一跳页 ✓ 出口设备页 ✓ 拓扑页 ✓
+诊断 ✓,流量策略页(NET-04)待做。
+
+**附**:为验拓扑边标恢复了 0.196 的手填 peers(222.1 一条)。NET-03 ①
+「不填参数」的验收记录在 9.18,恢复手填是生产状态,不影响已验结论。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
