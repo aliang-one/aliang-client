@@ -135,6 +135,7 @@ type meshDiagResponse struct {
 	Beacon      meshDiagBeaconSection          `json:"beacon"`
 	Carriers    meshexit.CarrierBucketSnapshot `json:"carriers"`
 	LastDial    []meshexit.CarrierAttempt      `json:"last_dial"`
+	RelayWired  bool                           `json:"relay_wired"`
 	Delegate    egress.DelegateDiagnostics     `json:"delegate"`
 	Punch       meshDiagPunchSection           `json:"punch"`
 	StunServers []string                       `json:"stun_servers"`
@@ -212,6 +213,7 @@ func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
 	if h.lastDial != nil {
 		resp.LastDial = h.lastDial()
 	}
+	resp.RelayWired = tcphandler.MeshTransportWired()
 	if h.delegate != nil {
 		resp.Delegate = h.delegate()
 	}

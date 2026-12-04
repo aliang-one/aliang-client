@@ -1435,10 +1435,12 @@ var meshTransportDialSource atomic.Value // func() meshproxy.PikoDialFunc
 // SetMeshTransportDialSource 注入 piko 中继载体拨号提供器(生产接线:
 // app/tunnel manager.validateConfig);nil = 清除。并发安全。
 func SetMeshTransportDialSource(fn func() meshproxy.PikoDialFunc) {
+	wired := fn != nil
 	if fn == nil {
 		fn = func() meshproxy.PikoDialFunc { return nil }
 	}
 	meshTransportDialSource.Store(fn)
+	logger.Info(fmt.Sprintf("[MESH-SEAM] transport dial source set wired=%v", wired))
 }
 
 func meshTransportDialFromSource() meshproxy.PikoDialFunc {
@@ -1447,6 +1449,13 @@ func meshTransportDialFromSource() meshproxy.PikoDialFunc {
 		return nil
 	}
 	return fn()
+}
+
+// MeshTransportWired 报告 piko 中继载体拨号缝是否已接线且提供器非空
+// (诊断读面,NET-09:diag 的 last_dial 里 piko 恒 absent 时,用本字段区分
+// 「缝没接」与「接了但 proxy url 未下发」两种阻塞)。
+func MeshTransportWired() bool {
+	return meshTransportDialFromSource() != nil
 }
 
 // meshPunchDialSource 打洞载体拨号提供器注入缝(与 meshTransportDialSource
