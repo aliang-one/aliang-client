@@ -223,6 +223,24 @@ export async function getMeshBridgeRequests() {
   return request('/api/mesh/bridge/requests', { method: 'GET' });
 }
 
+// POST /api/mesh/bridge/enroll-apply：入号流程 C 侧——未登录的本机经已搭桥的
+// 出口设备完成登录（C init → scan_code 交 B → B 代确认 → C 轮询拿 token）。
+// B 无官网 session 时后端回 409，前端回落到二维码扫码。
+export async function enrollViaMeshBridge(target) {
+  return request('/api/mesh/bridge/enroll-apply', {
+    method: 'POST',
+    body: JSON.stringify({
+      device_id: String(target?.device_id ?? ''),
+      addr: String(target?.addr ?? ''),
+      host_key_fp: String(target?.cert_fingerprint ?? ''),
+      name: String(target?.name ?? ''),
+      scopes: ['egress'],
+      mgmt_port: Number(target?.mgmt_port) || 0,
+      ssh_port: Number(target?.ssh_port) || 0
+    })
+  });
+}
+
 // POST /api/mesh/bridge/revoke：B 侧撤销已批准的搭桥（公钥从 mesh_authorized_keys 删除）。
 export async function revokeMeshBridge(deviceId) {
   return request('/api/mesh/bridge/revoke', {

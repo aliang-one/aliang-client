@@ -76,7 +76,19 @@ func meshPunchDialForAssembly(mesh *config.MeshConfig) (meshproxy.PunchDialFunc,
 // 过滤空白后拷贝(不共享配置切片),Relay 缺省放行,PikoDial 取 manager 的
 // dialMeshEndpoint(每次拨号读当前 proxy url/token)。
 func (m *Manager) egressPeer() meshproxy.Dialer {
+	return EgressPeerFromConfig(m.dialMeshEndpoint, meshPunchDialForAssembly)
+}
+
+// EgressPeerFromConfig 按当前配置构造出口委托对端(egress.SetPeerSource 的
+// 生产源)。包级导出:user-agent 进程没有 tunnel.Manager,但它的远程 WS 也
+// 要走委托门(NET-02 优化 D),用 nil/nil 调用得到 LAN-only 的 ExitClient
+// (udp/piko 载体需要 Manager 的 dialer,user-agent 不装配——LAN 是搭桥场景
+// 唯一保证的第一跳,relay-only peer 在 user-agent 进程里按不可达处理)。
+func EgressPeerFromConfig(pikoDial meshproxy.PikoDialFunc, punchDialFor func(*config.MeshConfig) (meshproxy.PunchDialFunc, bool)) meshproxy.Dialer {
 	cfg := config.GetGlobalConfig()
+	if cfg == nil || cfg.Customer == nil {
+		return nil
+	}
 	peer, ok := cfg.MeshDelegateNextHop()
 	if !ok {
 		return nil
@@ -102,9 +114,14 @@ func (m *Manager) egressPeer() meshproxy.Dialer {
 		Relay:    peer.Relay == nil || *peer.Relay,
 	}
 	// 打洞载体接线(Task 12):Punch 位与 dial 同源派生,与 tcp 工厂同口径。
-	punchDial, punchWired := meshPunchDialForAssembly(meshCfg)
+
+	var punchDial meshproxy.PunchDialFunc
+	var punchWired bool
+	if punchDialFor != nil {
+		punchDial, punchWired = punchDialFor(meshCfg)
+	}
 	spec.Punch = punchWired
-	client, err := meshproxy.NewExitClient(spec, meshCfg.PrivateKey, meshCfg.KeyPassphrase, m.dialMeshEndpoint, punchDial)
+	client, err := meshproxy.NewExitClient(spec, meshCfg.PrivateKey, meshCfg.KeyPassphrase, pikoDial, punchDial)
 	if err != nil {
 		logger.Info(fmt.Sprintf("[MESH-LAN] egress delegate peer %s unavailable: %v", deviceID, err))
 		return nil
@@ -534,4 +551,18 @@ func (m *Manager) WireMeshAssemblySeams(selfID func() string) {
 	// TUN DNS 代转发(tunnel.T() 进程级单例,engine.go SetDialer 同款接法):
 	// 规则驱动,fn 内部每调用读 memo 化的门控结果,重复接线幂等。
 	tuntun.T().SetMeshDNSForwardPeerSource(m.meshDNSForwardPeer)
+}
+
+// WireUserAgentEgressPeer 给 user-agent 进程接 egress 委托对端源(NET-02
+// 优化 D 的 user-agent 半边)。此前只有 core/start 经 WireMeshAssemblySeams
+// 接线;user-agent 进程的远程 WS 也走 egress.PlatformDialContext,peer 源为
+// nil 时委托门 fail-loud「peer source unavailable」——真机(2026-12-04):core
+// 的 REST 经 B 通,user-agent 的 WS 每 2s 一次 dial_failed。
+//
+// LAN-only:piko/udp 载体的 dialer 需要 Manager,user-agent 不装配;搭桥场景
+// 第一跳保证是 LAN,relay-only peer 在 user-agent 进程里按不可达处理。
+func WireUserAgentEgressPeer() {
+	egress.SetPeerSource(func() meshproxy.Dialer {
+		return EgressPeerFromConfig(nil, nil)
+	})
 }

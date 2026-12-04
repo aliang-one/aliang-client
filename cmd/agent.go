@@ -12,6 +12,7 @@ import (
 	"aliang.one/nursorgate/app/agentruntime"
 	"aliang.one/nursorgate/app/http/services"
 	"aliang.one/nursorgate/app/http/storage"
+	"aliang.one/nursorgate/app/tunnel"
 	"aliang.one/nursorgate/common/logger"
 	auth "aliang.one/nursorgate/processor/auth"
 	"aliang.one/nursorgate/processor/setup"
@@ -45,6 +46,9 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to initialize agent configuration: %w", err)
 	}
 	logAgentStartupConfig("agent_config_loaded")
+	// NET-02 优化 D:user-agent 的远程 WS 走出口委托门,委托对端源必须在本进程
+	// 接线(core 侧的 WireMeshAssemblySeams 不覆盖 user-agent 进程)。
+	tunnel.WireUserAgentEgressPeer()
 	// The user-agent is deliberately not an auth-session owner. The dashboard/core
 	// process restores and refreshes the session, then forwards the current access
 	// token through /api/agent/sync.

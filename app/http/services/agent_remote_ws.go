@@ -19,6 +19,7 @@ import (
 	"aliang.one/nursorgate/common/logger"
 	auth "aliang.one/nursorgate/processor/auth"
 	"aliang.one/nursorgate/processor/config"
+	"aliang.one/nursorgate/processor/egress"
 	"github.com/gorilla/websocket"
 )
 
@@ -124,6 +125,10 @@ func newAgentRemoteWSDialer(handshakeTimeout time.Duration) *websocket.Dialer {
 	return &websocket.Dialer{
 		Proxy:            http.ProxyFromEnvironment,
 		HandshakeTimeout: handshakeTimeout,
+		// NET-02 优化 D(2026-12-04):WS 是 agent 云端通道本体,必须与 REST 同走
+		// 出口委托门——否则「登录经下一跳」只覆盖了一半,断公网时 WS 直连
+		// 失败,agent 整体离线。门关时 platformDialContext 等价 direct,零变化。
+		NetDialContext: egress.PlatformDialContext,
 	}
 }
 

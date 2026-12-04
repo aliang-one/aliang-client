@@ -353,9 +353,21 @@
             >
               {{ bridging === row.device_id ? t('mesh_lanDiscoveryRefresh') : t('mesh_lanDiscoveryBridge') }}
             </button>
+            <!-- 入号(NET-02 §4 第三步):未登录时经这台出口设备完成登录。 -->
+            <button
+              v-if="!authAuthenticated"
+              class="inline-flex min-h-9 items-center justify-center rounded border border-emerald-600 px-3 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-950"
+              :data-mesh-lan-enroll="row.device_id"
+              type="button"
+              :disabled="!row.pinnable || !row.addr || saving || bridging === row.device_id"
+              @click="enrollVia(row)"
+            >
+              {{ t('mesh_lanDiscoveryEnroll') }}
+            </button>
           </div>
         </div>
       </div>
+      <p v-if="enrollNotice" class="text-xs text-rose-600" data-mesh-enroll-notice>{{ enrollNotice }}</p>
       <p class="text-[11px] text-slate-400" data-mesh-lan-bridge-hint>{{ t('mesh_lanDiscoveryBridgeHint') }}</p>
       <p
         v-if="bridgeNotice"
@@ -543,7 +555,8 @@
 </template>
 
 <script>
-import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge, revokeMeshBridge } from '../../services/agentApi';
+import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge, revokeMeshBridge, enrollViaMeshBridge } from '../../services/agentApi';
+import { useAuthStore } from '../../stores/auth';
 import { useI18n } from '../../i18n';
 import { showErrorDialog } from '../../composables/useErrorDialog';
 import {
@@ -563,6 +576,7 @@ const NODE_STATE_COLORS = {
   online: '#22c55e',
   offlineFallback: '#f59e0b',
   offline: '#f59e0b',
+  exitOffline: '#ef4444',
   idle: '#94a3b8'
 };
 // 节点卡文案截断（2026-11-19 节点卡扩容改版）：超长 device_id/地址以 … 收尾，
@@ -623,10 +637,14 @@ export default {
       bridgeInbox: [],
       bridgeInboxLoading: false,
       bridgeInboxError: false,
-      bridgeDeciding: ''
+      bridgeDeciding: '',
+      enrollNotice: '',
     };
   },
   computed: {
+    authAuthenticated() {
+      return Boolean(useAuthStore().isAuthenticated);
+    },
     // 保存态 mesh（状态条只认已落盘的兜底,不信表单未保存的编辑值）
     configMesh() {
       return normalizeMeshConfig(this.config?.mesh);
@@ -674,11 +692,28 @@ export default {
       if (!this.runtimeOnline) {
         return fallbackArmed ? 'offlineFallback' : 'offline';
       }
+      // 验收④(NET-02):兜底已开但下一跳 beacon 过期(>15s,beacon 3s 一次)
+      // → 出口设备离线。优先于 online:此时本机 agent 在线,但出口断了,
+      // 页面必须明确说出来——否则用户以为「开着兜底」就有网。
+      if (fallbackArmed && this.exitDeviceOffline) {
+        return 'exitOffline';
+      }
       return 'online';
+    },
+    // 下一跳设备是否离线:按 beacon last_seen 判,不在 lan_peers 里(从未
+    // 广播过)也视为离线。
+    exitDeviceOffline() {
+      const nextHop = String(this.configMesh.fallback?.next_hop || '');
+      if (!nextHop) return false;
+      const peer = this.lanPeers.find((p) => p?.device_id === nextHop);
+      if (!peer) return true;
+      const age = Math.floor(Date.now() / 1000) - Number(peer.last_seen_unix || 0);
+      return age > 15;
     },
     statusLabel() {
       const map = {
         online: 'mesh_statusOnline',
+        exitOffline: 'mesh_statusExitOffline',
         offlineFallback: 'mesh_statusOfflineFallback',
         offline: 'mesh_statusOffline',
         degraded: 'mesh_statusDegraded',
@@ -690,6 +725,7 @@ export default {
     statusIcon() {
       const map = {
         online: 'check_circle',
+        exitOffline: 'router',
         offlineFallback: 'cloud_off',
         offline: 'cloud_off',
         degraded: 'error',
@@ -704,6 +740,9 @@ export default {
       }
       if (this.meshState === 'offlineFallback' || this.meshState === 'offline' || this.meshState === 'degraded') {
         return 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300';
+      }
+      if (this.meshState === 'exitOffline') {
+        return 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300';
       }
       return 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400';
     },
@@ -1186,6 +1225,34 @@ export default {
       } catch (error) {
         this.bridgeNotice = `${this.t('mesh_bridgeFailed')}: ${error?.message || error}`;
         this.bridgeNoticeKind = 'info';
+      } finally {
+        this.bridging = '';
+      }
+    },
+
+    // 入号(NET-02 §4 第三步):经出口设备完成登录。成功 → 刷新登录态;
+    // B 无 session(409)/超时/拒绝 → 提示,前端回落到既有扫码登录。
+    async enrollVia(row) {
+      if (!row || !row.pinnable || !row.addr || this.bridging) {
+        return;
+      }
+      this.bridging = row.device_id;
+      this.enrollNotice = '';
+      try {
+        const res = await enrollViaMeshBridge(row);
+        if (res?.username) {
+          this.enrollNotice = '';
+          await useAuthStore().restoreAuthSession();
+          await this.loadMeshStatus();
+          await this.loadLanPeers();
+        }
+      } catch (error) {
+        const msg = String(error?.message || error);
+        this.enrollNotice = msg.includes('no website session')
+          ? this.t('mesh_enrollNoSession')
+          : msg.includes('timed out')
+            ? this.t('mesh_enrollTimeout')
+            : `${this.t('mesh_enrollFailed')}: ${msg}`;
       } finally {
         this.bridging = '';
       }

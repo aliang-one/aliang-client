@@ -41,6 +41,7 @@ var remotePreAuthAPIPaths = map[string]struct{}{
 	"/api/auth/scan/status":    {},
 	"/api/auth/scan/activate":  {},
 	"/api/mesh/bridge/request": {},
+	"/api/mesh/bridge/enroll":  {},
 	// 自身只做 cookie 轮换,handler 另有「有效 cookie 或回环」闸;远程无
 	// cookie 在那里得 401,这里放行只为保留其专属错误语义。
 	"/api/dashboard/session": {},

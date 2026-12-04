@@ -43,7 +43,9 @@ type BridgeClient struct {
 func NewBridgeClient(cfg *CustomerConfigService) *BridgeClient {
 	return &BridgeClient{
 		cfg:  cfg,
-		http: &http.Client{Timeout: 8 * time.Second},
+		// 搭桥 request 本机毫秒级;enroll 要 B 代调官网两次(scan+confirm),
+		// 官网慢时 4s+/次——共用一个 client 时超时取大者。
+		http: &http.Client{Timeout: 30 * time.Second},
 	}
 }
 

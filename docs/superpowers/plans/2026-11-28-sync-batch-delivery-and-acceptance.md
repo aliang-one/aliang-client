@@ -866,3 +866,186 @@ PS 全量 428 文件 / 3775 用例全绿（新列的测试顺手抓出参数错�
     `GET /api/agent/core-identity`（不 proxy，56433 不注册，parity 例外）。
   - 结果：0.196 user-agent identity `dev-57ccfaa0` → **`dev-6480f6bc`**（与 core
     一致）；222.1 同值幂等，identity 不变。
+
+### 9.11 SYNC 验收：服务端 API 视角跑通（2026-12-03）
+
+aliangboard 不通、PG 不可达，改从 222.1 的 SQLite 取用户 JWT 直接调 PhoneServer
+用户 API——这就是手机 App 的视角，能看设备/会话/消息/发起回合。
+
+**先修了两个阻塞项（都是真机跑出来的）**
+
+| 缺陷 | 现象 | 修法 | 提交 |
+|---|---|---|---|
+| agent 单次断开 offline 延迟 | `systemctl stop agent` 后 `agent_connected` 2s 翻 false，但 `status→offline` **23.8s**（验收要 10s） | 每次 agent WS close 都套用 15s boot grace（那是给服务端重启的）。拆成 `ALIANG_AGENT_OFFLINE_GRACE_MS` 默认 5s → ≈7s | PS `ace99ff`（待部署） |
+| **user-agent 单独重启永远没凭据** | `systemctl restart aliang-agent` 后 `no_user_authorization`，平台视角永久离线 | 凭据是进程内存态，唯一补给是 core 推，触发方只有 tray/登录 hook。user-agent boot 时主动要：IPC 优先（core 命令形态），**HTTP 回落** `POST /api/agent/sync-user-agent`（start 形态无 IPC server，222.1 实证） | Go `dd0ac4ae` + `17fbb780`，v1.1.174-local 真机验证：重启→20s 自愈 |
+
+**跑通的指标**（v1.1.174-local on 222.1）
+
+| 条目 | 结果 |
+|---|---|
+| SYNC-07 发送幂等 | 同 `client_request_id` 重试 → `replayed:true`，同一 `message_id`/`run_id`，只开跑一次 ✅ |
+| SYNC-16 长命令 | `sleep 20 && echo SYNC16_DONE` → 助手原样返回 ✅；send→running 6.5s，→completed 36.9s |
+| SYNC-16 工具可见 | **REST 面验不了**——工具事件走 WS 实时帧，messages 里只有 user/assistant 文本。需真机 |
+
+**观察到未处理**：agentcore 续聊时以 `role=user, origin=None` 注入一条 323 字的
+上下文说明（「You are continuing an Aliang remote agent AI chat session…」），
+存进 messages。手机拉历史会不会显示成一条用户消息，要看 RN 端是否按 origin 过滤。
+
+**续验（同日）**
+
+| 条目 | 结果 |
+|---|---|
+| SYNC-09 改名多端同步 | PATCH 后立即重读一致，列表视图一致 ✅ |
+| SYNC-03 恢复 | stop→start agent 后 **17.5s 自动恢复 online** ✅（可优化：user-agent 侧 15s boot grace 在 start 形态下是纯等待，它明知没人推） |
+| SYNC-06 电脑开跑中途断连 | agent 中途被杀 → `run_state=cancelled, phase=completed` 状态收口正确 ✅；**但 events 最后一条仍是 `Run started status=running`，没有终态帧**——手机看事件流会以为还在跑 ❌。RUN-01 的 `runTerminatedBy` 只修了 `run_state` 字段，事件流没补「Run interrupted」。需单独修 |
+
+**REST 面验不了的（走 WS 实时帧）**：SYNC-16 工具名称/计时、SYNC-13 网页半开连接探活、SYNC-05 恢复后审批卡补齐、SYNC-03 手机 300ms 回前台。这几项要么真机，要么用 WS 客户端脚本模拟手机。
+
+**待部署**：PhoneServer `ace99ff`（offline grace 5s）、`840d3fb`（roster 含 self）、`d75b423`（mesh_identity 持久化）——aliangboard 集群凭据未恢复。
+
+### 9.12 验收收口（2026-12-04）
+
+**修了并真机验证的**
+
+| 项 | 证据 |
+|---|---|
+| user-agent 单独重启自愈 | 222.1：restart→20s online，日志 `boot_auth_sync converged` |
+| roster 自愈止血 | 222.1：`attempt 1/3→2/3→3/3→giving up`，之后静默 |
+| DEBT-13 身份对齐 | 0.196：core 与 user-agent 都是 `dev-6480f6bc` |
+| SYNC-07 幂等 / SYNC-16 长命令 / SYNC-09 改名 / SYNC-03 恢复 | 见 §9.11 |
+
+**PhoneServer 待部署**（镜像 `aliang-20261203-sync-r1` 已在 registry，含以下 + 并行会话的 admin 修复）
+- `d75b423` mesh_identity 持久化
+- `840d3fb` roster 响应含 self
+- `ace99ff` agent 单次断开 offline grace 15s→5s（SYNC-04）
+- `f68a8d1` ai.status cancelled 家族补事件/pipeline/audit（SYNC-06）
+
+**唯一阻塞：aliangboard API key 的 clusterId 失效**
+- 症状从 `Unauthorized`（集群凭据被 apiserver 拒）变成了 `集群不存在(API key 绑定的集群已删除?)`
+- SSH 工具正常（`read_server_ledger` 返回数据）→ key 本身有效，只是 `api_keys.clusterId` 指向被删的 cluster 记录
+- 代码：`mcp.mjs:214 SELECT * FROM clusters WHERE id=keyRow.clusterId`
+- **恢复**：AliangBoard 平台管理 → API Keys → 把本 key 重新绑到新集群（或新建 key）。绑完 `update_image` 一条命令即切。
+
+**需要你操作的**
+1. AliangBoard 重绑 key → 我部署 PhoneServer
+2. 0.196 重新登录 → 跑 NET-02 验收①（只能访问 B 的 LAN 地址完成登录注册）和 roster 200 验证
+3. 手机跑 plan §3 的 WS 项（SYNC-16 工具计时 / SYNC-13 探活 / SYNC-05 审批卡恢复）
+
+**主线余量**（N1 搭桥入网）
+- 入号流程（设备端+云端+官网+手机）：未动，NET-02 验收①③
+- 优化 B/C（出口设备页/下一跳页的前端）、D（agent 云端通道走下一跳）、E（连接复用）、F（限速）：未动
+- NET-02 验收④（出口离线提示）：未做
+
+### 9.13 优化 D 的边界——AI 流量经 B 需要产品决策（2026-12-04）
+
+读了 egress/agentcore/routing 三层，AI 请求的出口链路和平台流量**不是一条**：
+
+| 流量 | 出口路径 | fallback.enable 是否覆盖 |
+|---|---|---|
+| 平台自身（登录/激活/更新/用户中心/扫码） | `egress.PlatformClient` → `platformDialContext` → 委托门开即走 mesh | ✅ 已验（§9.8） |
+| **AI 请求（LLM 调用）** | agentcore client → `127.0.0.1:56432` 本机代理 → **路由表决策** | ❌ 不自动走。要走 B 需 `proxy_rules` 加 `AI域名 → toNode:<B>` |
+
+路由层有 `toNode:<deviceID>` 机制（`snapshot.go:328`），基础设施在。缺的是「搭桥批准后自动加规则」——但**加哪些域名**是产品问题：
+
+- AI 域名由用户 endpoint 配置决定（OpenAI/Anthropic/自定义），不是固定列表
+- 细化稿原则 3「AI 问答默认走公网」vs 原则 6「搭上后 AI 流量自动经下一跳」——6 覆盖 3，但「全部 AI 域名」= 改路由表全局默认，影响面远大于钉扎
+- 替代方案：只对 endpoint 配置里**实际出现的域名**生成 toNode 规则（C 已有 endpoint 列表）
+
+**待你拍板**：搭桥后 AI 流量走 B 的范围——(a) 全部非 LAN 流量默认走 B，(b) 只对 endpoint 里配置的域名走 B，(c) 不做，AI 仍走公网（原则 3 优先）。我倾向 (b)：可预期、不改全局默认、撤销时只删这几条。
+
+### 9.14 NET-02 验收① 通过——优化 D「全量出口」补齐（2026-12-04）
+
+用户登录 0.196 后跑验收①「C 只能访问 B 的 LAN 地址，登录/更新/AI 请求实际经 B
+出网」。删 0.196 默认路由只留 LAN，观察 agent 是否保持 online。**三轮修出三个缺口**：
+
+| 轮 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| v1.1.174 | 65s 后 `remote=False sync=server_unavailable` | agent 远程 WS 用 gorilla Dialer，`NetDialContext` 为 nil → 直连公网。只有 REST 走 `egress.PlatformClient` | 导出 `egress.PlatformDialContext`，注入 WS `NetDialContext`（`d1a46d2e`） |
+| v1.1.175 | WS 每 2s `dial_failed: peer source unavailable` | `egress.SetPeerSource` 只在 core/start 的 `WireMeshAssemblySeams` 接线；**user-agent 进程**没接 → 委托门 fail-loud | `egressPeer` 抽成包级 `EgressPeerFromConfig`；新增 `tunnel.WireUserAgentEgressPeer()`（LAN-only），`cmd/agent.go` 接线（`c04c6206`） |
+| v1.1.176 | WS 通了，roster 每 30s `dial tcp: lookup ws-v…` | `AgentService.client` 是裸 `&http.Client{}`，register/roster/inventory/transfers 全不走委托门，DNS 在 dial 之前就死 | 换成 `egress.PlatformClient(agentHTTPTimeout)`，域名直转给 B 代解析（`5f76a6ac`） |
+| **v1.1.177** | **全通** | | |
+
+**最终真机结果**（0.196，v1.1.177-local）
+
+```
+00:35:56 删默认路由，直连公网 FAIL
+00:37:06  roster success ← 经 B 代解析 + 代转发
+00:37:34  roster success ← 持续
+T+90      remote=True sync=online roster_synced=True err=空
+```
+
+这补上了细化稿 §4A 优化 D 的原话「DNS + 全部 TCP（**含 agent 云端通道**）经下一跳」——
+之前只做了「平台自身流量」那一半，agent 的 WS 和 REST 两块都漏了。
+
+**仍待办（N1）**：AI 请求（LLM 调用）经 B 需要产品决策（§9.13）；入号流程；
+优化 B/C/E/F；验收③④。
+
+### 9.15 阻塞全部解除（2026-12-04）
+
+用户给了 k8s master（172.16.111.100）的登录，授权直接操作。
+
+**aliangboard 恢复**：登进 master 用 `/etc/kubernetes/admin.conf` 查 AliangBoard 的
+SQLite（pod `/app/data/aliangboard.db`），`clusters` 表只有用户新建的 `cc3b1046`
+（kubeconfig 认证），两个 API key 仍指向已删的 `3fdaf9fa`。把两个 key 重绑到
+`cc3b1046`、删临时记录、重启 pod → `rollout_status` 恢复。
+（中途插过一条 token 认证的临时 cluster，探测后确认用户建的能用，已删。）
+
+**PhoneServer 部署**：`kubectl set image` 切到 `aliang-20261203-sync-r1`，含：
+`d75b423` mesh_identity 持久化 / `840d3fb` roster 含 self / `ace99ff` offline grace 5s /
+`f68a8d1` 终态事件。PG 迁移验证 `mesh_identity` 列已建。
+
+**roster 闭环验证**：
+- 222.1 的 mesh_identity 落库（`has_mesh=t`）
+- 222.1 今天 0 条 `self missing`（昨天累计 3480 条）——死循环彻底停
+
+**又修一个**（`73558b0a`）：自愈放弃后没有恢复路径——222.1 已处于放弃态，
+服务端修好了它也永远不重传。改为放弃后每 10 轮（≈5min）探测一次。
+
+**现在的状态**：Go 两台 v1.1.178-local；PhoneServer sync-r1 在线；aliangboard 可用。
+
+### 9.16 入号流程闭环——NET-02 验收①③ 通过（2026-12-04）
+
+细化稿 §4「第三步:入号」:复用扫码登录,不用摄像头。
+
+| 侧 | 实现 |
+|---|---|
+| B 侧 | `services.EnrollViaExitDevice` + `POST /api/mesh/bridge/enroll`(局域网面,同 bridge/request)。收 scan_code,用**自己的官网 session** 代调 `/auth/scan/scan` + `/auth/scan/confirm`——B 扮演「扫码确认的手机」。无 session → 409 |
+| C 侧 | `services.EnrollViaBridge` + `POST /api/mesh/bridge/enroll-apply`(管理面)。① scan/init 拿 device_code+scan_code(经 B 出网)→ ② scan_code 交 B → ③ 轮询 status,authorized 时 `ActivateToken` |
+| 前端 | LAN 发现区块未登录时「一键入号」;成功 `restoreAuthSession`;B 无 session/超时/拒绝各有提示,回落既有扫码 |
+
+安全边界(细化稿「B 看不到 C 的令牌」):B 只拿 scan_code(一次性二维码内容),
+device_code 从不离开 C;③ 的 TLS 经 B 端到端转发。与手机扫同一二维码权限一致。
+
+**真机结果**(0.196=C,222.1=B,v1.1.180-local)
+
+```
+C: 01:43:33 enroll scan_init device_code=<len 67> via exit dev-78671e4e
+B: 17:43:46 enroll confirmed on exit device (scan_code consumed)
+C: 01:43:58 enroll completed user=liangsqrt@163.com
+   → ENROLL OK (33s), registered=True remote=True sync=online
+```
+
+B 侧闸验证:坏 code → 400;合法假 code → 打到官网 `404 scan code not found`
+(证明 session/URL/调用链全通);LAN 来源可达(白名单生效)。
+
+**修了一个超时**:BridgeClient http 超时 8s → 30s(enroll 要 B 代调官网两次,
+慢时每次 4s+)。
+
+**N1 余量**:优化 B/C 页面(出口设备页/下一跳页的完整版)、验收④(出口离线提示)、
+AI 请求经 B(待决策)。
+
+### 9.17 验收④ 通过——出口离线提示（2026-12-04）
+
+前端 `exitDeviceOffline`:兜底已开且下一跳 beacon `last_seen` >15s(或不在 lan_peers)
+→ 状态条红「出口设备离线——本机在线但经它出网的链路已断,可换一台或等它恢复」。
+优先于 online:此时 agent 在线但没网,必须说出来。
+
+**真机**(停 222.1 core = B 离线):0.196 的 lan_peers 里 B 消失 → 判 exitOffline;
+C agent `remote=False sync=server_unavailable`——页面与事实一致。B 恢复后 40s 内
+C 自动回 online(beacon age=1s)。
+
+**验证脚本的坑**:PowerShell `Get-Date -UFormat %s` 比 Unix epoch 多 8 小时(时区
+bug),用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()` 才对。前端 JS `Date.now()`
+不受影响。
+
+**N1 余量**:优化 B/C 页面完整版(出口设备页/下一跳页)、AI 请求经 B(待决策)。

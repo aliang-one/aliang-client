@@ -4,10 +4,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"aliang.one/nursorgate/processor/egress"
 )
 
 // 2026-11-22 生产事故拨号面回归。事实核对(对抗评审纠正):gorilla/websocket
@@ -82,5 +85,20 @@ func TestAgentRemoteWSDialUsesExplicitDialer(t *testing.T) {
 	}
 	if re := regexp.MustCompile(`agentRemoteWSDialer\.Dial\(`); !re.MatchString(code.String()) {
 		t.Fatal("agent_remote_ws.go 未走 agentRemoteWSDialer.Dial:接线漂移")
+	}
+}
+
+// NET-02 优化 D:agent 远程 WS 是云端通道本体,必须与 REST 同走出口委托门。
+// 2026-12-04 真机:删默认路由后 REST(登录/roster)经 B 正常,WS 直连公网失败,
+// agent 65s 内离线。此测试钉死 NetDialContext 不被改回 nil/默认。
+func TestAgentRemoteWSDialerUsesPlatformEgress(t *testing.T) {
+	d := newAgentRemoteWSDialer(45 * time.Second)
+	if d.NetDialContext == nil {
+		t.Fatal("WS dialer must route through egress.PlatformDialContext; nil means WS bypasses the mesh delegate gate")
+	}
+	restDial := reflect.ValueOf(egress.PlatformDialContext).Pointer()
+	wsDial := reflect.ValueOf(d.NetDialContext).Pointer()
+	if restDial != wsDial {
+		t.Fatalf("WS dialer NetDialContext != egress.PlatformDialContext (%x vs %x)", wsDial, restDial)
 	}
 }

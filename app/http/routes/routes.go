@@ -479,6 +479,10 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	// C 侧发起搭桥(优化 A 第三步 b 半):管理面,approved 时自动钉扎 B。
 	register("/api/mesh/bridge/apply", h.Mesh.HandleBridgeApply, http.MethodPost)
 	register("/api/mesh/bridge/revoke", h.Mesh.HandleBridgeRevoke, http.MethodPost)
+	// 入号流程(NET-02 §4 第三步):enroll 是局域网面(C 把 scan_code 交给 B,
+	// B 用自己 session 代确认);enroll-apply 是管理面(C 本机发起入号)。
+	register("/api/mesh/bridge/enroll", h.Mesh.HandleBridgeEnroll, http.MethodPost)
+	register("/api/mesh/bridge/enroll-apply", h.Mesh.HandleBridgeEnrollApply, http.MethodPost)
 	// mesh 身份一致性(组网诊断读面批 Task 6):四源只读比对(state/identity
 	// 常驻文件/beacon 广播 self/roster 本机条目),双身份脑裂一眼可见。
 	register("/api/mesh/identity", h.MeshDiag.HandleIdentity, http.MethodGet)
