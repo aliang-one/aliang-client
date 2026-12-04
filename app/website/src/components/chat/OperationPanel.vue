@@ -26,24 +26,27 @@
                  胶囊换行排布替代竖排四控件;「本会话」可关闭 chip 替代旧
                  「全部任务」链接(字面撞车根治)。 -->
             <div class="flex flex-wrap items-center gap-1.5">
-              <label class="flex min-h-9 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
-                <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('operation_statusFilter') }}</span>
-                <select v-model="status" :aria-label="t('operation_statusFilter')" class="bg-transparent text-sm">
+              <!-- 对抗批 P0:label min-w-0+select truncate 堵长设备名撑溢出
+                   (41 字符名实测溢出 121px);select text-base(16px)躲 iOS
+                   聚焦缩放(旧版继承 16px,chip 化时误降 14px)。 -->
+              <label class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
+                <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_statusFilter') }}</span>
+                <select v-model="status" :aria-label="t('operation_statusFilter')" class="min-w-0 max-w-full truncate bg-transparent text-base">
                   <option value="all">{{ t('operation_allShort') }}</option>
                   <option value="active">{{ t('operation_active') }}</option>
                   <option value="finished">{{ t('operation_finished') }}</option>
                 </select>
               </label>
-              <label class="flex min-h-9 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
-                <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('operation_typeFilter') }}</span>
-                <select v-model="source" :aria-label="t('operation_typeFilter')" class="bg-transparent text-sm">
+              <label class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
+                <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_typeFilter') }}</span>
+                <select v-model="source" :aria-label="t('operation_typeFilter')" class="min-w-0 max-w-full truncate bg-transparent text-base">
                   <option value="">{{ t('operation_allShort') }}</option>
                   <option v-for="kind in sources" :key="kind" :value="kind">{{ sourceLabel(kind) }}</option>
                 </select>
               </label>
-              <label v-if="devices.length > 1" class="flex min-h-9 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
-                <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('operation_deviceFilter') }}</span>
-                <select v-model="device" :aria-label="t('operation_deviceFilter')" class="bg-transparent text-sm">
+              <label v-if="devices.length > 1" class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
+                <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_deviceFilter') }}</span>
+                <select v-model="device" :aria-label="t('operation_deviceFilter')" class="min-w-0 max-w-full truncate bg-transparent text-base">
                   <option value="">{{ t('operation_allShort') }}</option>
                   <option v-for="id in devices" :key="id" :value="id">{{ deviceLabel(id) }}</option>
                 </select>
@@ -52,7 +55,7 @@
                 class="flex min-h-9 items-center gap-0.5 rounded-full bg-primary/10 pl-2.5 pr-1 text-sm text-primary">
                 <span class="text-xs">{{ t('operation_sessionChip') }}</span>
                 <button type="button"
-                  class="grid h-7 w-7 place-items-center rounded-full hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary"
+                  class="grid h-9 w-9 place-items-center rounded-full hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary"
                   :aria-label="t('operation_clearSessionFilter')" @click="sessionId = ''; source = ''">
                   <span class="material-symbols-outlined text-base" aria-hidden="true">close</span>
                 </button>
@@ -165,6 +168,12 @@ const selected = computed(() => visible.value.find(row => row.operation_id === s
 // selectedId 会留陈旧值——清除筛选时旧选中静默复活。这里主动清掉:
 // 清除筛选不再恢复旧选中(有意的行为变化)。
 watch(selected, value => { if (!value && selectedId.value) selectedId.value = ''; });
+// 设备筛选残留清理(对抗批 P0,双路坐实):选中设备的行被快照 prune 光后,
+// 设备数降到 ≤1 会让下拉 v-if 卸载,但 device ref 残留继续过滤 → 列表恒空
+// 且无控件可清。选项集失去当前值时主动清空。source 不在此列:其下拉常驻
+// (残留仅表现为显示错位,可恢复),且清它会误伤「本会话+subagent」入口
+// 的 v-if 语义。
+watch(devices, ids => { if (device.value && !ids.includes(device.value)) device.value = ''; });
 const now = ref(Date.now());
 const showLiveElapsed = computed(() => visible.value.some(row =>
   (row.phase === 'running' || row.phase === 'waiting') && Number.isFinite(Date.parse(row.started_at))));

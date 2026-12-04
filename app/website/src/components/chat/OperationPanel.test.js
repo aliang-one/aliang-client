@@ -6,7 +6,7 @@
 // 默认 en-US)。⚠️ jsdom 未实现 <dialog> 的 showModal/close,onMounted/
 // onBeforeUnmount 会真调它们——不 stub 必抛 TypeError。
 import { beforeAll, describe, it, expect, vi } from 'vitest';
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import OperationPanel from './OperationPanel.vue';
 
 beforeAll(() => {
@@ -120,5 +120,50 @@ describe('OperationPanel 详情与选中态', () => {
     statusSelect.dispatchEvent(new Event('change'));
     await nextTick();
     expect(row(el, 'Build assets').getAttribute('aria-pressed')).toBe('false');
+  });
+});
+
+describe('OperationPanel 对抗批 P0 回归', () => {
+  // render 闭包读 ref → createApp 的渲染 effect 追踪依赖,快照替换(换数组)
+  // 即触发子组件 props 更新——驱动 watch(devices) 残留清理。
+  async function mountReactiveOps(initialOps) {
+    const ops = ref(initialOps);
+    const el = document.createElement('div');
+    const app = createApp({
+      render: () => h(OperationPanel, {
+        operations: ops.value, connected: true, syncedAt: '', canOpenSession: () => false,
+        onClose: () => {}, onOpenSession: () => {}, onOpenSubagents: () => {},
+      }),
+    });
+    app.mount(el);
+    await nextTick();
+    return { el, setOps: async next => { ops.value = next; await nextTick(); } };
+  }
+
+  it('设备筛选交互:v-model 生效,选 dev_b 只剩其行', async () => {
+    const { el } = await mountPanel({ operations: [task, task2] });
+    const deviceSelect = selectByLabel(el, 'Device');
+    deviceSelect.value = 'dev_b';
+    deviceSelect.dispatchEvent(new Event('change'));
+    await nextTick();
+    expect(rows(el).length).toBe(1);
+    expect(row(el, 'Upload logs')).toBeTruthy();
+    expect(row(el, 'Build assets')).toBeUndefined();
+  });
+
+  it('设备筛选残留清理:选中设备的行被快照删光后 device 自动清空,列表不死胡同', async () => {
+    const { el, setOps } = await mountReactiveOps([task, task2]);
+    const deviceSelect = selectByLabel(el, 'Device');
+    deviceSelect.value = 'dev_a';
+    deviceSelect.dispatchEvent(new Event('change'));
+    await nextTick();
+    expect(rows(el).length).toBe(1); // 只剩 Build assets(dev_a)
+
+    // 快照替换:dev_a 行被删光,设备集只剩 dev_b → 下拉卸载(min-h-9 chip v-if)
+    await setOps([task2]);
+    // 修复前:device='dev_a' 残留继续过滤 → 恒空列表且无控件可清(死胡同)
+    expect(rows(el).length).toBe(1);
+    expect(row(el, 'Upload logs')).toBeTruthy();
+    expect(selectByLabel(el, 'Device')).toBeNull(); // 设备 chip 已卸载
   });
 });

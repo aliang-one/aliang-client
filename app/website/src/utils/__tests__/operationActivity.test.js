@@ -438,6 +438,7 @@ describe('operationDurationLabel(秒进位:秒/分/时,非有限负值 null)', (
   it('分档(<1h,分钟向上取整)', () => {
     expect(operationDurationLabel(90, t)).toBe('2 min');
     expect(operationDurationLabel(3540, t)).toBe('59 min');
+    expect(operationDurationLabel(3570, t)).toBe('60 min'); // 对抗批钉住:分档 ceil 可到 60,3600 才进时档
   });
 
   it('时档(≥1h:小时 floor + 余分钟 floor,余 0 走整小时键)', () => {
