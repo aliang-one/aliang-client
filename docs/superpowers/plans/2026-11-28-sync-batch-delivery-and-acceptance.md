@@ -1545,4 +1545,26 @@ of activity」——防的是真实事故(僵尸 run 刷 filler `echo` 11 小时
 **NET 板块 Go 仓侧收口**。剩余:NET-04 可配(P2,待模型)、NET-05(P2,
 15-20 人日)、NET-06(RN 侧)、NET-08 ③(需服务端配合吊销)、NET-10
 (挂起)。
+
+### 9.30 RUN-03——MCP server 子进程接入进程树治理（2026-12-05）
+
+提交 `e0993b42`,0.196 升 **v1.1.203-local**。
+
+**P0 缺口**:MCP server(`agentCoreMCPDial` 的 `CommandTransport` 分支)此前
+用裸 `exec.Command`,agent 退出时只杀直接子进程,孙进程(如 `npx`→`node`)
+会孤儿并继续写文件。RUN-03 验收要求「恢复可用后 5 秒内旧回合托管进程已
+停止写入;独立启动的同名进程和系统服务继续运行」。
+
+**修法**:agentcore 加两个导出函数封装平台差异——
+`PrepareManagedCommand(cmd)`(Windows 配 HideWindow + Job Object,POSIX 配
+Setpgid)与 `KillManagedCommand(cmd, tree)`(Windows TerminateJobObject
+树杀 + Release,POSIX 先 kill 直接子进程防 pid 复用误杀、再 kill(-pid)
+组杀)。MCP 在 Connect 返回后 Attach,关闭函数里 KillManagedCommand。
+
+Windows 的 `KILL_ON_JOB_CLOSE` 是关键兜底:agent 异常退出(崩溃/被杀)没走
+到显式关闭时,Job 句柄由内核回收,树内进程连带终止。这满足「5 秒内停止
+写入」且不误杀独立启动的同名进程(Job 按 PID 树,不按名字)。
+
+**RUN 板块其他条目**:RUN-11 ✓(9.22)、RUN-12 观察期、RUN-06 待判据
+(9.27),其余(RUN-01/02/04/05/07/08/09/10)待过审。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
