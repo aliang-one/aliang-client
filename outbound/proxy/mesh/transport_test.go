@@ -20,8 +20,10 @@ func TestTransportAdmitMatrix(t *testing.T) {
 	if lan.Admit(meshproto.ClassCustom, peerNoAddr) || lan.Admit(meshproto.ClassAI, peerNoAddr) {
 		t.Fatal("lan requires non-empty LANAddrs regardless of class")
 	}
-	if piko.Admit(meshproto.ClassCustom, peerWithAddr) {
-		t.Fatal("custom must not ride relay")
+	// NET-03 ③:custom(设备互访)也上中继——与 self/ai 同准入,鉴权由 piko
+	// token + mesh-exit SSH 公钥两层保证。
+	if !piko.Admit(meshproto.ClassCustom, peerWithAddr) {
+		t.Fatal("custom must ride relay (NET-03 ③)")
 	}
 	if !piko.Admit(meshproto.ClassSelf, peerWithAddr) || !piko.Admit(meshproto.ClassAI, peerWithAddr) {
 		t.Fatal("self/ai may ride relay")

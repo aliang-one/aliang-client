@@ -228,7 +228,18 @@ $iconDefXml
                                         ErrorControl="normal"
                                         Vital="yes"
                                         Account="LocalSystem"
-                                        Arguments="core"/>
+                                        Arguments="core">
+                            <!-- RUN-11:服务异常退出自动恢复(三次失败均重启,间隔 30s,
+                                 恢复计数 1 天后清零)。Windows 服务恢复只对非零退出
+                                 生效,主动 net stop 保持停止——验收「正常主动停止时
+                                 保持停止」由系统语义保证,无需额外配置。 -->
+                            <ServiceConfig Id="AliangServiceRecovery"
+                                           FirstFailureActionType="restart"
+                                           SecondFailureActionType="restart"
+                                           ThirdFailureActionType="restart"
+                                           RestartServiceDelayInSeconds="30"
+                                           ResetPeriodInDays="1"/>
+                        </ServiceInstall>
                         <ServiceControl Id="AliangServiceControl"
                                         Name="$SERVICE_NAME"
                                         Stop="both"

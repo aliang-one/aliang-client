@@ -1260,4 +1260,84 @@ LAN)→ roster 同步失败 → auto peer 失效 → 规则不编译 → 走直�
 (`[MESH-RELAY-FWD] forwarding piko-xxx.mesh -> core`),而 56432 的绑定面
 随 `ssh_ingress` 开关走——停 ingress 会连带断 piko B 侧。这是既有的跨进程
 约束,记录备查。
+
+**缓存键补 piko 装配位**——提交 c6add42f,0.196 升 **v1.1.191-local**
+
+`meshExits` 的缓存键含 Relay/Punch 位但不含「piko 拨号器是否装配」。core
+进程的首次 mesh 拨号若早于 `sync_tunnel_relay` 到达,会以 `pikoDial=nil`
+构造 ExitClient 并按 `Relay=true` 的键缓存;同步后键不变、缓存命中,piko
+永远不进切片。真机这次是 agent 连得快才没踩到(首次拨号晚于同步),换成
+网络差的机器就是必现。加 `meshExitCacheKey`(spec 键 + pikoWired 位),
+手填/auto peer 两条装配路径同用。
+
+**DEBT-02 的方向说明**:需求清单写的是「收敛到 agent」(core 的 piko 拨号
+经 IPC 让 agent 代拨),本次按方案一做的是「配置同步、拨号留 core」——
+改动小、连接归属不变。两者都是对「跨进程责任不完整」的解,DEBT-02 的
+验收(服务模式和 start 形态下跨网设备可经中继互访、诊断可核对路径)在
+方案一下同样可满足,是否还要做 agent 代拨的收敛留待你定。
+
+### 9.22 RUN-11 服务自动恢复 + 全局阻塞清单（2026-12-04）
+
+**RUN-11「Windows core 意外退出后自动恢复」**——提交 274633fa
+
+MSI 的 `ServiceInstall` 此前没配恢复策略,服务崩溃后依赖带外
+`sc failure` 或人工干预。加 `ServiceConfig`:三次失败均重启、间隔 30s、
+恢复计数 1 天清零。Windows 服务恢复只对非零退出生效,主动 `net stop`
+保持停止由系统语义保证。
+
+真机(0.196,`sc failure` 配同款策略):
+```
+Stop-Process 杀 core(Session 0) → 40s 内 Running,新 PID 15352
+net stop                      → 40s 后仍 Stopped(不触发恢复)
+net start                     → Running,relay_wired=True,roster synced
+```
+干净安装/原地升级/卸载重装的 MSI 实装验证待有干净 Windows 环境时补。
+
+**RUN-12「Windows core 堆内存崩溃」**:修复 `b3817c3d`/`b2dc1525` 已在
+master,0.196 跑 v1.1.191 含修复。7 天观察期从 2026-12-04 21:00 起算
+(今晚多次部署重启,以最后一次为准)。`aliang_crash.log` 是服务退出时的
+stdout 记录,无崩溃堆栈。
+
+**全局阻塞清单**(都需要你决策或提供环境)
+
+| 项 | 阻塞 | 需要 |
+|---|---|---|
+| NET-03 ③④ | 需 LAN 不通但 piko 可达 | 一台跨网设备 |
+| NET-08 ③ | 需服务端吊销设备 | 配合做一次吊销(会破坏 0.196 登录态) |
+| NET-10 | 物理合并身份文件 | 你已挂起 |
+| NET-11 令牌续期 | piko 的 Upstream.Token 是 string,并发写撕裂 | 决策:调大 TTL(安全权衡)或改 piko 协议 |
+| DEBT-02 | 方案一已做,是否进一步收敛到 agent | 你定 |
+| DEBT-03 | 组网与 SSH 入口解耦,涉及安全边界 | 确认边界后动 |
+| DEBT-08 | Unix socket 0666 / Windows 管道 AU 全开 | 确认方案(简单版 IU+0600 有部署兼容风险) |
+
+前端/RN 侧(不在 Go 仓):NET-04/06/07/09/12、SYNC 手机端验收。
+
+### 9.23 NET-03 ③ 真正阻塞定位——custom 类别不上中继（2026-12-04）
+
+你指出 222.1/0.196 够用之后,用防火墙阻断 0.196→222.1 的 56442/56432
+制造「LAN 不通但 piko 可达」,逐载体 trace 显示:
+
+```
+attempts=[{lan failed: forbidden},
+          {udp failed: agent punch: remote writer offline},
+          {piko skipped: class custom not allowed on relay}]
+```
+
+**toNode 流量(设备互访)的 class 是 custom**,`PikoTransport.Admit` 设计上
+只放行 self/ai(`meshproto/header.go`:`custom 仅 LAN`)。所以「无法直连时
+经中继互访」在代码层面被 Admit 拦住,与 piko 接线无关——接线本身是通的
+(`transports=[lan udp piko]`,`relay_wired=True`)。
+
+这是产品决策:放开 custom 上中继 = 平台承载用户的设备互访流量(带宽/
+成本/滥用面),不放开 = NET-03 ③ 的「互访」只能 LAN。需求清单 NET-03
+写的是「设备互访和文件传输优先直连,云端兜底」,字面要求 custom 也能
+兜底,但实现与需求有差距。待你定。
+
+**顺带发现的另一个问题**:`delegate.active=false`(稳定复现),即
+`MeshDelegateNextHop()` 拿不到 auto peer——roster `synced=true`、beacon
+有 222.1(3s 新鲜),失败点只可能在 `MeshAutoPeerFor` 的公钥/指纹精确
+匹配(beacon 自报 vs roster 权威值)。222.1 今晚多次重启(部署 + ssh_ingress
+开关),怀疑 host key 或 mesh 公钥在重启中变化、roster 未同步更新。
+影响 NET-02 搭桥的 fallback 出口,待单独查(需暴露 roster 条目的诊断
+接口对比两侧值)。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。

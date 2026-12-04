@@ -612,9 +612,9 @@ func TestDialByRouteMeshNoFallbackStage(t *testing.T) {
 	}
 }
 
-// TestDialByRouteMeshRelayOnlyForCustomLANNeg custom 类别仅 LAN 载体:LAN
-// 失败即失败,中继(PikoTransport)不被调用(design §4 引擎层硬约束)。
-func TestDialByRouteMeshRelayOnlyForCustomLANNeg(t *testing.T) {
+// TestDialByRouteMeshRelayCarriesCustom custom 类别 LAN 失败后也试中继
+// (NET-03 ③:设备互访的云端兜底;此前 custom 仅 LAN,LAN 不可达即失败)。
+func TestDialByRouteMeshRelayCarriesCustom(t *testing.T) {
 	keyPEM := newMeshDialTestEnv(t)
 	closed := closedMeshAddr(t)
 	relayDialed := make(chan string, 1)
@@ -635,12 +635,15 @@ func TestDialByRouteMeshRelayOnlyForCustomLANNeg(t *testing.T) {
 	}
 	_, err := handler.dialByRoute(context.Background(), md, RouteToNode)
 	if err == nil {
-		t.Fatal("custom 类别 LAN 不可达即失败,应报错")
+		t.Fatal("relay 返回错误时应失败")
 	}
 	select {
 	case ep := <-relayDialed:
-		t.Fatalf("custom 类别不得试中继载体,却拨了 %s", ep)
-	default:
+		if ep != "dev-b.mesh" {
+			t.Fatalf("relay endpoint = %s, want dev-b.mesh", ep)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("custom 类别应试中继载体(NET-03 ③)")
 	}
 	if !strings.Contains(err.Error(), "no SSH transport") {
 		t.Fatalf("错误应为载体不可达, got: %v", err)
@@ -1008,6 +1011,41 @@ func TestMeshSelfIDSeamConcurrentSetAndRead(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+// TestMeshExitCacheRebuildsOnPikoWired piko 装配位进缓存键:core 进程的
+// 首次 mesh 拨号若早于 IPC 同步,会构造一个无 piko 的 ExitClient;同步后
+// 必须因键变化重建,否则 piko 永远不可用(NET-03 ③ 真机时序隐患)。
+func TestMeshExitCacheRebuildsOnPikoWired(t *testing.T) {
+	keyPEM := newMeshDialTestEnv(t)
+	setMeshDialConfig(t, keyPEM, []config.MeshPeer{{DeviceID: "dev-b", HostKey: "SHA256:AAAA"}})
+	SetMeshTransportDialSource(nil)
+	t.Cleanup(func() { SetMeshTransportDialSource(nil) })
+
+	handler := NewTCPConnectionHandler(NewDefaultProtocolDetector(), NewDefaultTLSHandler(), nil, nil)
+	first, err := handler.getMeshExitForExecution("dev-b")
+	if err != nil {
+		t.Fatalf("first: %v", err)
+	}
+
+	SetMeshTransportDialSource(func() meshproxy.PikoDialFunc {
+		return func(context.Context, string) (net.Conn, error) { return nil, errors.New("piko") }
+	})
+	second, err := handler.getMeshExitForExecution("dev-b")
+	if err != nil {
+		t.Fatalf("second: %v", err)
+	}
+	if first == second {
+		t.Fatal("piko 装配后应重建客户端, got 同一实例")
+	}
+
+	third, err := handler.getMeshExitForExecution("dev-b")
+	if err != nil {
+		t.Fatalf("third: %v", err)
+	}
+	if third != second {
+		t.Fatal("同键应命中缓存, got 新实例")
+	}
 }
 
 // TestHandleNonTLSPrivateTargetMeshRuleOverridesBypass 私网/回环目标的

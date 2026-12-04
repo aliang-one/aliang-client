@@ -56,8 +56,16 @@ type PikoTransport struct {
 
 func (PikoTransport) Name() string { return "piko" }
 
+// Admit 三类流量均可上中继(NET-03 ③ 设备互访的云端兜底)。鉴权边界由
+// piko token(限同账号设备)+ mesh-exit 的 SSH 公钥认证(mesh_authorized_keys)
+// 两层保证,与 LAN 直连同源——LAN 能访问的目标中继也能,不扩大攻击面。
+// 未知类别仍拒(新增 class 必须显式评估后才放行)。
 func (PikoTransport) Admit(class string, _ PeerSpec) bool {
-	return class == meshproto.ClassSelf || class == meshproto.ClassAI
+	switch class {
+	case meshproto.ClassSelf, meshproto.ClassAI, meshproto.ClassCustom:
+		return true
+	}
+	return false
 }
 
 func (PikoTransport) IsRelay() bool { return true }
