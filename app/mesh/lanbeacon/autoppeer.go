@@ -21,6 +21,7 @@ import (
 type AutoPeer struct {
 	DeviceID   string
 	Addr       string // 可拨地址(UDP 来源 IP + 报文 mesh_port)
+	SSHPort    int    // 对端 SSH 入口实际监听口(0=对端未开/旧版未广播)
 	HostKey    string // 对端 ssh_ingress host key 指纹(SHA256:…)
 	MeshPubKey string // 对端 mesh 公钥 authorized_keys 行(type+b64)
 }
@@ -67,6 +68,7 @@ func (b *Beacon) autoPeers() []AutoPeer {
 		out = append(out, AutoPeer{
 			DeviceID:   c.DeviceID,
 			Addr:       c.Addr,
+			SSHPort:    c.SSHPort,
 			HostKey:    c.CertFingerprint,
 			MeshPubKey: strings.TrimSpace(c.MeshPubKey),
 		})
