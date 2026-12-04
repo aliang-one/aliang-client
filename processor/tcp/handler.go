@@ -521,6 +521,17 @@ func (h *TCPConnectionHandler) handleNonTLS(
 
 	if metadata != nil && metadata.DstIP.IsValid() && !metadata.DstIP.IsUnspecified() &&
 		(IsLoopbackIP(metadata.DstIP) || IsPrivateIP(metadata.DstIP)) {
+		// 私网/回环目标默认直连,但显式 mesh 规则点名该目标时让规则生效:
+		// mesh 转发的目标常是下一跳所在内网的地址,守卫抢在决策前会把
+		// toNode 静默降成直连(NET-03 验收②线上复现——规则编译正常却恒走
+		// RouteDirect)。mesh 是 L4 转发,命中即直接拨出,不 prefetch 不做
+		// 应用层分流(与直连捷径同形态,originConn 裸透传)。
+		if route, _ := h.tlsHandler.DetermineRouteWithContext(metadata); route == RouteToNode {
+			logger.Info(fmt.Sprintf("[MESH] private target %s covered by mesh rule, forwarding via %s",
+				metadata.DestinationAddress(), metadata.Route))
+			remote, dialErr := h.dialByRoute(ctx, metadata, RouteToNode)
+			return remote, originConn, dialErr
+		}
 		metadata.Route = "RouteDirect"
 		remote, dialErr := h.dialDirect(ctx, metadata)
 		return remote, originConn, dialErr
