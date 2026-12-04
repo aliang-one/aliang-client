@@ -579,6 +579,27 @@ func TestCarrierBucketAccounting(t *testing.T) {
 	})
 	wantDelta(t, "lan", delta(mark), bucketDelta{lanOK: 1})
 
+	// 场景 1b:punch 已装配但 LAN 先打通 → udp 标 not_reached(break 后不
+	// 遍历,轨迹必须补位),piko 未装配标 absent。
+	punchClient, err := NewExitClient(PeerSpec{
+		DeviceID: "dev-b",
+		LANAddrs: []string{sshd.Addr()},
+		HostKey:  sshd.HostKeyPinned(),
+	}, keyPEM, "", nil, dialSSHD)
+	if err != nil {
+		t.Fatalf("NewExitClient(punch): %v", err)
+	}
+	conn, trace, err = punchClient.DialContextTraced(self(), &M.Metadata{HostName: "x.com:443"})
+	if err != nil {
+		t.Fatalf("lan+ punch dial: %v", err)
+	}
+	_ = conn.Close()
+	assertAttempts(t, trace.Attempts, []CarrierAttempt{
+		{Name: "lan", Status: "used"},
+		{Name: "udp", Status: "not_reached", Reason: "earlier carrier succeeded"},
+		{Name: "piko", Status: "absent", Reason: "piko not wired"},
+	})
+
 	// 场景 2:udp 载体打通(LAN 空载体不进切片)→ UDPOK+1,UDPErr 零增量。
 	mark = SnapshotCarrierBuckets()
 	udpClient, err := NewExitClient(PeerSpec{

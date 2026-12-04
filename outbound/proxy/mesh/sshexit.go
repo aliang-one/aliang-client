@@ -217,7 +217,14 @@ func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net
 	var raw net.Conn
 	var directErr, relayErr error // direct 桶=lan+udp 两直连载体共桶(末次失败覆盖)
 	var admitted bool
+	// pending 记录已装配但尚未被遍历到的载体:某载体打通即 break,其后的
+	// 载体不会被尝试——轨迹里必须补 not_reached,否则诊断页看不到它们。
+	pending := make(map[string]bool, len(c.transports))
 	for _, t := range c.transports {
+		pending[t.Name()] = true
+	}
+	for _, t := range c.transports {
+		delete(pending, t.Name())
 		if !t.Admit(class, c.spec) {
 			trace.Attempts = append(trace.Attempts, CarrierAttempt{
 				Name: t.Name(), Status: "skipped", Reason: admitSkipReason(t, class),
@@ -251,6 +258,11 @@ func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net
 		} else {
 			directErr = err
 		}
+	}
+	for name := range pending {
+		trace.Attempts = append(trace.Attempts, CarrierAttempt{
+			Name: name, Status: "not_reached", Reason: "earlier carrier succeeded",
+		})
 	}
 	// 未装配载体补位:不参与拨号,但诊断要能回答「为什么没有这一跳」。
 	trace.Attempts = append(trace.Attempts, c.absent...)
