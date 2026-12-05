@@ -19,51 +19,52 @@
       <p v-if="!connected" class="shrink-0 border-b border-slate-200 px-4 py-2 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-300">
         {{ t('operation_stale') }} <span v-if="syncedAt">{{ dateLabel(syncedAt) }}</span>
       </p>
+      <!-- chip 过滤器行(装机返工):横跨抽屉顶部全宽——240px 侧栏放不下
+           一行(实测三 pill 竖排 ~130px 与旧版同高),mockup 批准的本意就
+           是全宽横排。select 去 UA 边框(appearance-none+自绘 ▾),pill 是
+           唯一框;max-w-[9rem] 堵长设备名 option 撑宽。 -->
+      <div class="shrink-0 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <label class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 pl-2.5 pr-1 dark:border-slate-600 dark:bg-slate-800">
+            <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_statusFilter') }}</span>
+            <select v-model="status" :aria-label="t('operation_statusFilter')" class="min-w-0 max-w-[9rem] appearance-none truncate border-0 bg-none bg-transparent py-1.5 pr-5 text-base">
+              <option value="all">{{ t('operation_allShort') }}</option>
+              <option value="active">{{ t('operation_active') }}</option>
+              <option value="finished">{{ t('operation_finished') }}</option>
+            </select>
+            <span class="material-symbols-outlined pointer-events-none -ml-5 text-base text-slate-400" aria-hidden="true">expand_more</span>
+          </label>
+          <label class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 pl-2.5 pr-1 dark:border-slate-600 dark:bg-slate-800">
+            <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_typeFilter') }}</span>
+            <select v-model="source" :aria-label="t('operation_typeFilter')" class="min-w-0 max-w-[9rem] appearance-none truncate border-0 bg-none bg-transparent py-1.5 pr-5 text-base">
+              <option value="">{{ t('operation_allShort') }}</option>
+              <option v-for="kind in sources" :key="kind" :value="kind">{{ sourceLabel(kind) }}</option>
+            </select>
+            <span class="material-symbols-outlined pointer-events-none -ml-5 text-base text-slate-400" aria-hidden="true">expand_more</span>
+          </label>
+          <label v-if="devices.length > 1" class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 pl-2.5 pr-1 dark:border-slate-600 dark:bg-slate-800">
+            <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_deviceFilter') }}</span>
+            <select v-model="device" :aria-label="t('operation_deviceFilter')" class="min-w-0 max-w-[9rem] appearance-none truncate border-0 bg-none bg-transparent py-1.5 pr-5 text-base">
+              <option value="">{{ t('operation_allShort') }}</option>
+              <option v-for="id in devices" :key="id" :value="id">{{ deviceLabel(id) }}</option>
+            </select>
+            <span class="material-symbols-outlined pointer-events-none -ml-5 text-base text-slate-400" aria-hidden="true">expand_more</span>
+          </label>
+          <span v-if="sessionId" data-testid="chat-operation-session-chip"
+            class="flex min-h-9 items-center gap-0.5 rounded-full bg-primary/10 pl-2.5 pr-1 text-sm text-primary">
+            <span class="text-xs">{{ t('operation_sessionChip') }}</span>
+            <button type="button"
+              class="grid h-9 w-9 place-items-center rounded-full hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary"
+              :aria-label="t('operation_clearSessionFilter')" @click="sessionId = ''; source = ''">
+              <span class="material-symbols-outlined text-base" aria-hidden="true">close</span>
+            </button>
+          </span>
+          <button v-if="sessionId && source === 'subagent'" type="button" class="ml-auto min-h-9 rounded px-2 text-sm text-primary focus-visible:ring-2 focus-visible:ring-primary"
+            @click="emit('open-subagents')">{{ t('chat_subagentEntryView') }}</button>
+        </div>
+      </div>
       <div class="relative flex min-h-0 flex-1 flex-col md:flex-row">
         <div :class="selected ? 'hidden md:flex' : 'flex'" class="min-h-0 flex-1 flex-col md:w-60 md:flex-none md:border-r md:border-slate-200 md:dark:border-slate-700">
-          <div class="border-b border-slate-200 p-3 dark:border-slate-700">
-            <!-- chip 一行制(spec §①):前缀 span 表义 + 透明 select 供选,
-                 胶囊换行排布替代竖排四控件;「本会话」可关闭 chip 替代旧
-                 「全部任务」链接(字面撞车根治)。 -->
-            <div class="flex flex-wrap items-center gap-1.5">
-              <!-- 对抗批 P0:label min-w-0+select truncate 堵长设备名撑溢出
-                   (41 字符名实测溢出 121px);select text-base(16px)躲 iOS
-                   聚焦缩放(旧版继承 16px,chip 化时误降 14px)。 -->
-              <label class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
-                <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_statusFilter') }}</span>
-                <select v-model="status" :aria-label="t('operation_statusFilter')" class="min-w-0 max-w-full truncate bg-transparent text-base">
-                  <option value="all">{{ t('operation_allShort') }}</option>
-                  <option value="active">{{ t('operation_active') }}</option>
-                  <option value="finished">{{ t('operation_finished') }}</option>
-                </select>
-              </label>
-              <label class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
-                <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_typeFilter') }}</span>
-                <select v-model="source" :aria-label="t('operation_typeFilter')" class="min-w-0 max-w-full truncate bg-transparent text-base">
-                  <option value="">{{ t('operation_allShort') }}</option>
-                  <option v-for="kind in sources" :key="kind" :value="kind">{{ sourceLabel(kind) }}</option>
-                </select>
-              </label>
-              <label v-if="devices.length > 1" class="flex min-h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 dark:border-slate-600 dark:bg-slate-800">
-                <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ t('operation_deviceFilter') }}</span>
-                <select v-model="device" :aria-label="t('operation_deviceFilter')" class="min-w-0 max-w-full truncate bg-transparent text-base">
-                  <option value="">{{ t('operation_allShort') }}</option>
-                  <option v-for="id in devices" :key="id" :value="id">{{ deviceLabel(id) }}</option>
-                </select>
-              </label>
-              <span v-if="sessionId" data-testid="chat-operation-session-chip"
-                class="flex min-h-9 items-center gap-0.5 rounded-full bg-primary/10 pl-2.5 pr-1 text-sm text-primary">
-                <span class="text-xs">{{ t('operation_sessionChip') }}</span>
-                <button type="button"
-                  class="grid h-9 w-9 place-items-center rounded-full hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary"
-                  :aria-label="t('operation_clearSessionFilter')" @click="sessionId = ''; source = ''">
-                  <span class="material-symbols-outlined text-base" aria-hidden="true">close</span>
-                </button>
-              </span>
-            </div>
-            <button v-if="sessionId && source === 'subagent'" type="button" class="mt-2 min-h-9 text-left text-sm text-primary focus-visible:ring-2 focus-visible:ring-primary"
-              @click="emit('open-subagents')">{{ t('chat_subagentEntryView') }}</button>
-          </div>
           <div class="min-h-0 flex-1 overflow-y-auto">
             <p v-if="!visible.length" class="p-4 text-sm text-slate-500 dark:text-slate-400">{{ t('operation_empty') }}</p>
             <button v-for="item in visible" :key="item.operation_id" type="button" data-testid="chat-operation-item"
