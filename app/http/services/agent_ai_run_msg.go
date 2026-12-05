@@ -80,16 +80,16 @@ func (m *agentAIManager) runUserMessage(session *agentAISession, runID, messageI
 		prompt = content
 	}
 	run := agentAIRun{
-		sessionID:               session.id,
-		runID:                   runID,
-		messageID:               messageID,
-		runSeq:                  session.runSeq,
-		mode:                    session.mode,
-		projectPath:             session.projectPath,
-		provider:                provider,
-		model:                   session.model,
-		effort:                  session.effort,
-		approvalMode:            session.approvalMode,
+		sessionID:    session.id,
+		runID:        runID,
+		messageID:    messageID,
+		runSeq:       session.runSeq,
+		mode:         session.mode,
+		projectPath:  session.projectPath,
+		provider:     provider,
+		model:        session.model,
+		effort:       session.effort,
+		approvalMode: session.approvalMode,
 		// [1m] 后缀自动推导:手机没显式给窗口时,模型自带 1M 窗口就是上限
 		// (否则内核 200k 兜底,1M 模型 150k 就开始压缩)。显式滑杆恒优先。
 		contextWindow:           agentCoreContextWindowFor(session.model, session.contextWindow),

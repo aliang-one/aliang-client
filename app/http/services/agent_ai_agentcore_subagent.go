@@ -1066,6 +1066,18 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 // 隐身排队的成因（审计 2026-11-10）。
 func agentCoreSubagentParallelLimit(control *agentCoreSubagentControl) int {
 	limit := agentcore.MaxParallelToolCalls
+	if control == nil {
+		return limit
+	}
+	// SUB-12 设备级总闸:上限每次现读(配置运行期可改),同回合实际并发 ≤ 该值。
+	if control.gate != nil {
+		if control.limit != nil {
+			if l := control.limit(); l > 0 && l < limit {
+				limit = l
+			}
+		}
+		return limit
+	}
 	if control != nil && control.sem != nil && cap(control.sem) < limit {
 		limit = cap(control.sem)
 	}

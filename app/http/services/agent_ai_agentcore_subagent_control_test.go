@@ -15,12 +15,14 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -773,6 +775,96 @@ func TestAgentCoreSubagentConcurrencyGateCtxCancel(t *testing.T) {
 // TestAgentCoreSubagentGateSerializesRuns 桥级 e2e：闸容量 1 时两个子 run
 // 串行化——第二个的首轮请求必须晚于第一个的收尾（排队代替撞上游 429 的
 // 结构性验证）。
+// SUB-12:设备级总闸——三个会话(= 三个 run)各建 control 但共享同一 gate,上限 2
+// 时全设备最多 2 个子 run 同时在跑,第三个排队(旧实现每个 run 各一份 sem,这里会
+// 直接放行 → 3×上限);release 后补位;上限运行期调低后新 acquire 被挡到在跑数
+// 降下来为止;排队中父回合取消 / 单 stop 各自返回对应错误且不漏槽。
+func TestAgentCoreSubagentDeviceGateCapsAcrossRuns(t *testing.T) {
+	var lim atomic.Int32
+	lim.Store(2)
+	gate := newAgentCoreSubagentDeviceGate()
+	limitFn := func() int { return int(lim.Load()) }
+	controls := []*agentCoreSubagentControl{
+		newAgentCoreSubagentControlDeviceGated(gate, limitFn),
+		newAgentCoreSubagentControlDeviceGated(gate, limitFn),
+		newAgentCoreSubagentControlDeviceGated(gate, limitFn),
+	}
+	ctx := context.Background()
+	if err := controls[0].acquireRunQueued(ctx, ctx); err != nil {
+		t.Fatalf("会话 1 首槽: %v", err)
+	}
+	if err := controls[1].acquireRunQueued(ctx, ctx); err != nil {
+		t.Fatalf("会话 2 首槽: %v", err)
+	}
+	acquired := make(chan error, 1)
+	go func() { acquired <- controls[2].acquireRunQueued(ctx, ctx) }()
+	select {
+	case err := <-acquired:
+		t.Fatalf("第三个 run 不应越过设备总闸(在跑已等于上限), got err=%v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	// 会话 1 释放 → 排队者补位。
+	controls[0].releaseRun()
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatalf("补位失败: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放后排队者未补位")
+	}
+
+	// 运行期调低上限:此刻在跑 2(会话 2、3),调到 1 → 新 acquire 被挡;
+	// 释放到一个(仍 == 新上限)还挡;释放到零才放行。
+	lim.Store(1)
+	c4 := newAgentCoreSubagentControlDeviceGated(gate, limitFn)
+	acquired2 := make(chan error, 1)
+	go func() { acquired2 <- c4.acquireRunQueued(ctx, ctx) }()
+	select {
+	case err := <-acquired2:
+		t.Fatalf("调低上限后不应越过闸, got err=%v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	controls[1].releaseRun() // 在跑 1 == 新上限 1,仍挡
+	select {
+	case err := <-acquired2:
+		t.Fatalf("在跑数仍等于新上限,不应放行, got err=%v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	controls[2].releaseRun() // 在跑 0 < 1,放行
+	select {
+	case err := <-acquired2:
+		if err != nil {
+			t.Fatalf("降到上限下应放行: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("在跑数降到上限下后排队者未补位")
+	}
+	c4.releaseRun()
+
+	// 排队中父回合取消 / 单 stop:返回对应错误,不占槽。
+	lim.Store(1)
+	holder := newAgentCoreSubagentControlDeviceGated(gate, limitFn)
+	if err := holder.acquireRunQueued(ctx, ctx); err != nil {
+		t.Fatalf("占槽: %v", err)
+	}
+	parentCtx, cancelParent := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancelParent() }()
+	waiter := newAgentCoreSubagentControlDeviceGated(gate, limitFn)
+	if err := waiter.acquireRunQueued(parentCtx, ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("父回合取消应返回 context.Canceled, got %v", err)
+	}
+	queuedCtx, cancelQueued := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancelQueued() }()
+	if err := waiter.acquireRunQueued(ctx, queuedCtx); !errors.Is(err, errQueuedStopped) {
+		t.Fatalf("单 stop 应返回 errQueuedStopped, got %v", err)
+	}
+	holder.releaseRun()
+	if got := gate.inUse; got != 0 {
+		t.Fatalf("全部释放后 inUse = %d, want 0(取消的等待者不得漏槽)", got)
+	}
+}
+
 func TestAgentCoreSubagentGateSerializesRuns(t *testing.T) {
 	endTurn := agentCoreTextTurn("done", "")
 	var active, peak int32

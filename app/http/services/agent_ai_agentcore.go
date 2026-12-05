@@ -1694,7 +1694,12 @@ func (m *agentAIManager) runAgentCore(ctx context.Context, run agentAIRun, write
 	// 也是并发源、退避窗口内兄弟还在打，结构性无解。闸在 LLM 请求之前排队
 	// （排队者零上游占用），容量配置化 customer.agentcore.subagent_max_parallel
 	// （默认 2，保守宁慢勿死）。
-	subagentControl := newAgentCoreSubagentControlWithLimit(config.GetGlobalConfig().EffectiveAgentCoreSubagentMaxParallel())
+	// SUB-12:闸是设备级的——所有 run 共享 agentCoreSubagentDeviceGateShared,
+	// 上限每次 acquire 现读(此前每个 run 各建一份 sem,三个会话各派两个 = 3×上限)。
+	subagentControl := newAgentCoreSubagentControlDeviceGated(
+		agentCoreSubagentDeviceGateShared,
+		func() int { return config.GetGlobalConfig().EffectiveAgentCoreSubagentMaxParallel() },
+	)
 	m.attachCoreSubagentControl(run.sessionID, run.runSeq, subagentControl)
 
 	// MCP 工具注入（spec §3）：采集→建连→包桥→注册。全部失败也只是空桥，

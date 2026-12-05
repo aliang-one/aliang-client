@@ -815,6 +815,20 @@ func TestAgentCoreSubagentParallelContract(t *testing.T) {
 	if got := agentCoreSubagentParallelLimit(newAgentCoreSubagentControlWithLimit(8)); got != agentcore.MaxParallelToolCalls {
 		t.Fatalf("闸=8 时契约应为内核上限 %d（不许高估）, got %d", agentcore.MaxParallelToolCalls, got)
 	}
+	// SUB-12 设备级总闸:契约读 limit()(配置运行期可改);limit<=0 视为不设限回落
+	// 内核上限;大于内核上限也不许高估。
+	gated := newAgentCoreSubagentControlDeviceGated(newAgentCoreSubagentDeviceGate(), func() int { return 2 })
+	if got := agentCoreSubagentParallelLimit(gated); got != 2 {
+		t.Fatalf("设备闸 limit=2 时契约应为 2, got %d", got)
+	}
+	gated.limit = func() int { return 0 }
+	if got := agentCoreSubagentParallelLimit(gated); got != agentcore.MaxParallelToolCalls {
+		t.Fatalf("设备闸 limit=0 应回落内核上限, got %d", got)
+	}
+	gated.limit = func() int { return 99 }
+	if got := agentCoreSubagentParallelLimit(gated); got != agentcore.MaxParallelToolCalls {
+		t.Fatalf("设备闸 limit=99 时契约应为内核上限（不许高估）, got %d", got)
+	}
 
 	// 机制块：parallelLimit=2 → 「up to 2」；零值 router 回落内核上限。
 	block := agentCoreSubagentMechanismSuffix(&agentCoreSubagentTaskRouter{
