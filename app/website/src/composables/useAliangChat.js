@@ -1088,12 +1088,16 @@ export function subagentDetailToReducerEntry(detail) {
     description: detail.description || null,
     // 缺 finish 行的条目 Go 读侧保持 started；空缺/未知按 started 兜底。
     phase: (typeof detail.status === 'string' && detail.status) ? detail.status : 'started',
-    currentStep: null,
-    lastTool: null,
-    toolUses: 0,
+    // SUB-14:详情读面(AgentVibeSubagent)与实时帧同源,同样带 current_step /
+    // last_tool / tool_uses / status_detail——此前硬写 null/0,面板一打开重拉就把
+    // 已显示的运行步骤清空。
+    currentStep: typeof detail.current_step === 'string' && detail.current_step ? detail.current_step : null,
+    lastTool: typeof detail.last_tool === 'string' && detail.last_tool ? detail.last_tool : null,
+    toolUses: Number.isFinite(detail.tool_uses) ? detail.tool_uses : 0,
     totalTokens: Number.isFinite(detail.total_tokens) ? detail.total_tokens : null,
     durationMs: Number.isFinite(detail.duration_ms) ? detail.duration_ms : null,
     summary: detail.summary || null,
+    statusDetail: typeof detail.status_detail === 'string' && detail.status_detail ? detail.status_detail : null,
     result: detail.result || null,
     startedAt: detail.started_at || null,
     endedAt: detail.ended_at || null,
@@ -1123,11 +1127,29 @@ export function ingestDetailSubagents(store, sessionId, detail) {
     // 已知边界：排队者终态帧在 WS 断窗内丢失时该条目永卡 queued（journal
     // 无行可对账）——接受，会话重开装配仍保留原样，比整包抹掉的当代交付
     // 损伤小一个量级。
+    const live = Array.isArray(store[sid]) ? store[sid] : [];
     const incomingIds = new Set(incoming.map(s => s && s.taskId).filter(Boolean));
-    const carried = (Array.isArray(store[sid]) ? store[sid] : []).filter(
+    const carried = live.filter(
       s => s && s.phase === 'queued' && !incomingIds.has(s.taskId)
     );
-    store[sid] = carried.length ? [...carried, ...incoming] : incoming;
+    // SUB-14:详情重拉不得清空已显示的实时字段——同 task 的详情条目**仍在运行**
+    // (started/progress/queued)且缺 current_step / last_tool / status_detail 时沿用
+    // 本地帧态值,tool_uses 取大者(帧序只进不退,详情计数可能落后一拍);phase 仍以
+    // 详情为准(journal 是真值);终态条目整体以详情为准,不复活旧的「当前步骤」。
+    const liveById = new Map(live.filter(s => s && s.taskId).map(s => [s.taskId, s]));
+    const merged = incoming.map(entry => {
+      const prev = liveById.get(entry.taskId);
+      if (!prev || !['started', 'progress', 'queued'].includes(entry.phase)) return entry;
+      return {
+        ...entry,
+        currentStep: entry.currentStep ?? prev.currentStep ?? null,
+        lastTool: entry.lastTool ?? prev.lastTool ?? null,
+        toolUses: Math.max(Number(entry.toolUses) || 0, Number(prev.toolUses) || 0),
+        statusDetail: entry.statusDetail ?? prev.statusDetail ?? null,
+        startedAt: entry.startedAt ?? prev.startedAt ?? null,
+      };
+    });
+    store[sid] = carried.length ? [...carried, ...merged] : merged;
   }
 }
 

@@ -200,6 +200,7 @@ describe('subagentDetailToReducerEntry（详情 API 蛇形→reducer 驼峰：st
       totalTokens: 1200,
       durationMs: 4200,
       summary: '全部通过',
+      statusDetail: null,
       result: '## 结论\n**全绿**',
       startedAt: '2026-11-07T01:00:00Z',
       endedAt: '2026-11-07T01:00:04Z',
@@ -207,6 +208,24 @@ describe('subagentDetailToReducerEntry（详情 API 蛇形→reducer 驼峰：st
         { tool: 'Bash', summary: 'npm test', isError: false, ts: '2026-11-07T01:00:01Z' },
         { tool: 'Edit', summary: '改文件失败', isError: true, ts: '2026-11-07T01:00:02Z' },
       ],
+    });
+  });
+
+  it('SUB-14:详情的 current_step / last_tool / tool_uses / status_detail 同样映射,不再硬写空值', () => {
+    const entry = subagentDetailToReducerEntry({
+      task_id: 't-live',
+      status: 'progress',
+      current_step: '运行测试',
+      last_tool: 'Bash',
+      tool_uses: 7,
+      status_detail: 'kernel note',
+    });
+    expect(entry).toMatchObject({
+      phase: 'progress',
+      currentStep: '运行测试',
+      lastTool: 'Bash',
+      toolUses: 7,
+      statusDetail: 'kernel note',
     });
   });
 
@@ -271,6 +290,7 @@ describe('refreshSubagentsFromDetail（M1 静默重拉：只消费 subagents[]�
       totalTokens: 900,
       durationMs: 4200,
       summary: '全部通过',
+      statusDetail: null,
       result: '全绿报告',
       startedAt: null,
       endedAt: null,
@@ -337,6 +357,33 @@ describe('ingestDetailSubagents（历史装配内核：openDeviceSession 与重�
     ingestDetailSubagents(store, '', { subagents: [] });
     ingestDetailSubagents(store, 's1', { transcript: [] });
     expect(store.s1).toBe(existing);
+  });
+
+  it('SUB-14:重拉同 task 时详情缺实时字段则沿用本地帧态值,tool_uses 取大者,phase 以详情为准', () => {
+    const { applySubagentEvent } = require('../utils/subagentPanel');
+    const store = {};
+    const started = applySubagentEvent([], { taskId: 't-run', phase: 'started', receivedAt: 1000 });
+    store.s1 = applySubagentEvent(started, {
+      taskId: 't-run', phase: 'progress', currentStep: '运行测试', lastTool: 'Bash', toolUses: 5,
+    });
+    // 详情聚合落后一拍:没有 current_step / last_tool,tool_uses 只有 3
+    ingestDetailSubagents(store, 's1', {
+      subagents: [{ task_id: 't-run', name: 'worker', status: 'started', tool_uses: 3, started_at: '2026-11-07T01:00:00Z' }],
+    });
+    const row = store.s1.find(s => s.taskId === 't-run');
+    expect(row.phase).toBe('started');
+    expect(row.currentStep).toBe('运行测试');
+    expect(row.lastTool).toBe('Bash');
+    expect(row.toolUses).toBe(5);
+    expect(row.startedAt).toBe('2026-11-07T01:00:00Z');
+    // 详情翻终态后整体以详情为准:不复活旧的「当前步骤」。
+    ingestDetailSubagents(store, 's1', {
+      subagents: [{ task_id: 't-run', name: 'worker', status: 'completed', duration_ms: 4200 }],
+    });
+    const done = store.s1.find(s => s.taskId === 't-run');
+    expect(done.phase).toBe('completed');
+    expect(done.currentStep).toBeNull();
+    expect(done.lastTool).toBeNull();
   });
 });
 
