@@ -1953,3 +1953,30 @@ readyState 仍 OPEN」的连接不会被察觉,直到用户下一次动作——
 214 已暂存在 `C:\ProgramData\Aliang\aliang.exe.new`(hash `3437c7bf…`),等并行会话
 把本地 master 同步到 origin/master(或告知可以装)后,按「等 Stopped」流程一次
 换装即可。在那之前 0.196 跑的是不含今日修复的包。
+
+### 9.44 SUB-12——子 agent 并发闸改为设备级总闸（2026-12-05）
+
+P2,S 级。alianggate `ebdb5ffd`,222.1 **v1.1.215-local**(sha `733c67c0…`,两服务
+同时起后 22 秒到 HTTP 绑定,零错误;0.196 仍待并行会话协调,215 的 Windows 包
+未构建——等那边定了再用当时 master 出包)。
+
+**问题**:`newAgentCoreSubagentControlWithLimit(EffectiveAgentCoreSubagentMaxParallel())`
+在每个 agentcore run 装配时各建一份 `sem`——闸只管本回合。同一设备三个会话各派两个
+子任务,全设备同时跑 6 个,是配置上限(默认 2)的 3 倍;上游 429 的结构性防线被跨
+会话绕过。
+
+**改法**:`agentCoreSubagentDeviceGate`——进程级单例,所有 run 的 control 共享;
+`acquire` 每次现读 `limit()`(设置页运行期可改上限,调低后新 acquire 被挡到在跑数
+降下来为止),超限排队等 `release` 的广播;同时听父回合取消与单 stop 两个取消源,
+错误语义与 `acquireRunQueued` 一致。生产装配改 `newAgentCoreSubagentControlDeviceGated`;
+显式上限的测试路径仍走旧 `sem`,二者互斥。
+
+模型可见的「同回合并行上限」契约 `agentCoreSubagentParallelLimit` 同步改为读
+`limit()`(只许低估不许高估的口径不变)。
+
+**退避/熔断/限流不动刀**:这是收紧(跨会话总闸),不是放松;旧闸在 run 内的语义原样。
+
+**测试**:`TestAgentCoreSubagentDeviceGateCapsAcrossRuns`(-race:三 run 共享上限 2,
+第三个排队→补位;运行期 2→1 调低后的挡与放;排队中父取消 / 单停返回对应错误且
+`inUse` 归零不漏槽)、`TestAgentCoreSubagentParallelContract` +3(设备闸 limit=2 /
+0 / 99 的契约口径);services 包 Subagent|Agentcore 全绿,go vet 净。
