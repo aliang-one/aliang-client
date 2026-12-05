@@ -150,10 +150,11 @@ describe('togglePeerMeshLink', () => {
     expect(next.filter((r) => r === 'ip-cidr,0.0.0.0/0,mesh:dev-a')).toHaveLength(1);
   });
 
-  it('切 cloud:删掉该 peer 全部 mesh 规则', () => {
+  it('切 cloud:只删 catch-all,用户手填的精确 mesh 规则保留', () => {
     const rules = ['ip-cidr,0.0.0.0/0,mesh:dev-a', 'ip-cidr,10.0.0.0/8,mesh:dev-a', 'ip-cidr,10.0.0.0/8,mesh:dev-b'];
     const next = togglePeerMeshLink(rules, 'dev-a', 'cloud');
-    expect(next.some((r) => r.includes('mesh:dev-a'))).toBe(false);
+    expect(next).not.toContain('ip-cidr,0.0.0.0/0,mesh:dev-a'); // catch-all 删掉
+    expect(next).toContain('ip-cidr,10.0.0.0/8,mesh:dev-a'); // 精确规则保留
     expect(next).toContain('ip-cidr,10.0.0.0/8,mesh:dev-b'); // dev-b 不受影响
   });
 
