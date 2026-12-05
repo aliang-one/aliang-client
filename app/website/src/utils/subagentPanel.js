@@ -21,6 +21,7 @@ const blankEntry = taskId => ({
   totalTokens: null,
   durationMs: null,
   summary: null,
+  statusDetail: null,
 });
 
 // 数值字段取大者:progress 帧乱序到达时 toolUses 只进不退,防计数回退。
@@ -98,6 +99,7 @@ export function applySubagentEvent(subagents, msg) {
       currentStep: msg.currentStep ?? s.currentStep,
       lastTool: msg.lastTool ?? s.lastTool,
       toolUses: maxOr(s.toolUses, msg.toolUses),
+      statusDetail: pickDefined(s.statusDetail, msg.statusDetail),
       phase: 'progress',
     } : s));
   }
@@ -110,6 +112,9 @@ export function applySubagentEvent(subagents, msg) {
       phase,
       durationMs: pickDefined(s.durationMs, msg.durationMs),
       summary: pickDefined(s.summary, msg.summary),
+      // SUB-16:终态带可读原因(agent 的 status_detail:用户停 / 看门狗 / 回合结束;
+      // 服务端收口时补的 Agent restarted 等)。
+      statusDetail: pickDefined(s.statusDetail, msg.statusDetail),
     } : s));
   }
 

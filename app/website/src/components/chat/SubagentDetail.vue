@@ -45,6 +45,10 @@
           <dt class="inline text-slate-400 dark:text-slate-500">{{ t('chat_subagentTokens') }}：</dt>
           <dd class="inline text-slate-700 dark:text-slate-300">{{ tokensText }}</dd>
         </div>
+        <div v-if="terminalReason" data-testid="chat-subagent-detail-reason" class="col-span-2 min-w-0">
+          <dt class="inline text-slate-400 dark:text-slate-500">{{ t('chat_subagentReason') }}：</dt>
+          <dd class="inline break-words text-slate-700 dark:text-slate-300">{{ terminalReason }}</dd>
+        </div>
         <div v-if="Number(subagent?.toolUses) > 0" data-testid="chat-subagent-detail-tooluses" class="min-w-0">
           <dt class="inline text-slate-400 dark:text-slate-500">{{ t('chat_subagentToolUses') }}：</dt>
           <dd class="inline text-slate-700 dark:text-slate-300">{{ subagent.toolUses }}</dd>
@@ -140,6 +144,15 @@ const description = computed(() => {
 const durationText = computed(() => formatSubagentDuration(props.subagent?.durationMs));
 const tokensText = computed(() => formatSubagentTokens(props.subagent?.totalTokens));
 const tools = computed(() => (Array.isArray(props.subagent?.tools) ? props.subagent.tools : []));
+// SUB-16:终态带简短原因(agent status_detail:用户停 / 看门狗 / 回合结束;
+// 服务端收口补的 Agent restarted 等)。只有终态行显示,运行中的 current_step
+// 已由上方「当前步骤」承载。
+const TERMINAL_PHASES = new Set(['completed', 'failed', 'interrupted']);
+const terminalReason = computed(() => {
+  const s = props.subagent;
+  if (!s || !TERMINAL_PHASES.has(s.phase)) return '';
+  return typeof s.statusDetail === 'string' ? s.statusDetail.trim() : '';
+});
 
 // 报告文本：result 优先，summary 兜底（completed 静默重拉补齐 result 后此
 // computed 随条目引用替换自动刷新——面板按 taskId 换选中对象，不换对象引用）。

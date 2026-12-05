@@ -442,6 +442,9 @@ export default {
   chat_subagentEntryRunning: '{n} running',
   chat_subagentEntryQueued: '{n} queued',
   chat_subagentEntryDone: '{n} done',
+  chat_subagentEntryFailed: '{n} failed',
+  chat_subagentEntryInterrupted: '{n} interrupted',
+  chat_subagentEntryStopping: 'stopping',
   chat_subagentEntryView: 'View details',
   // Subagent panel + detail (Task 8, spec 2026-11-07-subagent-panel §3).
   chat_subagentPanelClose: 'Close',
@@ -456,6 +459,7 @@ export default {
   chat_subagentToolUses: 'Tool uses',
   chat_subagentToolError: 'Failed',
   chat_subagentDuration: 'Duration',
+  chat_subagentReason: 'Reason',
   chat_subagentTokens: 'Tokens',
   chat_subagentTimeline: 'Tool timeline',
   chat_subagentNoTools: 'No tool calls yet',

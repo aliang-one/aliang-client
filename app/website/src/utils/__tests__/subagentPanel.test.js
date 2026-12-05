@@ -108,6 +108,17 @@ describe('applySubagentEvent', () => {
     expect(out[0].phase).toBe('interrupted');
   });
 
+  it('SUB-16:progress / 终态帧的 statusDetail 落到条目上,无载荷时保留旧值', () => {
+    const seeded = [{ taskId: 't1', name: 'r', description: '', phase: 'progress', currentStep: null, lastTool: null, toolUses: 1, totalTokens: null, durationMs: null, summary: null, statusDetail: null }];
+    const progressed = applySubagentEvent(seeded, ev('t1', 'progress', { statusDetail: 'kernel: thinking' }));
+    expect(progressed[0].statusDetail).toBe('kernel: thinking');
+    const out = applySubagentEvent(progressed, ev('t1', 'interrupted', { statusDetail: 'Stopped by user' }));
+    expect(out[0].statusDetail).toBe('Stopped by user');
+    // 终态帧不带 statusDetail 时不清空已写的说明
+    const again = applySubagentEvent(out, ev('t1', 'interrupted'));
+    expect(again[0].statusDetail).toBe('Stopped by user');
+  });
+
   it('终态后迟到 progress 不复活条目(phase 钉死+原引用)', () => {
     for (const terminal of ['completed', 'failed', 'interrupted']) {
       const seeded = [{ taskId: 't1', name: 'r', description: '', phase: terminal, currentStep: null, lastTool: null, toolUses: 5, totalTokens: 800, durationMs: 4321, summary: '定稿摘要' }];

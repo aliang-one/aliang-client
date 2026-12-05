@@ -94,6 +94,7 @@
       <SubagentStatusBar
         v-if="activeIsAgentcore && activeSubagents.length > 0"
         :subagents="activeSubagents"
+        :stopping="activeStopRequested"
         @open="openSubagentPanel"
       />
 
@@ -201,6 +202,7 @@ const {
   activeSessionRunning,
   activeSteerItems,
   activeSubagents,
+  activeStopRequested,
   applySessionSettings,
   applySlash,
   cancelRecall,

@@ -440,6 +440,9 @@ export default {
   chat_subagentEntryRunning: '{n} 运行中',
   chat_subagentEntryQueued: '{n} 排队中',
   chat_subagentEntryDone: '{n} 已完成',
+  chat_subagentEntryFailed: '{n} 失败',
+  chat_subagentEntryInterrupted: '{n} 中断',
+  chat_subagentEntryStopping: '停止中',
   chat_subagentEntryView: '查看详情',
   // 子agent面板与详情（Task 8, spec 2026-11-07-subagent-panel §三），与 en.js
   // 成对维护（i18n.test.js 守键集）。
@@ -455,6 +458,7 @@ export default {
   chat_subagentToolUses: '工具次数',
   chat_subagentToolError: '执行失败',
   chat_subagentDuration: '耗时',
+  chat_subagentReason: '原因',
   chat_subagentTokens: 'Token',
   chat_subagentTimeline: '工具时间线',
   chat_subagentNoTools: '暂无工具调用',

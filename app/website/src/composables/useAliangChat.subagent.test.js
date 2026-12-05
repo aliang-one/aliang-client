@@ -39,6 +39,7 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       total_tokens: 1200,
       duration_ms: 3200,
       summary: '全绿',
+      status_detail: 'Stopped by user',
     }));
     expect(msg).toEqual({
       taskId: 't1',
@@ -51,6 +52,7 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       totalTokens: 1200,
       durationMs: 3200,
       summary: '全绿',
+      statusDetail: 'Stopped by user',
     });
   });
 

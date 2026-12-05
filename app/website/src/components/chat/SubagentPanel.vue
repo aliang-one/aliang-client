@@ -131,6 +131,13 @@ function rowToneClass(s) {
 
 function rowDescription(s) {
   const d = s?.description;
+  // SUB-16:终态行优先显示收口原因(为什么结束比任务描述更可扫),没有原因
+  // 回落任务描述;运行中行仍显示任务描述。
+  const phase = subagentPhaseMeta(s?.phase).tone;
+  if ((phase === 'done' || phase === 'failed' || phase === 'interrupted') &&
+      typeof s?.statusDetail === 'string' && s.statusDetail.trim()) {
+    return s.statusDetail.trim();
+  }
   return typeof d === 'string' && d ? d : '';
 }
 

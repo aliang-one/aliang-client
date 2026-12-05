@@ -371,6 +371,7 @@ export function beginRunWindow(conv, ts, { ownPending = false, turnMessageId = '
   if (!conv) return null;
   conv.runActive = true;
   conv.running = true;
+  conv.stopRequested = false;
   conv.runningTurnMessageId = turnMessageId || '';
   if (!ownPending) {
     const msgs = Array.isArray(conv.messages) ? conv.messages : [];
@@ -409,6 +410,8 @@ export function endRunWindow(conv) {
   }
   conv.runActive = false;
   conv.running = false;
+  // SUB-16:「停止中」是过程态,随终态关窗一并清掉(停止已落地或被终态取代)。
+  conv.stopRequested = false;
   // 回合归属跟踪随窗口关闭清零（与 beginRunWindow 置位对称）——残留的旧
   // turn id 会让下一回合的 ai.error 归属守卫误判成 mismatch。
   conv.runningTurnMessageId = '';
@@ -937,6 +940,7 @@ export function subagentFrameToReducerMsg(e) {
     totalTokens: e.total_tokens ?? null,
     durationMs: e.duration_ms ?? null,
     summary: e.summary ?? null,
+    statusDetail: e.status_detail ?? null,
   };
 }
 
@@ -1640,6 +1644,9 @@ export function useAliangChat() {
   });
   // 入口条「有无活动子agent」谓词（Task 7 渲染开关），reducer 同源实现。
   const activeHasRunningSubagents = computed(() => hasActiveSubagents(activeSubagents.value));
+  // SUB-16「停止中」：用户已点停止、终态还没到的窗口（stopRun 置位，终态关窗
+  // 清零）。入口条据此把「运行中」改写成「停止中」。
+  const activeStopRequested = computed(() => activeConversation.value?.stopRequested === true);
 
   // 「正在看该子agent详情」判定（spec M1 的 hook）：面板打开且选中某条目时才
   // 允许终态帧触发详情静默重拉。Task 8 面板选中态的落点（先声明占位 ref，
@@ -3976,6 +3983,8 @@ export function useAliangChat() {
       await ensureAISocket();
       const ok = sendAI({ type: 'ai.stop', session_id: target });
       if (!ok) throw new Error('socket-closed');
+      // SUB-16:停止帧已发出即显示「停止中」(已受理),终态关窗时清零。
+      if (conv && conv.id === activeId.value) conv.stopRequested = true;
     } catch (_) {
       // 既有错误呈现口径：设置条内联错误（socket 不可用时不静默；下次发送自清）。
       // !createError.value 防覆盖：帧路由（ai.error 等）已落的错误不被兜底文案
@@ -5098,6 +5107,7 @@ export function useAliangChat() {
     subagentsBySession,
     activeSubagents,
     activeHasRunningSubagents,
+    activeStopRequested,
     subagentWatchingTaskId,
     refetchSubagentsForSession,
     // 会话诊断（spec 2026-11-26-chat-info-drawer）：信息抽屉实时（progress

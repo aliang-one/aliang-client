@@ -339,6 +339,13 @@ func (r *agentAISubagentRegistry) finish(id, phase, summary string, now time.Tim
 }
 
 func (r *agentAISubagentRegistry) finalize(now time.Time) []agentAISubagent {
+	return r.finalizeWithDetail(now, "")
+}
+
+// finalizeWithDetail 同 finalize,但给被收尾翻 interrupted 的行补一条可读的
+// status_detail(SUB-16:终态要带简短原因,手机/网页详情行直接显示)。已有
+// status_detail 的行不覆盖(内核自己写了更具体的说明时保留)。
+func (r *agentAISubagentRegistry) finalizeWithDetail(now time.Time, detail string) []agentAISubagent {
 	if r == nil {
 		return nil
 	}
@@ -360,6 +367,9 @@ func (r *agentAISubagentRegistry) finalize(now time.Time) []agentAISubagent {
 			continue
 		}
 		record.Status = "interrupted"
+		if record.StatusDetail == "" && detail != "" {
+			record.StatusDetail = detail
+		}
 		record.EndedAt = now
 		r.byToolUseID[id] = record
 		out = append(out, record)
@@ -771,7 +781,8 @@ func synthesizeTerminalSubagent(run agentAIRun, taskID, toolUseID, phase string)
 // records flip), so calling it on paths that may not have subagents at all is
 // free.
 func finalizeRunSubagents(run agentAIRun, writeJSON agentTerminalWriter) {
-	for _, record := range run.subagents.finalize(time.Now()) {
+	detail := subagentInterruptStatusDetail(run)
+	for _, record := range run.subagents.finalizeWithDetail(time.Now(), detail) {
 		run.activity.endSubagent()
 		_ = writeJSON(agentAISubagentPayload(run.sessionID, record))
 	}
@@ -781,6 +792,27 @@ func finalizeRunSubagents(run agentAIRun, writeJSON agentTerminalWriter) {
 	for _, record := range run.subagents.drainUnsentTerminals() {
 		_ = writeJSON(agentAISubagentPayload(run.sessionID, record))
 	}
+}
+
+// subagentInterruptStatusDetail 把回合的死因翻成子 agent 行的可读原因
+// (SUB-16)。词表与 agentAIRunStoppedStatus 同源;没有 kill reason 说明是回合
+// 自然结束(或 done/error 先到)——还活着的子 agent 按「回合已结束」收口。
+func subagentInterruptStatusDetail(run agentAIRun) string {
+	switch run.activity.killReasonOr("") {
+	case "user_stop":
+		return "Stopped by user"
+	case "idle_timeout":
+		return fmt.Sprintf("Stopped: no output for %s", agentAIIdleWindow)
+	case "no_progress":
+		return fmt.Sprintf("Stopped: no meaningful progress for %s", agentAINoProgressWindow)
+	case "tool_wait_timeout":
+		return "Stopped: tool wait timed out"
+	case "subagent_wait_timeout":
+		return "Stopped: subagent wait timed out"
+	case "hard_ceiling":
+		return "Stopped: engine-active time limit"
+	}
+	return "Turn ended"
 }
 
 // subagentTailSummary extracts a display summary from the tail of a subagent
