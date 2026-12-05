@@ -1922,3 +1922,34 @@ go vet 净;services 包 Approval|Policy|Run 相关全绿。
 的 56433,而脚本先起核心、`sleep 25` 再起 agent,核心按 500ms→2s 退避重试 13 次
 把这 25 秒等满了。正常开机两个 unit 同时起,没这段空窗。**222.1 换装脚本应改为
 同时 `systemctl start aliang.service aliang-agent.service`**,不要在中间插 sleep。
+
+### 9.43 快赢 #8——网页空闲连接周期存活探测（2026-12-05）
+
+SYNC-13「连接已死要 25–50 秒才发现」的网页侧。alianggate `84638e70`,222.1 真机
+**v1.1.214-local**(sha `a43b4035…`,仪表盘 `main-DbKf4C3H.js`)。
+
+**前半句「减少网页逐帧日志」**:已在 11-26 做过——两条逐帧 `console.log` 门在
+`globalThis.__CHAT_DEBUG__` 后面,默认静默。本条只剩补探测。
+
+**问题**:网页的 `probeAISocket`(presence.ping,4s 无 pong 判死)只在
+`ensureAISocket()`(用户发消息 / 恢复路径)时才发。页面空闲时一条「死但
+readyState 仍 OPEN」的连接不会被察觉,直到用户下一次动作——用户盯着看流式输出
+时只会看到它停住。
+
+**改法**:每 10s 检查,socket OPEN 且 ≥20s 无任何帧 → 复用既有 `probeAISocket`:
+`recoverFromSilence` → onclose 的既有重连预算与退避。不新增任何重连路径,退避/
+熔断/限流不动;流式期间帧本身就是活性信号,不探;presence 不支持时探针自身是
+空操作。死而未闭的 socket 最多 ~24s(20s 空闲 + 4s 超时)察觉。判定抽成纯谓词
+`shouldIdleProbeAiSocket`;定时器在 onUnmounted 与 disposeChat 双清。
+
+**测试**:`useAliangChat.liveness` +2(阈值/非 OPEN/dispose;idleMs 非有限数不探,
+刚挂载不会一上来就打 ping);前端 140 文件 1677 绿。
+
+**0.196 未装 214——并行会话冲突,需协调**:22:31 我装 213 后核验过(hash `ff0a6b28…`);
+22:45 再装 214 时复制 0 个文件,装机文件已变成 `f1701f06…`、仪表盘
+`main-DLltFiYq.js`——不是我的任何构建。核对主仓工作树:本地 master 停在 15:55 的
+`4a5b1c25`,**不含今天推到 origin/master 的 37 个提交**(SUB-14/15/16、快赢 #4/#8
+等),并行会话用它构建并装到了 0.196,正在那台机器上测试。**我没有再强盖**:
+214 已暂存在 `C:\ProgramData\Aliang\aliang.exe.new`(hash `3437c7bf…`),等并行会话
+把本地 master 同步到 origin/master(或告知可以装)后,按「等 Stopped」流程一次
+换装即可。在那之前 0.196 跑的是不含今日修复的包。
