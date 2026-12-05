@@ -155,13 +155,12 @@ func (m *agentAIManager) runUserMessage(session *agentAISession, runID, messageI
 		return nil
 	}
 
-	// Best-effort sync of the device approval policy before the run starts, so a
-	// just-changed policy (or a fresh process with only the built-in default)
-	// picks up the current rules. Never blocks beyond a short timeout or errors
-	// the turn; failures keep the cached/built-in policy.
-	if svc := m.approvalService(); svc != nil {
-		svc.ensurePolicyBeforeRun(ctx, session.projectPath)
-	}
+	// Best-effort sync of the device approval policy for the run (快赢 #4 /
+	// SYNC-07):此前在读循环里同步等 ≤3s,期间连点停止都要排队。改后台刷新:
+	// 回合用缓存/内置策略立即起跑,刷新落地后对本回合后续审批即时生效(审批钩子
+	// 每次决策都读当前生效策略)。失效/降级语义不变:每路径节流、拉取失败保留
+	// 缓存、内置兜底。
+	m.kickPolicySyncBeforeRun(ctx, session.projectPath)
 	run.guard = m.attachRunGuard(run, emitter.emit)
 	m.startAIWatchdog(ctx, activity, cancel)
 	m.mu.Lock()

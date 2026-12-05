@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -915,6 +916,58 @@ func TestEnsurePolicySkipsWhenNoUserAuthorization(t *testing.T) {
 	svc.ensurePolicyBeforeRun(context.Background(), "/proj/p")
 	if hashHits != 0 {
 		t.Fatalf("should not hit server without user authorization, got %d", hashHits)
+	}
+}
+
+// 快赢 #4(SYNC-07):开跑前的策略同步改后台刷新——不阻塞调用方(读循环里点停止
+// 不再排队);调用方 ctx 立刻取消也不打断刷新(独立 ctx);刷新落地后策略更新,
+// 对本回合后续审批即时生效。
+func TestKickPolicySyncBeforeRunDoesNotBlockAndSurvivesCallerCancel(t *testing.T) {
+	setupAgentPolicyTestEnv(t)
+	var hashHits atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/agent/approval-policy/hash"):
+			hashHits.Add(1)
+			<-release // 握住 hash 请求,模拟慢网络
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":3,"hash":"sha256:new"}`))
+		case strings.HasSuffix(r.URL.Path, "/api/agent/approval-policy"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":3,"hash":"sha256:new","scheme":"custom","default_decision":"require_approval","rules":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	config.SetGlobalConfig(&config.Config{Core: &config.CoreConfig{AgentServer: server.URL}})
+
+	svc := NewAgentService()
+	authorizeAgentPolicyTestService(t, svc)
+	m := &agentAIManager{service: svc}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	start := time.Now()
+	done := m.kickPolicySyncBeforeRun(ctx, "/proj/p")
+	cancel() // 回合秒结束:调用方 ctx 立刻取消
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("kickPolicySyncBeforeRun blocked %s, want immediate return", elapsed)
+	}
+
+	// 放行慢请求:刷新必须完成(没有被 caller 的取消打断)、落地新策略并落盘,
+	// 等 goroutine 真正退出再让 cleanup 动缓存目录(否则 race)。
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("policy refresh goroutine did not finish after caller cancel")
+	}
+	if scheme := svc.effectiveApprovalPolicyForPath("/proj/p").Scheme; scheme != "custom" {
+		t.Fatalf("policy refresh did not land after caller cancel; scheme=%s", scheme)
+	}
+	if got := hashHits.Load(); got != 1 {
+		t.Fatalf("hash hits = %d, want 1", got)
 	}
 }
 
