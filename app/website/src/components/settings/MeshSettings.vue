@@ -1107,6 +1107,9 @@ export default {
     successMessage(message) {
       if (message) {
         this.loadMeshStatus();
+        // NET-04 可配:链路切换保存后重拉 diag——traffic 字段是从配置推导的,
+        // 不重拉徽标会停在切换前的状态(catch-all 已落盘但页面仍显示 cloud)。
+        this.loadMeshDiag();
       }
     }
   },
