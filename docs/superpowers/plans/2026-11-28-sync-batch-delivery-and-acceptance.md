@@ -1716,8 +1716,9 @@ NET-06(RN 侧 8–10 人日)。
 ### 9.37 RUN-01 服务端片 + RUN-02 + RUN-06 落地并上线（2026-12-05）
 
 PhoneServer 并行会话已空闲(工作树净、`origin/main...HEAD` 0/0),按规矩看过
-git status 后动手。main 推到 `c86e2e1`,tag **v1.0.113**(v1.0.112 指向未部署的
-中间提交 `6839f56`)。
+git status 后动手。main 推到 `da75b16`,线上 **v1.0.114**(v1.0.112 指向未部署的
+中间提交 `6839f56`;v1.0.113 = `c5da123` 先上了一轮,SUB-06 补上后 v1.0.114 =
+`8371587` 跟上)。
 
 **RUN-01 服务端片**(`6839f56`)——agent 侧第二片(83073c04)的对端
 
@@ -1736,6 +1737,11 @@ running,之后还被标成「Session completed」,要等 stale sweeper 600s。
 **RUN-02**(`c5da123`):重启上报收口的 run 同样过终态审批 settle(legacy 路径
 此前跳过 `resolveTerminalRunApprovals`),旧审批卡即时失效,不等 24h TTL。
 
+**SUB-06**(`8371587`,P0,「并入 RUN-01」):重启上报走 `finalizeTurnActivity`,
+started/progress/queued 的子 agent 行同步翻 interrupted 并落库推帧;原因改传
+`agent_restarted`,手机上显示「Agent restarted」而不是裸的 interrupted。已收敛的
+run 再收到上报不重复写事件(重复终态只结算一次)。
+
 **RUN-06**(`6839f56`,D7 已确认)
 
 - 「有效进展」判据 `isEffectiveRunProgressFrame` 与 agent 侧 `markProgress` 对齐:
@@ -1747,21 +1753,28 @@ running,之后还被标成「Session completed」,要等 stale sweeper 600s。
   `ALIANG_AI_NO_PROGRESS_WINDOW`)内有进展继续跑,没有才 overrun;事件文案与审计
   (`progress_grace_ms`、`last_progress_at`)同步。
 
-**测试**:server 全量 414 文件 3640 用例绿(新增 8 个:重启上报立即收敛 / 已收敛
-不重复 / 审批 settle / 宽限内有进展继续跑 / 宽限内无进展 overrun / 判据真值表 ×2 /
-beginAiRun 重置),tsc 净。
+**测试**:server 全量 414 文件 3641 用例绿(新增 9 个:重启上报立即收敛 / 已收敛
+不重复 / 审批 settle / 子 agent 行翻 interrupted / 宽限内有进展继续跑 / 宽限内
+无进展 overrun / 判据真值表 ×2 / beginAiRun 重置),tsc 净。
 
-**部署与冒烟**:镜像 `aliang-20261205-run01run06-c5da123`(digest `17ca71eb…`,
-全新 tag 防止命中旧缓存)推 register → `nursor/aliang-phone-agent-server`
-update_image → rollout 1/1 ready,新 pod `f497b85f7-btbgd`。pod 内 grep 命中
-`agentRestartInterrupt`×5、`lastProgressAt`×2;`/health` ok;4 台 agent 6 秒内回连。
-锚点同步提交 `c86e2e1`。
+**部署与冒烟**:两轮都是新 tag(防 IfNotPresent 命中旧缓存)→ register →
+`nursor/aliang-phone-agent-server` update_image → rollout 1/1 ready:
+- v1.0.113 `aliang-20261205-run01run06-c5da123`(digest `17ca71eb…`),pod
+  `f497b85f7-btbgd`,grep 命中 `agentRestartInterrupt`×5、`lastProgressAt`×2,
+  `/health` ok,4 台 agent 6 秒内回连;锚点 `c86e2e1`。
+- v1.0.114 `aliang-20261205-run01run06-8371587`(digest `27a28aaf…`),pod
+  `649c6cd4bf-vnjqg`,grep 命中 `agent_restarted`×1,`/health` ok;锚点 `da75b16`。
 
 **观察项(非本批引入)**:启动后 12:21:20–26 有一簇 `[postgres] lock timeout`,
 与 1500 会话首轮 flush(`dt=15420ms`)和 4 台 agent hello 并发重叠;12:21:27 后
 flush 41–133ms 零错误。每次部署都会走这条启动路径,值得单列看 flush 批量化。
+第二轮上线(v1.0.114)时同一现象更明显:flush `dt=17778ms`、hello 最慢 1729ms,
+0.196(dev-6480)没赶上 15 秒重连宽限被短暂标 offline,5 秒后 hello 到达并
+`registered_ack`,随后 API 全 200,已完全恢复——但「启动期大 flush 拖慢 hello」
+会把部署窗口内的设备误标离线,与上面的 lock timeout 是同一个根因,建议一起看。
 
 **RUN 板块终态**:RUN-01 ✓(三片:正常退出收尾 / 崩溃持久化+上报 83073c04 /
 服务端即时收口 6839f56)、RUN-02 ✓(代码路径,RUN-01 真机验收时一并验)、RUN-03 ✓、
 RUN-06 ✓、RUN-11 ✓。余:RUN-04/05/09(依赖 RUN-01 的续跑与前端)、RUN-07(需先约定
 审批操作集)、RUN-08(7.5 人日)、RUN-10(P2)、RUN-12(真机观察)。
+SUB-06 ✓(服务端收口;两端展示随 RN/网页)。
