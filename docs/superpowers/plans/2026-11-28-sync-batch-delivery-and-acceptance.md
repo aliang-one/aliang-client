@@ -1614,4 +1614,26 @@ stale 超时才被扫。RUN-01 验收要求「agent 恢复可用后 60 秒内,�
 **真机验证待做**:需要有在途回合时停 agent,看日志
 `finalized_inflight_runs count=N`。当前改动在无在途回合时零影响(不打印、
 不延迟退出),204 已装机运行正常。
+
+### 9.33 RUN-01 剩余工作量定位（2026-12-05）
+
+两台真机统一 **v1.1.204-local**,master 推到 `6e1cc265`。
+
+**崩溃路径的缺口在服务端**:PhoneServer 只有 stale-run sweeper
+(`ALIANG_AI_STALE_RUN_TIMEOUT_MS` 默认 600s),没有 agent 重连时的即时
+清理——agent 崩溃后 run 要等 10 分钟才被标记中断,RUN-01 要求 60 秒内。
+
+**完整解需要三件事**:
+1. agent 侧持久化在途回合(run 开始写、结束删,重启后读)——约 1 人日;
+2. agent 重连时上报「这些 run 中断了」——需要新协议事件或复用
+   `ai.status`,约 0.5 人日 + 契约测试更新;
+3. PhoneServer 侧识别同 device 的新连接并即时清理旧 run——约 1 人日,
+   **该仓有并行会话在动,需协调**。
+
+前两件可以独立做,第三件跨仓。建议等 PhoneServer 并行会话空闲时一起做。
+
+**其他待拍板项**(不变):
+- RUN-06「有效进展」判据
+- DEBT-03 SSH 入口解耦的安全边界
+- NET-04 可配的策略模型
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
