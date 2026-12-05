@@ -1813,3 +1813,44 @@ SUB-06 ✓(服务端收口;两端展示随 RN/网页)。
 
 **测试**:store-state +2(首轮只写 normalize 过的行 / 心跳-only 不重写设备行),
 server 全量 414 文件 3643 绿,tsc 净。
+
+### 9.39 SUB-16——子 agent 终态按词分开计、带简短原因,停止过程可见（2026-12-05）
+
+P0 正确性项。alianggate `e5c1644f`,两台真机 **v1.1.210-local**(222.1 sha
+`32f1c3b4…` / 0.196 `49270081…`),master 已推。
+
+**网页(入口条 / 面板 / 详情)**
+
+- `SubagentStatusBar` 此前把 completed/failed/interrupted 统称「已完成 N」——
+  失败和中断在入口条上被算成完成。改为完成 / 失败 / 中断三个计数分开显示
+  (zh/en 各加文案,aria 标签同口径);
+- 停止已受理(`stopRun` 发出 `ai.stop`)且仍有运行中条目 → 入口条显示「停止中」,
+  终态关窗(`endRunWindow`)清零,新回合开窗对称重置;
+- reducer / 帧映射带 `statusDetail`(`status_detail`);终态行在详情显示「原因」,
+  列表行终态时优先显示原因(为什么结束比任务描述更可扫);
+- 测试:状态条 +2、reducer +1、帧映射断言补字段;前端 139 文件 1670 绿。
+
+**agent(Go)**
+
+- `finalizeRunSubagents` 给被收尾翻 interrupted 的子 agent 行补可读
+  `status_detail`,按 kill reason:用户停 / 无输出 / 无有效进展 / 工具等待超时 /
+  子 agent 等待超时 / 引擎活跃上限,自然结束 → `Turn ended`;内核已写的说明不
+  覆盖(registry 新增 `finalizeWithDetail`,`finalize` 委托);
+- 手机侧 `status_detail` 是 wire 白名单既有字段直接显示,无需改 RN——这是
+  不加新相位(cancelled/stopping 会撞三处白名单)的原因;
+- 测试:`TestFinalizeRunSubagentsCarriesStatusDetail`(用户停 / 看门狗 / 自然 /
+  保留内核文案);go vet 净,services 包 Subagent/Watchdog/Finalize 相关全绿。
+
+**装机**:222.1 常规流程;0.196 第一次 `copy` 报「已复制 0 个文件」(taskkill 后
+文件句柄未释放,服务用旧包重启),补 3 秒等待再复制后成功。**下次 0.196 换装:
+taskkill → timeout 3 → copy**,否则会静默跑旧包。
+
+**验收对照**:「成功、失败、取消和中断分别显示与汇总」✓(取消在本协议里以
+interrupted + 原因「Stopped by user」表达);「已受理的停止 1 秒内显示停止中」✓
+(点击即置位,不依赖回帧);「最终状态有简短原因」✓(agent 四类 + 服务端收口补
+Agent restarted);「停止失败时仍在跑的任务保持运行状态」——停止失败没有专门
+的失败回帧,`stopRequested` 会在下一次终态关窗时清掉,不会把仍在跑的任务画成
+已停;单停(SUB-03)网页入口未做,本条的「停止」指整回合停止。
+
+**SUB 板块状态**:SUB-06 ✓(9.37)、SUB-16 ✓。其余 SUB-01/02/03/04/05/07~15/17~20
+仍待做,主体在 PhoneServer 帧型 / RN / 网页三端。
