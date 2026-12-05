@@ -533,6 +533,9 @@ func (s *AgentService) runRemoteAgentSession(conn *websocket.Conn, accounts ...s
 	// 在飞 run 的会话若不在册就会静默失联。按本机活跃 run 权威补订；门关着
 	// 也没关系，订阅集在内存里，门开后扇出照常投递。
 	s.ai.resubscribeRemoteAISessionsForActiveRuns()
+	// RUN-01:上报上一进程遗留的在途回合(崩溃/被杀路径)。只报一次——
+	// takePendingInterruptedRuns 取后清空,重连不重复。
+	s.ai.reportInterruptedRuns(writeJSON)
 
 	// Read liveness: enforce a read deadline that is refreshed by inbound pongs
 	// (and any application message). If the peer goes silent the deadline fires

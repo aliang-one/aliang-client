@@ -1,0 +1,177 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"aliang.one/nursorgate/common/logger"
+)
+
+// inflightRun 一条在途回合的持久化记录(RUN-01 崩溃路径)。
+//
+// 写入时机:attachRunGuard 挂载成功(run 起跑);删除时机:markDone(正常
+// 完成)或 forceFinalize(判死)。agent 崩溃/被杀时记录留在盘上,下次启动
+// 读入——这些 run 的执行者已经不在,必须标记中断,否则服务端侧要等
+// stale 超时(10 分钟)才收敛,而 RUN-01 要求 60 秒内。
+type inflightRun struct {
+	SessionID string    `json:"session_id"`
+	RunID     string    `json:"run_id"`
+	RunSeq    int       `json:"run_seq"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+const inflightRunsFilename = "inflight_runs.json"
+
+var (
+	inflightMu    sync.Mutex
+	inflightRuns  = map[string]inflightRun{} // key=sessionID+"/"+runID
+	inflightOnce  sync.Once
+	inflightPath  string
+	pendingReport []inflightRun // 启动时读入的上一进程遗留,WS 首连后上报
+)
+
+// inflightKey 一条记录的唯一键(同 session 可能多回合,runID 区分)。
+func inflightKey(sessionID, runID string) string {
+	return sessionID + "/" + runID
+}
+
+// initInflightStore 解析路径并读入上一进程遗留的在途回合(幂等)。
+// 读入的记录进 pendingReport,待 WS 首次连上后上报中断。
+func initInflightStore() {
+	inflightOnce.Do(func() {
+		if inflightPath != "" {
+			return // 测试已注入路径,不覆盖
+		}
+		path, err := agentInflightRunsPath()
+		if err != nil {
+			logger.Warn(fmt.Sprintf("[ai.inflight] path_resolve_failed err=%v", err))
+			return
+		}
+		inflightPath = path
+		loaded := loadInflightRuns(path)
+		if len(loaded) > 0 {
+			inflightMu.Lock()
+			pendingReport = loaded
+			inflightMu.Unlock()
+			logger.Info(fmt.Sprintf("[ai.inflight] recovered_from_previous_process count=%d", len(loaded)))
+		}
+	})
+}
+
+// agentInflightRunsPath 在途回合记录文件路径(与 agent_state.json 同目录)。
+func agentInflightRunsPath() (string, error) {
+	statePath, err := agentStatePath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(statePath), inflightRunsFilename), nil
+}
+
+// loadInflightRuns 读盘。文件缺失=无遗留(空);解析失败按无遗留处理并
+// 保留原文件(排障),不阻断启动。
+func loadInflightRuns(path string) []inflightRun {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var runs []inflightRun
+	if err := json.Unmarshal(raw, &runs); err != nil {
+		logger.Warn(fmt.Sprintf("[ai.inflight] parse_failed path=%s err=%v", path, err))
+		return nil
+	}
+	return runs
+}
+
+// addInflightRun run 起跑后登记。调用方不得持 m.mu(文件 IO 在锁外)。
+func addInflightRun(run inflightRun) {
+	if run.SessionID == "" || run.RunID == "" {
+		return
+	}
+	initInflightStore()
+	inflightMu.Lock()
+	inflightRuns[inflightKey(run.SessionID, run.RunID)] = run
+	inflightMu.Unlock()
+	persistInflightRuns()
+}
+
+// removeInflightRun run 终态后注销(正常完成与判死同一路径)。
+func removeInflightRun(sessionID, runID string) {
+	if sessionID == "" || runID == "" {
+		return
+	}
+	inflightMu.Lock()
+	delete(inflightRuns, inflightKey(sessionID, runID))
+	inflightMu.Unlock()
+	persistInflightRuns()
+}
+
+// persistInflightRuns 原子写(tmp+rename)。空表写 "[]" 而非删文件——
+// 删文件会让"上一进程遗留"与"从未有过"不可区分。
+func persistInflightRuns() {
+	if inflightPath == "" {
+		return
+	}
+	inflightMu.Lock()
+	runs := make([]inflightRun, 0, len(inflightRuns))
+	for _, r := range inflightRuns {
+		runs = append(runs, r)
+	}
+	inflightMu.Unlock()
+	data, err := json.MarshalIndent(runs, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(inflightPath), 0o700); err != nil {
+		logger.Warn(fmt.Sprintf("[ai.inflight] mkdir_failed err=%v", err))
+		return
+	}
+	tmp := inflightPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		logger.Warn(fmt.Sprintf("[ai.inflight] write_failed err=%v", err))
+		return
+	}
+	if err := os.Rename(tmp, inflightPath); err != nil {
+		logger.Warn(fmt.Sprintf("[ai.inflight] rename_failed err=%v", err))
+		_ = os.Remove(tmp)
+	}
+}
+
+// takePendingInterruptedRuns 取出启动时恢复的遗留回合(取后清空,只报一次)。
+// WS 每次重连都会调本函数,第二次起返回空。
+func takePendingInterruptedRuns() []inflightRun {
+	inflightMu.Lock()
+	defer inflightMu.Unlock()
+	runs := pendingReport
+	pendingReport = nil
+	return runs
+}
+
+// reportInterruptedRuns WS 建立后上报上一进程遗留的在途回合(RUN-01)。
+// 只报一次(take 后清空),重连不重复。status=interrupted 让服务端把对应
+// run 从 running 收敛;服务端暂不识别该状态时忽略,不影响连接。
+func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
+	if m == nil || write == nil {
+		return
+	}
+	runs := takePendingInterruptedRuns()
+	for _, run := range runs {
+		payload := map[string]interface{}{
+			"type":       "ai.status",
+			"session_id": run.SessionID,
+			"run_id":     run.RunID,
+			"status":     "interrupted",
+			"reason":     "agent_restart",
+		}
+		if err := write(payload); err != nil {
+			logger.Warn(fmt.Sprintf("[ai.inflight] report_failed session=%s run=%s err=%v",
+				run.SessionID, run.RunID, err))
+		}
+	}
+	if len(runs) > 0 {
+		logger.Info(fmt.Sprintf("[ai.inflight] reported_interrupted count=%d", len(runs)))
+	}
+}

@@ -119,6 +119,14 @@ func (m *agentAIManager) attachRunGuard(run agentAIRun, emit agentTerminalWriter
 	// 判死撤销不能把它当成「本回合钉入」误删。
 	guard.bindingAtStart = strings.TrimSpace(m.bindings[run.sessionID].NativeSessionID)
 	m.mu.Unlock()
+	// RUN-01:登记在途回合(锁外,文件 IO)。崩溃/被杀时记录留盘,下次启动
+	// 读入并上报中断——否则服务端要等 stale 超时(10 分钟)才收敛。
+	addInflightRun(inflightRun{
+		SessionID: run.sessionID,
+		RunID:     run.runID,
+		RunSeq:    run.runSeq,
+		StartedAt: time.Now(),
+	})
 	return guard
 }
 
@@ -163,7 +171,10 @@ func (g *agentAIRunGuard) markDone() {
 	if g == nil {
 		return
 	}
-	g.doneOnce.Do(func() { close(g.done) })
+	g.doneOnce.Do(func() {
+		close(g.done)
+		removeInflightRun(g.sessionID, g.runID)
+	})
 }
 
 // kill 是唯一的判死入口：记录原因 → 打日志 → cancel → 起强拆宽限。
@@ -264,6 +275,7 @@ func (g *agentAIRunGuard) forceFinalize(reason string) {
 		return
 	}
 	g.finalizeOnce.Do(func() {
+		removeInflightRun(g.sessionID, g.runID)
 		// 兜底诊断用覆盖写：先因优先的 setKillReason 在这里会拒绝落账，而
 		// forceFinalize 的结论（宽限期内 run 没能自然返回）就是此刻的死因。
 		g.activity.forceSetKillReason(reason)
