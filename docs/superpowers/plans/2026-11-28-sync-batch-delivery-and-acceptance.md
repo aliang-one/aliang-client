@@ -1778,3 +1778,38 @@ flush 41–133ms 零错误。每次部署都会走这条启动路径,值得单�
 RUN-06 ✓、RUN-11 ✓。余:RUN-04/05/09(依赖 RUN-01 的续跑与前端)、RUN-07(需先约定
 审批操作集)、RUN-08(7.5 人日)、RUN-10(P2)、RUN-12(真机观察)。
 SUB-06 ✓(服务端收口;两端展示随 RN/网页)。
+
+### 9.38 启动期首轮 flush 指纹预填——部署窗口的 lock timeout 与设备误标离线（2026-12-05）
+
+§9.37 的观察项立项修掉。PhoneServer `3055542`,线上 **v1.0.115**,锚点 `723347d`。
+
+**根因**:指纹表启动为空,`loadFullState` 读出的 1500 会话 + 4030 审批全部判脏,
+首轮 flush 是一个 15~18 秒的单事务(单连接单事务是 11-28 连接池事故后的正确
+形态,本身没问题),事务期间锁住这些行;agent hello 的 `persistAiSessionCritical`
+撞行锁 → `[postgres] lock timeout` 一簇;hello 最慢 1729ms → 设备错过 15 秒重连
+宽限被误标 offline(v1.0.114 上线时 0.196 实发)。
+
+**修法**:`primeFingerprintsFromLoadedState`——`loadFullState()` 返回后、任何 boot
+变更之前,按 flush 尾部 `updateFingerprints` 的同一口径预填各表指纹(devices 用
+`deviceFingerprint`、aiSessions 用 `aiSessionFingerprint`、serverSettings 用
+`shallowFingerprint`)。boot 期间的归一化 / 导入会话窄化 / 回连产生真实 diff 才进
+首轮;未变的行跳过。设备已不再被强制翻 offline,`devices.set` 浅拷贝指纹相同。
+
+**顺带修的既有 bug**:devices 的 diff 用 `deviceFingerprint`(剔除 lastSeenAt/load
+等心跳字段),但 flush 后 `updateFingerprints` 漏传该函数,存的是含心跳字段的浅
+指纹——两边永远不等,19 台设备每轮 flush 都被判脏重写,与 10-15 那次设备指纹优化
+的初衷相反。
+
+**实测(线上 v1.0.115 启动日志)**:
+
+| | v1.0.114 | v1.0.115 |
+|---|---|---|
+| 首轮 flush | `dt=17778ms sessions=1500 approvals=4030` | `dt=139ms sessions=32` |
+| lock timeout | 12:28:33–35 三条 | 0 |
+| hello 最慢 | 1729ms | 未见 slow 告警 |
+| 重连宽限 | 0.196 被标 offline,5s 后恢复 | 5 台全部宽限内回连(最慢 10.2s) |
+
+后续 flush 只有真实变更(回连/项目更新的 4–44 行),`dt` 25–1623ms。
+
+**测试**:store-state +2(首轮只写 normalize 过的行 / 心跳-only 不重写设备行),
+server 全量 414 文件 3643 绿,tsc 净。
