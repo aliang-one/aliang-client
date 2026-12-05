@@ -39,6 +39,14 @@ func RunForeground(ctx context.Context) error {
 	}
 	<-ctx.Done()
 	logger.Info("[AGENT-BOOT] foreground_runtime stopping")
+	// RUN-01:退出前收尾在途回合,写终态并上报——否则服务端侧的 run 停在
+	// running,要等 stale 超时才被扫。killOnce 保证每回合只结算一次;
+	// 留 2s 窗口让终态帧经 WS 发出(StopLocalServer 会关掉本地 server,
+	// 但 WS 在 agent 进程内,此处先发再关)。
+	if n := services.GetSharedAgentService().ShutdownInflightRuns("agent_shutdown"); n > 0 {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] foreground_runtime finalized_inflight_runs count=%d", n))
+		time.Sleep(2 * time.Second)
+	}
 	return StopLocalServer()
 }
 

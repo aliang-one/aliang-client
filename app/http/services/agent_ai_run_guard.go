@@ -565,3 +565,35 @@ func (m *agentAIManager) scanStaleRuns() {
 		v.guard.kill(v.reason)
 	}
 }
+
+// shutdownInflightRuns agent 进程退出前收尾在途回合(RUN-01「正常退出也有
+// 收尾缺口」):遍历所有挂 guard 的会话逐个 kill,写终态并上报。killOnce
+// 保证每回合只结算一次;已自然结束的会话 guard 为 nil,不受影响。
+// 返回收尾的回合数(0 = 没有在途回合)。
+func (m *agentAIManager) shutdownInflightRuns(reason string) int {
+	if m == nil {
+		return 0
+	}
+	var guards []*agentAIRunGuard
+	m.mu.Lock()
+	for _, session := range m.sessions {
+		if session.guard != nil && session.cancel != nil {
+			guards = append(guards, session.guard)
+		}
+	}
+	m.mu.Unlock()
+	for _, g := range guards {
+		g.kill(reason)
+	}
+	return len(guards)
+}
+
+// ShutdownInflightRuns 导出形态,供 agent 进程退出路径调用(见
+// agentruntime.RunForeground)。reason 进终态错误消息,用稳定标识
+// (如 "agent_shutdown")便于服务端按原因分类。
+func (s *AgentService) ShutdownInflightRuns(reason string) int {
+	if s == nil {
+		return 0
+	}
+	return s.ai.shutdownInflightRuns(reason)
+}
