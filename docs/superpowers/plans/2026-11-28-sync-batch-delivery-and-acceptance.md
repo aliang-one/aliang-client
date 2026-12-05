@@ -1842,8 +1842,12 @@ P0 正确性项。alianggate `e5c1644f`,两台真机 **v1.1.210-local**(222.1 sh
   保留内核文案);go vet 净,services 包 Subagent/Watchdog/Finalize 相关全绿。
 
 **装机**:222.1 常规流程;0.196 第一次 `copy` 报「已复制 0 个文件」(taskkill 后
-文件句柄未释放,服务用旧包重启),补 3 秒等待再复制后成功。**下次 0.196 换装:
-taskkill → timeout 3 → copy**,否则会静默跑旧包。
+文件句柄未释放,服务用旧包重启),补 3 秒等待再复制后成功。
+**0.196 换装的稳妥流程(9.42 再次踩坑后定稿)**:`net stop` → 轮询
+`(Get-Service alianggate).Status -eq 'Stopped'`(≤30s;`net stop` 自己不等核心优雅
+退出完)→ `taskkill /F /IM aliang.exe`(清残留)→ `copy` → `net start` →
+`schtasks /Run /TN AliangUserAgent`。只等固定秒数会在核心退出慢时静默复制 0 个
+文件、用旧包重启。
 
 **验收对照**:「成功、失败、取消和中断分别显示与汇总」✓(取消在本协议里以
 interrupted + 原因「Stopped by user」表达);「已受理的停止 1 秒内显示停止中」✓
@@ -1889,3 +1893,30 @@ Agent restarted);「停止失败时仍在跑的任务保持运行状态」——
 
 SUB-14 的另一半「工具开始 / 审批等待 1 秒内可见、待审批可定位到卡片」依赖
 SYNC-16 的工具开始帧与审批卡定位,仍未做。
+
+### 9.42 快赢 #4——开跑前的审批策略同步改后台刷新（2026-12-05）
+
+SYNC-07「发送到设备开跑」延迟。alianggate `846be205`,两台真机 **v1.1.213-local**。
+
+**问题**:`startRun` 在 agent 读循环里同步调 `ensurePolicyBeforeRun`(hash + 可能的
+全文拉取,共享 3s 超时,每路径节流 60s)。冷路径或节流窗口过后,每回合起跑都等一次
+公网往返;读循环是串行的,期间连 `ai.stop` 都排在后面——「点停止也要等」。
+
+**改法**:`kickPolicySyncBeforeRun` 后台刷新。回合用缓存/内置策略立即起跑;刷新
+落地后对本回合后续审批即时生效(三处审批钩子都在决策时读当前生效策略,不是起跑
+快照)。失效/降级语义不变:每路径节流、拉取失败保留缓存、内置兜底。
+`context.WithoutCancel` 脱离回合 ctx——回合秒结束不会取消在途拉取,否则一次被取消
+的拉取会被 `markPolicyChecked` 记成「已检查」,整个节流窗口不再重试。返回完成通道
+供测试/优雅退出等待刷新(含落盘)结束。
+
+**保护口径核对**(快赢清单要求「审批保护一致后再计入」):现有设计本就容忍 ≤60s
+的策略陈旧(节流窗口),后台刷新增加的陈旧上限是一次拉取往返,同量级;审批决策
+始终基于一份完整的生效策略,退避/熔断/限流未动。
+
+**测试**:`TestKickPolicySyncBeforeRunDoesNotBlockAndSurvivesCallerCancel`(-race 绿;
+首版在策略落地后立刻 cleanup 与后台落盘撞缓存目录报 race,改为等 done 通道);
+go vet 净;services 包 Approval|Policy|Run 相关全绿。
+
+**观察项(非本批引入)**:222.1 近几轮启动从进程起到 HTTP 绑定要 30–50 秒(两次
+「Configuration applied」间隔 25 秒),0.196 约 10 秒;每次部署 222.1 的仪表盘 /
+mesh 都有这段空窗,值得单看启动路径里那 25 秒在等什么。
