@@ -23,6 +23,18 @@ const DEVICE_DETAIL_MAX_PAGES = 5;
 // 默认静默；定位流问题设 globalThis.__CHAT_DEBUG__ = true 后重载页面。
 const CHAT_FRAME_TRACE = typeof globalThis !== 'undefined' && !!globalThis.__CHAT_DEBUG__;
 
+// SYNC-13 / 快赢 #8:空闲连接的周期存活探测。socket OPEN 且 ≥20s 无任何帧才探
+// (流式期间帧本身就是活性信号);presence 不支持时 probeAISocket 自身是空操作。
+// 探测确认已死才走 recoverFromSilence → onclose 的既有重连预算与退避——不新增
+// 任何重连路径,退避/熔断/限流不动。
+export const AI_SOCKET_IDLE_PROBE_MS = 20_000;
+export function shouldIdleProbeAiSocket({ disposed, readyState, idleMs }) {
+  if (disposed) return false;
+  // 1 = WebSocket.OPEN(不直接引用 WebSocket,纯函数可在 node 测试环境运行)
+  if (readyState !== 1) return false;
+  return Number.isFinite(idleMs) && idleMs >= AI_SOCKET_IDLE_PROBE_MS;
+}
+
 // 详情分页拉全（导出纯函数）：openDeviceSession 与草稿↔journal 对账
 // （reconcileDraftWithJournal）同源实现——翻页方向「向更早」（before = 上一页
 // 最旧行的 message_id），每页新行前插保持时间正序；中途页失败降级为已取到
@@ -1598,6 +1610,8 @@ export function useAliangChat() {
   let aiSocket = null;
   let aiSocketPromise = null;
   let probeAISocket;
+  // 最近一次收到任何 AI 帧的时刻(composable 作用域,跨 socket 重建;周期探针用)。
+  let lastAiTrafficAt = -Infinity;
   let clearAISocketProbe;
   // 挂起中建连 Promise 的 settle 句柄（2026-11-20 审计②）：onclose/onopen
   // 之外的出口此前只有构造器 throw——「CONNECTING 即断」时 Promise 永不落定，
@@ -2853,6 +2867,7 @@ export function useAliangChat() {
         }
         if (parsed && parsed.type) {
           lastTrafficAt = now();
+          lastAiTrafficAt = lastTrafficAt;
           clearProbe();
           if (parsed.type === 'presence.ready') {
             presenceSupported = true;
@@ -3185,6 +3200,7 @@ export function useAliangChat() {
   // 倒计时刷新时钟：30s 粒度足够（文案最小单位是分钟级「即将超时」）。
   const nowTick = ref(now());
   let nowTickTimer = null;
+  let aiIdleProbeTimer = null;
   // 断线自愈第二生命线的拆卸句柄（见 recoverChatSocketAfterInterruption）。
   let disposeChatSocketRecovery = null;
 
@@ -5006,6 +5022,16 @@ export function useAliangChat() {
     resubscribeRestoredRuns(); // 后台静默运行对账：恢复的 running 气泡向真值收敛
     // 审批卡 expires_at 倒计时刷新（30s 粒度，见 ChatApprovalCard 的 approvalExpiresLabel）
     nowTickTimer = setInterval(() => { nowTick.value = now(); }, 30000);
+    // SYNC-13 / 快赢 #8:每 10s 看一次,空闲连接死而 readyState 仍 OPEN 时最多
+    // ~24s(20s 空闲 + 4s 探针超时)察觉,不再等用户下一次发消息。
+    aiIdleProbeTimer = setInterval(() => {
+      if (!shouldIdleProbeAiSocket({
+        disposed: chatDisposed,
+        readyState: aiSocket ? aiSocket.readyState : undefined,
+        idleMs: now() - lastAiTrafficAt,
+      })) return;
+      probeAISocket?.();
+    }, 10_000);
     disposeChatSocketRecovery = wireChatSocketRecovery(document, window, recoverChatSocketAfterInterruption);
   });
 
@@ -5014,6 +5040,10 @@ export function useAliangChat() {
   // disposeChat 供 onUnmounted 与未来调用点共用。
   function disposeChat() {
     chatDisposed = true;
+    if (aiIdleProbeTimer) {
+      clearInterval(aiIdleProbeTimer);
+      aiIdleProbeTimer = null;
+    }
     if (aiReconnectTimer) {
       clearTimeout(aiReconnectTimer);
       aiReconnectTimer = null;
@@ -5035,6 +5065,10 @@ export function useAliangChat() {
   }
 
   onUnmounted(() => {
+    if (aiIdleProbeTimer) {
+      clearInterval(aiIdleProbeTimer);
+      aiIdleProbeTimer = null;
+    }
     if (nowTickTimer) {
       clearInterval(nowTickTimer);
       nowTickTimer = null;
