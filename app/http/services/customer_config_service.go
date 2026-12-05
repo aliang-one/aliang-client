@@ -280,9 +280,27 @@ func refreshRoutingRuntimeAfterCustomerConfigCommit(committedCfg *config.Config)
 func ReconcileSSHIngressFromConfig(cfg *config.Config) {
 	effective := cfg.EffectiveSSHIngress()
 	if effective == nil {
-		// 期望停:不触 cache 目录/agent 单例——无入口配置的提交/启动零额外副作用。
-		sshin.Reconcile(nil, "", nil)
-		return
+		// DEBT-03:ssh 关但 mesh 开 → 入口仍要起(mesh 的 SSH 载体需要),
+		// bare 认证关闭。从原始 SSHIngress 配置借用 mesh 凭证与黑名单
+		// (可能为 nil,此时无 mesh 钥匙,下面 rc==nil 会按期望停处理)。
+		if cfg == nil || cfg.Customer == nil || cfg.Customer.Mesh == nil ||
+			!cfg.Customer.Mesh.EffectiveEnabled() {
+			// 期望停:不触 cache 目录/agent 单例——无入口配置的提交/启动零额外副作用。
+			sshin.Reconcile(nil, "", nil)
+			return
+		}
+		src := cfg.Customer.SSHIngress
+		if src == nil {
+			src = &config.SSHIngressConfig{}
+		}
+		disabled := false
+		effective = &config.SSHIngressConfig{
+			Enable:              &disabled,
+			Port:                src.Port,
+			MeshAuthorizedKeys:  src.MeshAuthorizedKeys,
+			BlockedFingerprints: src.BlockedFingerprints,
+			BlockedDeviceIDs:    src.BlockedDeviceIDs,
+		}
 	}
 	rc := buildSSHIngressRunConfig(effective)
 	hostKeyPath := sshIngressHostKeyPath()
@@ -423,7 +441,11 @@ func buildSSHIngressRunConfig(effective *config.SSHIngressConfig) *sshin.RunConf
 		// 不变)。代理开着则维持跟随,不动既有部署。
 		Port:           sshIngressPortForRuntime(effective.Port),
 		AuthorizedKeys: authorized,
-		MeshKeys:       meshKeys,
+		// DEBT-03:通用认证按 ssh_ingress 开关放行。只开 mesh 的部署
+		// (ReconcileSSHIngressFromConfig 构造的 Enable=false 副本)这里恒
+		// false,AuthorizedKeys 即便非空也一律拒。
+		BareAuthDisabled: !effective.IsEnabled(),
+		MeshKeys:        meshKeys,
 		// ForwardGate 恒注入(读全局活值,nil 链=fail-closed,见上注释)。
 		ForwardGate: gate,
 		// Blocked 黑名单活视图(构造见上):认证期读全局配置,拉黑/解封即时

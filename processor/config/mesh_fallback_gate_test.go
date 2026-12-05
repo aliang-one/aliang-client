@@ -91,13 +91,14 @@ func TestMeshDelegateNextHopGateVariants(t *testing.T) {
 			t.Fatal("next_hop 指向不存在的 peer 应关闭")
 		}
 	})
-	t.Run("SSH入口依赖降级", func(t *testing.T) {
+	t.Run("SSH入口关闭不影响委托(DEBT-03)", func(t *testing.T) {
 		cfg := &Config{Customer: &CustomerConfig{
 			Mesh:       &MeshConfig{Fallback: delegateEnabled("dev-b"), Peers: []MeshPeer{pinnedPeer("dev-b")}},
 			SSHIngress: &SSHIngressConfig{Enable: boolPtrForMeshGate(false)},
 		}}
-		if _, ok := cfg.MeshDelegateNextHop(); ok {
-			t.Fatal("SSH 入口关闭(依赖降级)时委托必须关闭")
+		// DEBT-03:mesh 不再依赖通用 SSH 入口开关,只开 mesh 时委托照常可用。
+		if _, ok := cfg.MeshDelegateNextHop(); !ok {
+			t.Fatal("SSH 入口关闭时委托仍应可用(DEBT-03 解耦)")
 		}
 	})
 	t.Run("配置缺层", func(t *testing.T) {

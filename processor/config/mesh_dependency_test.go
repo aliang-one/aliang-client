@@ -24,12 +24,12 @@ func TestMeshEffectivelyEnabledFollowsSSHIngress(t *testing.T) {
 	if nilCfg.MeshEffectivelyEnabled() {
 		t.Fatal("nil config → false")
 	}
-	// Mesh 块缺失 + SSH 入口开:EffectiveEnabled 的 Mesh==nil 默认开语义
-	// 放行,依赖门只看 SSH 入口 → true。
+	// Mesh 块缺失 = 用户从未触及 mesh 键 = 没组网:MeshEffectivelyEnabled
+	// 恒 false(DEBT-03 起不再有 SSH 入口兜底,nil 守卫必须显式)。
 	on := true
 	meshNil := &Config{Customer: &CustomerConfig{SSHIngress: &SSHIngressConfig{Enable: &on}}}
-	if !meshNil.MeshEffectivelyEnabled() {
-		t.Fatal("mesh 块缺失(默认开)+ ssh on → true")
+	if meshNil.MeshEffectivelyEnabled() {
+		t.Fatal("mesh 块缺失 → false(没配组网就是没组网)")
 	}
 }
 
@@ -50,8 +50,9 @@ func TestValidateMeshDependencyFourCombos(t *testing.T) {
 	if err := mk(&off, &on).ValidateMeshDependency(); err != nil {
 		t.Fatalf("mesh off: %v", err)
 	}
-	if err := mk(&on, &off).ValidateMeshDependency(); err == nil {
-		t.Fatal("mesh on + ssh off must be rejected at save time")
+	// DEBT-03 解耦:只开 mesh 合法(入口照起、bare 认证关),不再硬拒。
+	if err := mk(&on, &off).ValidateMeshDependency(); err != nil {
+		t.Fatalf("mesh on + ssh off must pass (DEBT-03 decoupling), got %v", err)
 	}
 	// Mesh 块缺失(JSON 无 mesh 键 = 用户从未触及 mesh)→ nil:硬拒只在
 	// 保存携带 mesh 块时触发,不在别的键的保存上误伤存量用户。
@@ -59,10 +60,10 @@ func TestValidateMeshDependencyFourCombos(t *testing.T) {
 	if err := meshMissing.ValidateMeshDependency(); err != nil {
 		t.Fatalf("mesh 块缺失(ssh off)→ nil, got %v", err)
 	}
-	// Mesh 块在场但 Enable 未置(nil=默认开)+ ssh 关 → 硬拒:默认开语义
-	// 与依赖门同源,块在场即视为用户配置过 mesh。
-	if err := mk(nil, &off).ValidateMeshDependency(); err == nil {
-		t.Fatal("mesh 块在场 Enable 未置(默认开)+ ssh off must be rejected")
+	// Mesh 块在场但 Enable 未置(nil=默认开)+ ssh 关 → 通过(DEBT-03):
+	// 只开 mesh 合法,入口照起、bare 认证关。
+	if err := mk(nil, &off).ValidateMeshDependency(); err != nil {
+		t.Fatal("mesh 块在场 Enable 未置 + ssh off must pass (DEBT-03)")
 	}
 }
 

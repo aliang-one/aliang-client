@@ -386,6 +386,36 @@ func TestAuthHumanKeyMarksBareForm(t *testing.T) {
 	}
 }
 
+// TestBareAuthDisabledRejectsHumanKey DEBT-03 的核心安全断言:只开 mesh 的
+// 部署(BareAuthDisabled=true),AuthorizedKeys 即便非空(存量配置)也必须
+// 一律拒——关掉通用入口后面要真的关。mesh key 不受影响。
+func TestBareAuthDisabledRejectsHumanKey(t *testing.T) {
+	swapTCPHandler(t, func(ctx context.Context, conn net.Conn, metadata *M.Metadata) error {
+		_, _ = io.Copy(io.Discard, conn)
+		return nil
+	})
+	humanPub, humanSigner := newTestKey(t)
+	meshPub, meshSigner := newTestKey(t)
+	_, addr := startTestServer(t, RunConfig{
+		AuthorizedKeys:   []gossh.PublicKey{humanPub},
+		MeshKeys:         []MeshKey{{Key: meshPub}},
+		BareAuthDisabled: true,
+	})
+	// 先 mesh(成功会 Reset 限速),再 human——反过来 human 失败会计入
+	// 限速,同 IP 的第二次连接会被 limiter 拒,测的就不是 BareAuthDisabled 了。
+	// mesh 钥:照常可用
+	conn, err := dialIngress(t, addr, gossh.PublicKeys(meshSigner))
+	if err != nil {
+		t.Fatalf("mesh key must authenticate under BareAuthDisabled: %v", err)
+	}
+	_ = conn.Close()
+	// 通用钥:必须认证失败
+	if conn, err := dialIngress(t, addr, gossh.PublicKeys(humanSigner)); err == nil {
+		_ = conn.Close()
+		t.Fatal("BareAuthDisabled=true 时通用钥必须被拒")
+	}
+}
+
 func TestAuthMeshKeyMarksMeshForm(t *testing.T) {
 	humanPub, _ := newTestKey(t)
 	meshPub, meshSigner := newTestKey(t)

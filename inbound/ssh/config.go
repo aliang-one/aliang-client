@@ -54,6 +54,12 @@ type RunConfig struct {
 	Port uint16
 	// AuthorizedKeys 是形态①凭证(人用 authorized_keys)。
 	AuthorizedKeys []gossh.PublicKey
+	// BareAuthDisabled 通用 SSH 认证(authorized_keys)是否关闭。DEBT-03
+	// 解耦:入口存在 = ssh_ingress.enable ∨ mesh.enable(任一开即启动
+	// Server),但通用认证只在 ssh_ingress.enable 时开——只开 mesh 的部署
+	// Server 起着,bare key 一律拒,mesh 面不受影响。零值 false = 放行
+	// (保持既有调用方行为;关闭必须显式置位)。
+	BareAuthDisabled bool
 	// MeshKeys 是形态②凭证(mesh_authorized_keys):公钥 + 尾注释 device_id。
 	MeshKeys []MeshKey
 

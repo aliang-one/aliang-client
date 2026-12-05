@@ -89,21 +89,22 @@ func TestUnifiedIngressListenAddrFollowsSSHIngress(t *testing.T) {
 	on := true
 
 	// ssh 显式关 + mesh 开 → 回环。SPEC §5.5 的语义反转点:旧判据下
-	// mesh 开 → 0.0.0.0,新模型下 mesh 开而 ssh 关时组网本就不生效
-	// (MeshEffectivelyEnabled 恒 false),白绑 0.0.0.0 只会白暴露 HTTP
-	// 代理面,必须收回。
+	// DEBT-03:mesh 开 + ssh 关 → 仍绑 0.0.0.0。mesh 不再依赖通用 SSH
+	// 入口,只开 mesh 的部署对端也要拨入,绑回环等于把组网入口静默废掉。
+	// 通用 SSH 认证由 RunConfig.BareAuthDisabled 关住,不因绑 0.0.0.0 放开。
 	SetGlobalConfig(&Config{Customer: &CustomerConfig{
 		Mesh:       &MeshConfig{Enable: &on},
 		SSHIngress: &SSHIngressConfig{Enable: &off},
 	}})
-	if got := UnifiedIngressListenAddr(); got != "127.0.0.1:56432" {
-		t.Fatalf("mesh 开 + ssh 显式关时 = %q, want 127.0.0.1:56432", got)
+	if got := UnifiedIngressListenAddr(); got != "0.0.0.0:56432" {
+		t.Fatalf("mesh 开 + ssh 显式关时 = %q, want 0.0.0.0:56432(DEBT-03)", got)
 	}
 
-	// SSHIngress.Enable nil(默认关)+ mesh 开 → 回环(nil=false)。
+	// SSHIngress.Enable nil(默认关)+ mesh 开 → 0.0.0.0(DEBT-03:mesh 自带
+	// 载体,不再借通用入口的开关;nil 与显式 false 同语义)。
 	SetGlobalConfig(&Config{Customer: &CustomerConfig{Mesh: &MeshConfig{Enable: &on}}})
-	if got := UnifiedIngressListenAddr(); got != "127.0.0.1:56432" {
-		t.Fatalf("mesh 开 + ssh Enable=nil(默认关)时 = %q, want 127.0.0.1:56432", got)
+	if got := UnifiedIngressListenAddr(); got != "0.0.0.0:56432" {
+		t.Fatalf("mesh 开 + ssh Enable=nil 时 = %q, want 0.0.0.0:56432(DEBT-03)", got)
 	}
 
 	// ssh 显式开 + mesh 关 → 0.0.0.0(SSH 入口要 LAN 可达才能被对端拨入)。

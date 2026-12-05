@@ -337,7 +337,7 @@ func meshStatusTestBool(v bool) *bool { return &v }
 //     必须 true——Effective 的守卫只有 cfg 非 nil(EffectiveEnabled 对 nil
 //     mesh 安全);曾误锁进 Mesh!=nil 守卫时本向恒 false,制造「已生效却被
 //     报未生效」的反向误判。
-func TestMeshStatusHandlerEffectiveFollowsSSHIngress(t *testing.T) {
+func TestMeshStatusHandlerEffectiveFollowsMeshEnable(t *testing.T) {
 	meshOnSSHOn := &config.Config{Customer: &config.CustomerConfig{
 		Mesh:       &config.MeshConfig{Enable: meshStatusTestBool(true)},
 		SSHIngress: &config.SSHIngressConfig{Enable: meshStatusTestBool(true)},
@@ -352,16 +352,20 @@ func TestMeshStatusHandlerEffectiveFollowsSSHIngress(t *testing.T) {
 		SSHIngress: &config.SSHIngressConfig{Enable: meshStatusTestBool(false)},
 	}}
 	enable, effective = meshStatusEffective(t, meshOnSSHOff)
-	if !enable || effective {
-		t.Fatalf("mesh开+ssh关: enable=%v effective=%v, want true/false", enable, effective)
+	// DEBT-03:mesh 不再依赖通用 SSH 入口,只开 mesh 时 effective=true
+	// (入口照起、bare 认证关)。
+	if !enable || !effective {
+		t.Fatalf("mesh开+ssh关: enable=%v effective=%v, want true/true(DEBT-03)", enable, effective)
 	}
 
 	meshNilSSHOn := &config.Config{Customer: &config.CustomerConfig{
 		SSHIngress: &config.SSHIngressConfig{Enable: meshStatusTestBool(true)},
 	}}
 	enable, effective = meshStatusEffective(t, meshNilSSHOn)
-	if !enable || !effective {
-		t.Fatalf("mesh键缺失+ssh开: enable=%v effective=%v, want true/true(守卫出位回归)", enable, effective)
+	// DEBT-03:mesh 键缺失 = 没配组网,effective=false(不再有 SSH 兜底);
+	// enable 仍是 EffectiveEnabled 的 nil=默认开口径(true),两者语义分离。
+	if !enable || effective {
+		t.Fatalf("mesh键缺失+ssh开: enable=%v effective=%v, want true/false(DEBT-03)", enable, effective)
 	}
 }
 
