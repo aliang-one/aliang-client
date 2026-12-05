@@ -1675,4 +1675,40 @@ stale 超时才被扫。RUN-01 验收要求「agent 恢复可用后 60 秒内,�
 
 **RUN-01 累计**:第一片(正常退出收尾)+ 第二片(崩溃持久化+上报)已落地,
 剩服务端的重连清理约 1 人日,等 PhoneServer 并行会话空闲时补。
-ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
+
+### 9.36 DEBT-03 真机验证 + NET-04 可配往返验证（2026-12-05）
+
+两台真机统一 **v1.1.209-local**(222.1 Linux sha256 `84e8851d…` / 0.196
+Windows)。
+
+**DEBT-03 组网与通用 SSH 入口解耦**——提交 `6d9130e9`,真机验证通过
+
+六个解耦点:`MeshEffectivelyEnabled` 去 SSH 依赖并补 `Mesh==nil` 守卫;
+`UnifiedIngressListenAddrFor` 判据改 `ssh ∨ mesh`;`ReconcileSSHIngressFromConfig`
+在 ssh 关但 mesh 开时构造 `Enable=false` 副本启动 Server;`RunConfig.BareAuthDisabled`
+零值放行;`publicKeyCallback` 在 Disabled 时跳过 `AuthorizedKeys`;
+`ValidateMeshDependency` 去掉硬拒。
+
+222.1 真机:关闭 `ssh_ingress` 后统一入口 56442 照常监听;通用 SSH 客户端拿到
+`Permission denied (publickey)`(bare 认证已关);mesh 连接 `sshing-1` 正常
+建立。验证后恢复 `ssh_ingress=true`。
+
+**NET-04 可配**——提交 `4e6717cf` → `4c5cbe5a` → `9910dd71`
+
+策略页「设备互访」行加切换按钮。`togglePeerMeshLink`(`MeshSettings.js`,
+纯函数,4 个单测):direct = 给每个已配置 peer 补 catch-all
+`ip-cidr,0.0.0.0/0,mesh:<id>`;cloud = 只删 catch-all,保留用户手填的精确
+mesh 规则。保存后 `successMessage` 钩子补 `loadMeshDiag()` 重拉徽标。
+
+0.196 真机往返:cloud→direct 加 catch-all(`mesh_rules=["ip-cidr,0.0.0.0/0,
+mesh:dev-78671e4e-…"]`)、direct→cloud 删 catch-all 徽标即时刷新
+(`link_after=cloud`)、再切回 direct(`link_after=direct`)。
+
+**收尾**:0.196 恢复原状态(精确规则 `ip-cidr,172.16.222.1/32,mesh:dev-78671e4e-…`,
+`config.json` 原地字面替换、无 BOM、服务重启生效);临时 portproxy 15643 已删;
+222.1 升 209 后 mesh 链路重连(5 条 `sshing` 连接经 56442 建立)。
+
+**NET 板块终态**:NET-01 ✓、NET-02 ①②③④ ✓、NET-03 ①②③④ ✓、NET-04 只读+可配 ✓、
+NET-07 后端 ✓、NET-08 ①② ✓、NET-09 ✓、NET-11 gzip+TTL ✓、NET-12 六页 ✓。
+余:NET-08 ③ 吊销验证(需用户在场扫码恢复)、NET-05(P2 15–20 人日)、
+NET-06(RN 侧 8–10 人日)。

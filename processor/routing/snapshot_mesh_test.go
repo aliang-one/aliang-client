@@ -515,11 +515,12 @@ func TestSnapshotTargetMeshPrefixMirrorsConfigConstant(t *testing.T) {
 	}
 }
 
-// TestMeshForwardAvailableSSHDependency 编译期能力判据升级(SPEC §13.2 ①②):
-// SSH 入口依赖降级(MeshEffectivelyEnabled)穿透到编译期——ssh 未启用即降级
-// 不可用;本机无身份私钥不能作发起方;对端未钉扎 host_key 能力不成立
-// (fail-closed,规则条目静默跳过而非编译出拨不通的 toNode 规则)。
-func TestMeshForwardAvailableSSHDependency(t *testing.T) {
+// TestMeshForwardAvailableCapabilityFence 编译期能力判据(SPEC §13.2 ①②):
+// mesh 总开关(MeshEffectivelyEnabled)穿透到编译期;本机无身份私钥不能作
+// 发起方;对端未钉扎 host_key 能力不成立(fail-closed,规则条目静默跳过而非
+// 编译出拨不通的 toNode 规则)。DEBT-03(2026-12-05)起通用 SSH 入口不再是
+// mesh 的前置——ssh 关、mesh 开,能力照常成立,数据面走组网自己的入口。
+func TestMeshForwardAvailableCapabilityFence(t *testing.T) {
 	mk := func(ssh *bool, privKey, hostKey string) *config.Config {
 		return &config.Config{
 			Customer: &config.CustomerConfig{
@@ -535,8 +536,8 @@ func TestMeshForwardAvailableSSHDependency(t *testing.T) {
 	if !meshForwardAvailable(mk(boolPtr(true), "k", "h"), "dev-b") {
 		t.Fatal("ssh 开+身份钥+对端已钉扎 → available")
 	}
-	if meshForwardAvailable(mk(boolPtr(false), "k", "h"), "dev-b") {
-		t.Fatal("ssh 关 → 依赖降级 unavailable")
+	if !meshForwardAvailable(mk(boolPtr(false), "k", "h"), "dev-b") {
+		t.Fatal("ssh 关 → 组网照常 available(DEBT-03 解耦:通用 SSH 入口不是 mesh 前置)")
 	}
 	if meshForwardAvailable(mk(boolPtr(true), "", "h"), "dev-b") {
 		t.Fatal("无身份钥 → unavailable")

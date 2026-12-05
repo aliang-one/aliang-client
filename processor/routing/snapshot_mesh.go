@@ -150,7 +150,7 @@ func meshForwardAvailable(cfg *config.Config, deviceID string) bool {
 		return false
 	}
 	mesh := cfg.Customer.Mesh
-	if !cfg.MeshEffectivelyEnabled() { // SSH 依赖降级一处生效（SPEC §10.3/§13.2 ①）
+	if !cfg.MeshEffectivelyEnabled() { // mesh 总开关判据一处生效（SPEC §10.3/§13.2 ①；DEBT-03 后不再依赖 SSH 入口）
 		return false
 	}
 	if strings.TrimSpace(mesh.PrivateKey) == "" {
