@@ -1852,5 +1852,21 @@ Agent restarted);「停止失败时仍在跑的任务保持运行状态」——
 的失败回帧,`stopRequested` 会在下一次终态关窗时清掉,不会把仍在跑的任务画成
 已停;单停(SUB-03)网页入口未做,本条的「停止」指整回合停止。
 
-**SUB 板块状态**:SUB-06 ✓(9.37)、SUB-16 ✓。其余 SUB-01/02/03/04/05/07~15/17~20
-仍待做,主体在 PhoneServer 帧型 / RN / 网页三端。
+**SUB 板块状态**:SUB-06 ✓(9.37)、SUB-16 ✓、SUB-15 / SUB-13(网页侧)✓(9.40)。
+其余 SUB-01/02/03/04/05/07~14/17~20 仍待做,主体在 PhoneServer 帧型 / RN / 网页三端。
+
+### 9.40 SUB-15 运行中已用时 / SUB-13 详情任务全文（2026-12-05）
+
+快赢 #11。alianggate `be1c7cc5`,两台真机 **v1.1.211-local**(222.1 sha
+`463f5b97…` / 0.196 `e5167c22…`),master 已推。
+
+- 实时帧没有 `started_at`:帧映射盖 `receivedAt`,新建条目用它兜底起点(详情路径
+  的 ISO `started_at` 优先、不被覆盖),queued→started 放行时补起点;
+- `subagentElapsedMs` 纯函数:终态用内核 `durationMs`,运行中用 now − 起点;
+- 面板:有「运行中且起点可知」的行才起秒级定时器(OperationPanel 同款,门控不读
+  now 防每秒重建);行内显示已用时;运行中且无 token 显示「Token 未提供」;详情同;
+- SUB-13:详情的任务描述去掉 `line-clamp-2`,全文可见(列表行仍首行 truncate);
+- 测试:reducer +2、面板 +1、帧映射补 `receivedAt`;前端 139 文件 1673 绿。
+
+**装机**:222.1 常规;0.196 按 9.39 的「taskkill → 等 3 秒 → copy」一次成功。
+两台仪表盘均发 `main-b9a5aiCH.js`,mesh 3 条 ESTABLISHED。
