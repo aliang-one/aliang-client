@@ -1712,3 +1712,56 @@ mesh:dev-78671e4e-…"]`)、direct→cloud 删 catch-all 徽标即时刷新
 NET-07 后端 ✓、NET-08 ①② ✓、NET-09 ✓、NET-11 gzip+TTL ✓、NET-12 六页 ✓。
 余:NET-08 ③ 吊销验证(需用户在场扫码恢复)、NET-05(P2 15–20 人日)、
 NET-06(RN 侧 8–10 人日)。
+
+### 9.37 RUN-01 服务端片 + RUN-02 + RUN-06 落地并上线（2026-12-05）
+
+PhoneServer 并行会话已空闲(工作树净、`origin/main...HEAD` 0/0),按规矩看过
+git status 后动手。main 推到 `c86e2e1`,tag **v1.0.113**(v1.0.112 指向未部署的
+中间提交 `6839f56`)。
+
+**RUN-01 服务端片**(`6839f56`)——agent 侧第二片(83073c04)的对端
+
+根因有两层:v2 设备的 run 帧族缺 `event_seq` 会被 `ai_run_metadata_required`
+拒掉(handler.ts),而 agent 重启上报天然没有 `event_seq`(进程重启丢了计数器);
+即便过了这道闸,legacy 路径也只到软收口——run 在 `aiIdleSettleMs` 内一直
+running,之后还被标成「Session completed」,要等 stale sweeper 600s。
+
+- handler.ts:只对 `ai.status{status:interrupted, reason:agent_restart, run_id}`
+  这一形态开窄口(run_id 必填),其余缺元数据的 run 帧照拒;
+- aiRun.ts:`run_id === activeRunId` 且 run 未收敛 → 走 V2 interrupted 同一出口
+  (idle + cancelled + executor_lost + 事件「Run interrupted」+ 审计);Goal 会话
+  留给 `convergeStaleGoalRun`;
+- 效果:agent 恢复可用后 run 即时收敛,满足「60 秒内」。
+
+**RUN-02**(`c5da123`):重启上报收口的 run 同样过终态审批 settle(legacy 路径
+此前跳过 `resolveTerminalRunApprovals`),旧审批卡即时失效,不等 24h TTL。
+
+**RUN-06**(`6839f56`,D7 已确认)
+
+- 「有效进展」判据 `isEffectiveRunProgressFrame` 与 agent 侧 `markProgress` 对齐:
+  assistant 文本/思考、文件变更、Codex 工作项、子 agent 进展算;工具命令、用量、
+  stdout 透传不算——11 小时 echo 死循环只产工具帧,靠这条区分「活着」与「在往前走」;
+- `AiSession.lastProgressAt` 内存字段(beginAiRun 重置、V2 快照可回滚;服务重启
+  丢失时 overrun 退回纯墙钟);
+- 过 6h 墙钟后,宽限 `ALIANG_AI_OVERRUN_PROGRESS_GRACE_MS`(默认 60 分钟 = agent 侧
+  `ALIANG_AI_NO_PROGRESS_WINDOW`)内有进展继续跑,没有才 overrun;事件文案与审计
+  (`progress_grace_ms`、`last_progress_at`)同步。
+
+**测试**:server 全量 414 文件 3640 用例绿(新增 8 个:重启上报立即收敛 / 已收敛
+不重复 / 审批 settle / 宽限内有进展继续跑 / 宽限内无进展 overrun / 判据真值表 ×2 /
+beginAiRun 重置),tsc 净。
+
+**部署与冒烟**:镜像 `aliang-20261205-run01run06-c5da123`(digest `17ca71eb…`,
+全新 tag 防止命中旧缓存)推 register → `nursor/aliang-phone-agent-server`
+update_image → rollout 1/1 ready,新 pod `f497b85f7-btbgd`。pod 内 grep 命中
+`agentRestartInterrupt`×5、`lastProgressAt`×2;`/health` ok;4 台 agent 6 秒内回连。
+锚点同步提交 `c86e2e1`。
+
+**观察项(非本批引入)**:启动后 12:21:20–26 有一簇 `[postgres] lock timeout`,
+与 1500 会话首轮 flush(`dt=15420ms`)和 4 台 agent hello 并发重叠;12:21:27 后
+flush 41–133ms 零错误。每次部署都会走这条启动路径,值得单列看 flush 批量化。
+
+**RUN 板块终态**:RUN-01 ✓(三片:正常退出收尾 / 崩溃持久化+上报 83073c04 /
+服务端即时收口 6839f56)、RUN-02 ✓(代码路径,RUN-01 真机验收时一并验)、RUN-03 ✓、
+RUN-06 ✓、RUN-11 ✓。余:RUN-04/05/09(依赖 RUN-01 的续跑与前端)、RUN-07(需先约定
+审批操作集)、RUN-08(7.5 人日)、RUN-10(P2)、RUN-12(真机观察)。
