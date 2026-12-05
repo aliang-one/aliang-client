@@ -1593,4 +1593,25 @@ Windows 的 `KILL_ON_JOB_CLOSE` 是关键兜底:agent 异常退出(崩溃/被杀
 NET-03 四条验收、NET-08 ①②、NET-09 后端+前端、NET-11 gzip+TTL、
 NET-12 六页、DEBT-07 门禁、DEBT-08 简单版、DEBT-02 方案一、RUN-03、
 RUN-11、配置审计、PhoneServer yaml 同步。
+
+### 9.32 RUN-01 第一片——agent 正常退出前收尾在途回合（2026-12-05）
+
+提交 `41b39203`,0.196 升 **v1.1.204-local**。
+
+**缺口**:`RunForeground` 收到 SIGTERM/SIGINT 后只 `StopLocalServer`,在途
+回合的 guard 没被取消、终态没写——服务端侧的 run 停在 running,要等
+stale 超时才被扫。RUN-01 验收要求「agent 恢复可用后 60 秒内,不能继续的
+回合显示中断及原因」,正常退出路径此前连终态都没有。
+
+**修法**:services 加 `ShutdownInflightRuns(reason)`——遍历挂 guard 的会话
+逐个 kill,`killOnce` 保证每回合只结算一次,无 guard 的会话不受影响。
+`RunForeground` 在 `StopLocalServer` 前调,留 2s 让终态帧经 WS 发出。
+
+**本片不覆盖的**:崩溃/被杀路径(没走到 ctx.Done)——那需要持久化在途
+回合 + 重启恢复,以及服务端的重启感知(RUN-01 的其余部分,约 8 人日)。
+当前崩溃路径靠 PhoneServer 的 `ALIANG_AI_MAX_RUN_DURATION_MS`(6h)兜底。
+
+**真机验证待做**:需要有在途回合时停 agent,看日志
+`finalized_inflight_runs count=N`。当前改动在无在途回合时零影响(不打印、
+不延迟退出),204 已装机运行正常。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
