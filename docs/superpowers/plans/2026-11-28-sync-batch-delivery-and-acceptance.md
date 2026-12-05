@@ -1653,4 +1653,26 @@ stale 超时才被扫。RUN-01 验收要求「agent 恢复可用后 60 秒内,�
 
 嫌疑排序:并行会话的 API 提交(1/2) > 服务安装路径(3,0.196 已装服务,
 17:34 无重装记录)。
+
+### 9.35 RUN-01 第二片——在途回合持久化与重启上报（2026-12-05）
+
+提交 `83073c04`,0.196 升 **v1.1.205-local**。
+
+**做掉的(agent 侧)**:
+- `agent_ai_inflight_store.go`:run 起跑登记(`attachRunGuard` 锁外)、
+  终态注销(`markDone`/`forceFinalize`),原子写(tmp+rename)到
+  `~/.aliang/agent/inflight_runs.json`;
+- 启动时读入上一进程遗留 → `pendingReport`;
+- WS 建立后 `reportInterruptedRuns` 发 `ai.status{status:"interrupted",
+  reason:"agent_restart"}`,take 后清空,重连不重复。
+
+**还没做的(PhoneServer 侧)**:识别 `status:"interrupted"` 并把对应 run
+从 running 收敛。当前服务端会忽略未知 status,不影响连接——所以本片
+单独上线是安全的,只是「60 秒内显示中断」要等服务端补上才成立。
+
+**真机状态**:205 已装机,两个进程健康。`inflight_runs.json` 在无在途
+回合时不创建(首次登记才建),符合设计。
+
+**RUN-01 累计**:第一片(正常退出收尾)+ 第二片(崩溃持久化+上报)已落地,
+剩服务端的重连清理约 1 人日,等 PhoneServer 并行会话空闲时补。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
