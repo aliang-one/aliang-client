@@ -1159,6 +1159,9 @@ export default {
   mesh_trafficLinkDirect: 'direct',
   mesh_trafficLinkNextHop: 'next hop',
   mesh_trafficLinkOff: 'off',
+  mesh_trafficSwitchToDirect: 'Switch to direct',
+  mesh_trafficSwitchToCloud: 'Switch to cloud',
+  mesh_trafficNeedPeer: 'Configure at least one peer under "Peer credentials" below first',
   // -- EgressTargetSettings (rule egress truth; the only UI writer of the canonical) --
   egress_title: 'Rule egress (actual)',
   egress_desc: 'Shows the compiled runtime result of which egress each proxy rule actually takes, with a switch. What you see here is the data-plane truth and may differ from the intent shown on the rules page.',

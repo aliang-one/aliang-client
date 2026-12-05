@@ -11,7 +11,8 @@ import {
   listMeshDeviceIdMismatches,
   normalizeMeshConfig,
   parseAuthorizedKeyComment,
-  parseMeshRuleTargetCount
+  parseMeshRuleTargetCount,
+  togglePeerMeshLink
 } from './MeshSettings.js';
 import { buildCustomerSavePatch } from '../SettingsPage.vue';
 import { getMeshStatus } from '../../services/agentApi';
@@ -131,6 +132,36 @@ describe('MeshSettings normalizeMeshConfig', () => {
     expect(normalizeMeshConfig({ stun_servers: ['  a:1 ', '', 'b:2'] }).stun_servers).toEqual(['a:1', 'b:2']);
     expect(normalizeMeshConfig({}).stun_servers).toEqual([]);
     expect(normalizeMeshConfig({ stun_servers: 'x' }).stun_servers).toEqual([]);
+  });
+});
+
+describe('togglePeerMeshLink', () => {
+  it('切 direct:补 catch-all 规则,不动其他 peer 的规则', () => {
+    const rules = ['domains,x.com', 'ip-cidr,10.0.0.0/8,mesh:dev-a'];
+    const next = togglePeerMeshLink(rules, 'dev-b', 'direct');
+    expect(next).toContain('ip-cidr,0.0.0.0/0,mesh:dev-b');
+    expect(next).toContain('ip-cidr,10.0.0.0/8,mesh:dev-a'); // dev-a 不受影响
+    expect(next).toContain('domains,x.com'); // 非 mesh 规则不动
+  });
+
+  it('切 direct 幂等:已有 catch-all 不重复加', () => {
+    const rules = ['ip-cidr,0.0.0.0/0,mesh:dev-a'];
+    const next = togglePeerMeshLink(rules, 'dev-a', 'direct');
+    expect(next.filter((r) => r === 'ip-cidr,0.0.0.0/0,mesh:dev-a')).toHaveLength(1);
+  });
+
+  it('切 cloud:删掉该 peer 全部 mesh 规则', () => {
+    const rules = ['ip-cidr,0.0.0.0/0,mesh:dev-a', 'ip-cidr,10.0.0.0/8,mesh:dev-a', 'ip-cidr,10.0.0.0/8,mesh:dev-b'];
+    const next = togglePeerMeshLink(rules, 'dev-a', 'cloud');
+    expect(next.some((r) => r.includes('mesh:dev-a'))).toBe(false);
+    expect(next).toContain('ip-cidr,10.0.0.0/8,mesh:dev-b'); // dev-b 不受影响
+  });
+
+  it('不改入参(纯函数)', () => {
+    const rules = ['ip-cidr,10.0.0.0/8,mesh:dev-a'];
+    const snapshot = [...rules];
+    togglePeerMeshLink(rules, 'dev-a', 'cloud');
+    expect(rules).toEqual(snapshot);
   });
 });
 

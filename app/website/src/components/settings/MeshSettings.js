@@ -216,6 +216,30 @@ export function listMeshRulesByPeer(rules) {
   return grouped;
 }
 
+// togglePeerMeshLink 在「设备互访」链路 cloud ↔ direct 之间切换（NET-04
+// 可配：策略页内联编辑）。direct = 为指定 peer 补一条 catch-all mesh 规则
+//（`ip-cidr,0.0.0.0/0,mesh:<id>`，命中全部 IPv4 目标）；cloud = 删掉该
+// peer 的全部 mesh 规则。返回新的 proxy_rules 数组（不改入参）。
+//
+// 为什么用 0.0.0.0/0 而不是逐条域名：设备互访的目标是任意内网地址，
+// 逐条枚举不现实；catch-all 与「mesh 优先直连」的产品语义一致。用户
+// 仍可在代理规则里追加更细的 mesh 规则（同一 peer 多条按首条命中）。
+export function togglePeerMeshLink(rules, deviceId, link) {
+  const list = Array.isArray(rules) ? rules.filter((r) => typeof r === 'string') : [];
+  const withoutPeer = list.filter((r) => {
+    const parsed = splitMeshTail(r);
+    return !parsed || parsed.deviceId !== deviceId;
+  });
+  if (link !== 'direct') {
+    return withoutPeer;
+  }
+  const catchAll = `ip-cidr,0.0.0.0/0,mesh:${deviceId}`;
+  if (withoutPeer.includes(catchAll)) {
+    return withoutPeer;
+  }
+  return [...withoutPeer, catchAll];
+}
+
 // —— authorized_keys 尾注释解析（G4/SPEC §10.3 身份不一致提示的数据源）——
 // 后端 parseSSHIngressMeshKeys（app/http/services/customer_config_service.go）
 // 用 gossh.ParseAuthorizedKey 取 Comment 充当 device_id（TrimSpace）。前端无

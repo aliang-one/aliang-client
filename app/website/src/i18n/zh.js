@@ -1162,6 +1162,9 @@ export default {
   mesh_trafficLinkDirect: '直连',
   mesh_trafficLinkNextHop: '下一跳',
   mesh_trafficLinkOff: '未启用',
+  mesh_trafficSwitchToDirect: '改为直连',
+  mesh_trafficSwitchToCloud: '改为云端',
+  mesh_trafficNeedPeer: '先在下方「节点对凭据」配置至少一个节点',
   // -- EgressTargetSettings(规则分流实际出口;canonical 唯一 UI 写者) --
   egress_title: '规则分流实际出口',
   egress_desc: '展示代理规则命中后实际走哪条出口的运行态编译结果，并提供开关。这里显示的是数据面真值，与规则页的配置意图可能不一致。',

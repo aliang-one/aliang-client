@@ -149,6 +149,19 @@
             {{ t(trafficLinkKey(row.link)) }}
           </span>
           <span class="min-w-0 flex-1 text-slate-500 dark:text-slate-400">{{ row.detail }}</span>
+          <!-- NET-04 可配:设备互访在 cloud/direct 间切换。需要至少一个已配置
+               peer;无 peer 时按钮禁用并提示。改链路经整体保存通道(与 mesh
+               其他字段同款),不单独发请求。 -->
+          <button
+            v-if="row.id === 'peer'"
+            class="inline-flex min-h-8 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white/60 px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-transparent dark:text-slate-200 dark:hover:bg-slate-800"
+            :disabled="!configMesh.peers.length"
+            :title="configMesh.peers.length ? '' : t('mesh_trafficNeedPeer')"
+            data-mesh-traffic-toggle
+            @click="togglePeerLink"
+          >
+            {{ row.link === 'direct' ? t('mesh_trafficSwitchToCloud') : t('mesh_trafficSwitchToDirect') }}
+          </button>
         </li>
       </ul>
     </section>
@@ -653,7 +666,8 @@ import {
   listMeshDeviceIdMismatches,
   listMeshRulesByPeer,
   normalizeMeshConfig,
-  parseMeshRuleTargetCount
+  parseMeshRuleTargetCount,
+  togglePeerMeshLink
 } from './MeshSettings.js';
 
 // 节点坐标画布几何（viewBox 0 0 640 360）。
@@ -1349,6 +1363,27 @@ export default {
         map[link] ||
         'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400'
       );
+    },
+    // NET-04 可配:切换设备互访链路并经整体保存通道提交。direct 为每个
+    // 已配置 peer 补 catch-all mesh 规则;cloud 删掉全部 mesh 规则。多 peer
+    // 时全部切(策略页是类别级开关,逐 peer 的细调仍在拓扑/规则页)。
+    togglePeerLink() {
+      const peerRow = this.trafficRows.find((row) => row.id === 'peer');
+      if (!peerRow) {
+        return;
+      }
+      const target = peerRow.link === 'direct' ? 'cloud' : 'direct';
+      let next = Array.isArray(this.config?.proxy_rules) ? [...this.config.proxy_rules] : [];
+      if (target === 'direct') {
+        for (const peer of this.configMesh.peers) {
+          next = togglePeerMeshLink(next, peer.device_id, 'direct');
+        }
+      } else {
+        for (const peer of this.configMesh.peers) {
+          next = togglePeerMeshLink(next, peer.device_id, 'cloud');
+        }
+      }
+      this.$emit('save', { ...(this.config || {}), proxy_rules: next });
     },
     // LAN 候选一键入表(任务 10b 打通):push 进 form.peerRows,随下次整体
     // 保存带出(整份 canonical 铁律——不单独发请求);host_key 直填对端指纹
