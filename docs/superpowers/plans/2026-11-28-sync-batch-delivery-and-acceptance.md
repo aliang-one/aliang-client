@@ -1636,4 +1636,21 @@ stale 超时才被扫。RUN-01 验收要求「agent 恢复可用后 60 秒内,�
 - RUN-06「有效进展」判据
 - DEBT-03 SSH 入口解耦的安全边界
 - NET-04 可配的策略模型
+
+### 9.34 fallback.enable 覆盖源分析（2026-12-05）
+
+`SaveConfigToFile` 的三个调用点:
+1. `customer_config_service.go:162` —— customer 配置提交(API 触发)
+2. `core_config_service.go:126` —— core 配置提交(API 触发)
+3. `system_service.go:693` —— 托管系统服务安装时持久化当前配置
+
+`syncPeerMCPConfigInMemory`(peer MCP 改配置)只动内存不落盘,排除。
+17:34 的 config 是 2 空格缩进(`json.MarshalIndent` 格式),说明是程序写的
+而非手动编辑(PowerShell 写入是对齐格式)——三个调用点之一。
+
+**审计已就位**(af27c656):`[CONFIG-WRITE]` 带 `runtime.Caller` 的调用方
+文件:行,下次复现直接定位。本次未能复现(21:57 改回 true 后未再被覆盖)。
+
+嫌疑排序:并行会话的 API 提交(1/2) > 服务安装路径(3,0.196 已装服务,
+17:34 无重装记录)。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
