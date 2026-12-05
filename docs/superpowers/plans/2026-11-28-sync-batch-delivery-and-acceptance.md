@@ -1567,4 +1567,30 @@ Windows 的 `KILL_ON_JOB_CLOSE` 是关键兜底:agent 异常退出(崩溃/被杀
 
 **RUN 板块其他条目**:RUN-11 ✓(9.22)、RUN-12 观察期、RUN-06 待判据
 (9.27),其余(RUN-01/02/04/05/07/08/09/10)待过审。
+
+### 9.31 阶段收口（2026-12-05）
+
+两台真机统一 **v1.1.203-local**(222.1 Linux / 0.196 Windows),master 推到
+`a3a664ed`。
+
+**RUN 板块依赖分析**(为什么剩下的不适合现在动)
+
+| 条目 | 阻塞 |
+|---|---|
+| RUN-01(P0, 9.5 人日) | 核心大活:崩溃/重启终态 + 云端重启感知 + 前端续跑,需分片设计 |
+| RUN-02/04/05/09 | 全部依赖 RUN-01 |
+| RUN-06 | PhoneServer 侧定义「有效进展」+ agent 侧子 agent 上报进展(依赖 SUB-06) |
+| RUN-07(4 人日) | 需先约定「哪些操作需要审批」,产品决策 |
+| RUN-08(7.5 人日) | 大活,能力可用性建模 |
+| RUN-10(P2) | 依赖 RUN-08 + SYNC-07 |
+
+**全量测试**:Go 全仓两个失败 `TestAgentServiceRegisterAndSyncUsesLoggedInSession`
+/`TestRequestUserAgentSyncAfterAuthRequestsLocalUserAgentWithUserAuthorization`,
+单独跑均 PASS(26s/0s)——services 包已知 flake(测试间干扰),非本批回归。
+前端 1663 个测试全绿。
+
+**本阶段累计提交**(2026-12-04 09:00 → 12-05 02:00,约 40 个):
+NET-03 四条验收、NET-08 ①②、NET-09 后端+前端、NET-11 gzip+TTL、
+NET-12 六页、DEBT-07 门禁、DEBT-08 简单版、DEBT-02 方案一、RUN-03、
+RUN-11、配置审计、PhoneServer yaml 同步。
 ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
