@@ -1917,6 +1917,8 @@ SYNC-07「发送到设备开跑」延迟。alianggate `846be205`,两台真机 **
 首版在策略落地后立刻 cleanup 与后台落盘撞缓存目录报 race,改为等 done 通道);
 go vet 净;services 包 Approval|Policy|Run 相关全绿。
 
-**观察项(非本批引入)**:222.1 近几轮启动从进程起到 HTTP 绑定要 30–50 秒(两次
-「Configuration applied」间隔 25 秒),0.196 约 10 秒;每次部署 222.1 的仪表盘 /
-mesh 都有这段空窗,值得单看启动路径里那 25 秒在等什么。
+**更正一条误判**:222.1 近几轮「从进程起到 HTTP 绑定 30–50 秒」不是产品启动慢,
+是我换装脚本的顺序造成的——核心一起来就 `auth_sync startup_restore` 去敲 agent
+的 56433,而脚本先起核心、`sleep 25` 再起 agent,核心按 500ms→2s 退避重试 13 次
+把这 25 秒等满了。正常开机两个 unit 同时起,没这段空窗。**222.1 换装脚本应改为
+同时 `systemctl start aliang.service aliang-agent.service`**,不要在中间插 sleep。
