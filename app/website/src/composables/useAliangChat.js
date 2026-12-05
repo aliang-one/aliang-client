@@ -941,6 +941,8 @@ export function subagentFrameToReducerMsg(e) {
     durationMs: e.duration_ms ?? null,
     summary: e.summary ?? null,
     statusDetail: e.status_detail ?? null,
+    // SUB-15:实时帧没有 started_at,客户端收到时刻作为运行中已用时的起点。
+    receivedAt: Date.now(),
   };
 }
 

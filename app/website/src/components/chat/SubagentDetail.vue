@@ -15,7 +15,8 @@
           <p data-testid="chat-subagent-detail-name" class="truncate text-sm font-semibold text-slate-900 dark:text-white">
             {{ subagent?.name || subagent?.taskId || '' }}
           </p>
-          <p v-if="description" class="mt-0.5 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
+          <!-- SUB-13:详情显示任务全文(列表行只显示首行,这里不再 clamp) -->
+          <p v-if="description" data-testid="chat-subagent-detail-description" class="mt-0.5 break-words text-xs text-slate-500 dark:text-slate-400">
             {{ description }}
           </p>
         </div>
@@ -37,13 +38,13 @@
           <dt class="inline text-slate-400 dark:text-slate-500">{{ t('chat_subagentLastTool') }}：</dt>
           <dd class="inline text-slate-700 dark:text-slate-300">{{ subagent.lastTool }}</dd>
         </div>
-        <div v-if="durationText" data-testid="chat-subagent-detail-duration" class="min-w-0">
+        <div v-if="durationText || elapsedText" data-testid="chat-subagent-detail-duration" class="min-w-0">
           <dt class="inline text-slate-400 dark:text-slate-500">{{ t('chat_subagentDuration') }}：</dt>
-          <dd class="inline text-slate-700 dark:text-slate-300">{{ durationText }}</dd>
+          <dd class="inline text-slate-700 dark:text-slate-300">{{ durationText || elapsedText }}</dd>
         </div>
-        <div v-if="tokensText" data-testid="chat-subagent-detail-tokens" class="min-w-0">
+        <div v-if="tokensText || meta.tone === 'running'" data-testid="chat-subagent-detail-tokens" class="min-w-0">
           <dt class="inline text-slate-400 dark:text-slate-500">{{ t('chat_subagentTokens') }}：</dt>
-          <dd class="inline text-slate-700 dark:text-slate-300">{{ tokensText }}</dd>
+          <dd class="inline text-slate-700 dark:text-slate-300">{{ tokensText || t('chat_subagentTokensUnavailable') }}</dd>
         </div>
         <div v-if="terminalReason" data-testid="chat-subagent-detail-reason" class="col-span-2 min-w-0">
           <dt class="inline text-slate-400 dark:text-slate-500">{{ t('chat_subagentReason') }}：</dt>
@@ -115,13 +116,19 @@
 <script setup>
 import { computed, onUnmounted, ref } from 'vue';
 import { useI18n } from '../../i18n';
-import { subagentPhaseMeta, formatSubagentDuration, formatSubagentTokens } from '../../utils/subagentPanel';
+import {
+  subagentPhaseMeta,
+  formatSubagentDuration,
+  formatSubagentTokens,
+  subagentElapsedMs,
+} from '../../utils/subagentPanel';
 import ChatMarkdown from './ChatMarkdown.vue';
 
 // 单条详情（纯渲染+复制交互）。tone 色调类集中在 toneClass：
 // running=品牌绿脉冲、done=品牌绿静态、failed/interrupted=红/琥珀。
 const props = defineProps({
   subagent: { type: Object, default: null },
+  now: { type: Number, default: () => Date.now() },
 });
 defineEmits(['back']);
 const { t } = useI18n();
@@ -142,6 +149,14 @@ const description = computed(() => {
 });
 
 const durationText = computed(() => formatSubagentDuration(props.subagent?.durationMs));
+// SUB-15:运行中显示已用时(起点来自 started_at / 客户端首见时刻);终态以
+// durationMs 为准(上方 durationText)。
+const elapsedText = computed(() => {
+  if (!TERMINAL_PHASES.has(props.subagent?.phase)) {
+    return formatSubagentDuration(subagentElapsedMs(props.subagent, props.now));
+  }
+  return '';
+});
 const tokensText = computed(() => formatSubagentTokens(props.subagent?.totalTokens));
 const tools = computed(() => (Array.isArray(props.subagent?.tools) ? props.subagent.tools : []));
 // SUB-16:终态带简短原因(agent status_detail:用户停 / 看门狗 / 回合结束;

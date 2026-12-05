@@ -461,6 +461,7 @@ export default {
   chat_subagentDuration: 'Duration',
   chat_subagentReason: 'Reason',
   chat_subagentTokens: 'Tokens',
+  chat_subagentTokensUnavailable: 'Tokens not reported',
   chat_subagentTimeline: 'Tool timeline',
   chat_subagentNoTools: 'No tool calls yet',
   chat_subagentReport: 'Full report',

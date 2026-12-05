@@ -22,6 +22,10 @@ const blankEntry = taskId => ({
   durationMs: null,
   summary: null,
   statusDetail: null,
+  // SUB-15:运行中已用时的起点。详情路径给 ISO 字符串(started_at),实时帧路径
+  // 由调用方盖 receivedAt(数字)兜底——帧里没有 started_at,客户端首次见到
+  // 即视为起点(误差 ≤ 一帧)。
+  startedAt: null,
 });
 
 // 数值字段取大者:progress 帧乱序到达时 toolUses 只进不退,防计数回退。
@@ -54,7 +58,12 @@ export function applySubagentEvent(subagents, msg) {
       if (list[idx].phase === 'queued') {
         // queued→started(排队放行,2026-11-10 ③):phase 翻 started,排队
         // 文案清掉——起跑后的 current_step 由 progress 帧接管。
-        return list.map((s, i) => (i === idx ? { ...s, phase: 'started', currentStep: null } : s));
+        return list.map((s, i) => (i === idx ? {
+          ...s,
+          phase: 'started',
+          currentStep: null,
+          startedAt: s.startedAt ?? msg.receivedAt ?? null,
+        } : s));
       }
       // 幂等:已有条目的 name/description/进度数据一律不覆盖,零数据变化
       // 按纪律返回原数组引用,不触发无谓响应式。
@@ -64,6 +73,7 @@ export function applySubagentEvent(subagents, msg) {
       ...blankEntry(msg.taskId),
       name: (typeof msg.subagentType === 'string' && msg.subagentType) ? msg.subagentType : msg.taskId,
       description: msg.description ?? null,
+      startedAt: msg.startedAt ?? msg.receivedAt ?? null,
     }];
   }
 
@@ -162,4 +172,20 @@ export function formatSubagentTokens(tokens) {
   const n = Number(tokens);
   if (!Number.isFinite(n) || n <= 0) return '';
   return n.toLocaleString('en-US');
+}
+
+// SUB-15:行内已用时(毫秒,≤0 表示不可显示)。终态用内核报告的 durationMs;
+// 运行中用 now - 起点 startedAt(数字时间戳或 ISO 字符串都可)。
+export function subagentElapsedMs(subagent, nowMs) {
+  if (!subagent) return 0;
+  if (TERMINAL_PHASES.has(subagent.phase)) {
+    const d = Number(subagent.durationMs);
+    return Number.isFinite(d) && d > 0 ? d : 0;
+  }
+  if (!ACTIVE_PHASES.has(subagent.phase)) return 0;
+  const raw = subagent.startedAt;
+  const start = typeof raw === 'number' ? raw : Date.parse(typeof raw === 'string' ? raw : '');
+  const now = Number(nowMs);
+  if (!Number.isFinite(start) || start <= 0 || !Number.isFinite(now)) return 0;
+  return Math.max(0, now - start);
 }

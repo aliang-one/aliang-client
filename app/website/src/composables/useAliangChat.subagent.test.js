@@ -41,7 +41,7 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       summary: '全绿',
       status_detail: 'Stopped by user',
     }));
-    expect(msg).toEqual({
+    expect(msg).toMatchObject({
       taskId: 't1',
       phase: 'progress',
       subagentType: 'code-reviewer',
@@ -54,6 +54,7 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       summary: '全绿',
       statusDetail: 'Stopped by user',
     });
+    expect(Number.isFinite(msg.receivedAt)).toBe(true);
   });
 
   it('脏帧/缺键安全：非对象与缺 task_id 都安全（reducer 侧再兜底）', () => {

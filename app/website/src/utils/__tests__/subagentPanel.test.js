@@ -5,6 +5,7 @@ import {
   subagentPhaseMeta,
   formatSubagentDuration,
   formatSubagentTokens,
+  subagentElapsedMs,
 } from '../subagentPanel';
 
 // 构造 ai.subagent 事件帧的便捷工厂
@@ -117,6 +118,26 @@ describe('applySubagentEvent', () => {
     // 终态帧不带 statusDetail 时不清空已写的说明
     const again = applySubagentEvent(out, ev('t1', 'interrupted'));
     expect(again[0].statusDetail).toBe('Stopped by user');
+  });
+
+  it('SUB-15:startedAt 盖章(新条目用 receivedAt;queued→started 补起点)', () => {
+    const out = applySubagentEvent([], ev('t1', 'started', { receivedAt: 1000 }));
+    expect(out[0].startedAt).toBe(1000);
+    const queued = applySubagentEvent([], ev('t2', 'queued', { receivedAt: 500, currentStep: '排队' }));
+    expect(queued[0].startedAt).toBeNull();
+    const begun = applySubagentEvent(queued, ev('t2', 'started', { receivedAt: 900 }));
+    expect(begun[0].startedAt).toBe(900);
+    // 已有起点(详情路径的 started_at)不被客户端首见时刻覆盖
+    const kept = applySubagentEvent([{ ...begun[0], startedAt: '2026-12-05T00:00:00.000Z' }], ev('t2', 'started', { receivedAt: 900 }));
+    expect(kept[0].startedAt).toBe('2026-12-05T00:00:00.000Z');
+  });
+
+  it('SUB-15:subagentElapsedMs 终态用 durationMs、运行中用起点、无起点/倒流为 0', () => {
+    expect(subagentElapsedMs({ phase: 'completed', durationMs: 4200 }, 999)).toBe(4200);
+    expect(subagentElapsedMs({ phase: 'progress', startedAt: 1000 }, 4500)).toBe(3500);
+    expect(subagentElapsedMs({ phase: 'started', startedAt: '1970-01-01T00:00:01.000Z' }, 3000)).toBe(2000);
+    expect(subagentElapsedMs({ phase: 'progress', startedAt: null }, 9999)).toBe(0);
+    expect(subagentElapsedMs({ phase: 'progress', startedAt: 5000 }, 1000)).toBe(0);
   });
 
   it('终态后迟到 progress 不复活条目(phase 钉死+原引用)', () => {

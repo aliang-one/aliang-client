@@ -460,6 +460,7 @@ export default {
   chat_subagentDuration: '耗时',
   chat_subagentReason: '原因',
   chat_subagentTokens: 'Token',
+  chat_subagentTokensUnavailable: 'Token 未提供',
   chat_subagentTimeline: '工具时间线',
   chat_subagentNoTools: '暂无工具调用',
   chat_subagentReport: '完整报告',

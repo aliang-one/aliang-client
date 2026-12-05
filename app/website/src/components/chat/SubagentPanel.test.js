@@ -46,6 +46,14 @@ async function mount(subagents, { open = true } = {}) {
 }
 
 describe('SubagentPanel', () => {
+  it('SUB-15:运行中行显示已用时(起点=首见时刻),无 token 时标「未提供」', async () => {
+    const start = Date.now() - 65_000;
+    const m = await mount([sub({ startedAt: start, totalTokens: null, durationMs: null })]);
+    const elapsed = m.el.querySelector('[data-testid="chat-subagent-elapsed-ta_1"]');
+    expect(elapsed?.textContent?.trim()).toMatch(/^1m[45]s$/);
+    expect(m.el.textContent).toContain(t('chat_subagentTokensUnavailable'));
+  });
+
   it('渲染列表：每行名称/描述/耗时/token 齐全，running 行带 spinner', async () => {
     const m = await mount([
       sub(),
