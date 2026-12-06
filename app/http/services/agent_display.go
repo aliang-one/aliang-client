@@ -1,6 +1,10 @@
 package services
 
-import "aliang.one/nursorgate/app/http/models"
+import (
+	"strings"
+
+	"aliang.one/nursorgate/app/http/models"
+)
 
 // agentVibeAssistantSummaryRunes is the one-line cap applied to assistant
 // messages when surfacing a transcript for display. User prompts are kept in
@@ -21,8 +25,15 @@ func summarizeVibeTranscriptForDisplay(messages []models.AgentVibeMessage, maxSu
 			clone := msg
 			clone.Content = truncateAgentText(msg.Content, maxSummaryRunes)
 			out = append(out, clone)
+		case "system":
+			// RUN-09:agent 持久化的中断说明行(interrupted- 前缀)保留——续跑后重开
+			// 仍能看到「上一回合中断」的记录(此前详情路径把全部 system 行丢弃,
+			// 中断说明只能靠末尾注入,续跑一起跑就丢);其它 system/tool 行维持丢弃。
+			if strings.HasPrefix(msg.ID, "interrupted-") {
+				out = append(out, msg)
+			}
 		default:
-			// system / tool / function: drop
+			// tool / function: drop
 		}
 	}
 	return out

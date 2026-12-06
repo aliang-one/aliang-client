@@ -246,7 +246,9 @@ func TestInterruptedNotePersistedToJournal(t *testing.T) {
 			t.Fatalf("模型上下文变体不得喂系统行: %+v", msg)
 		}
 	}
-	// 详情读回:持久化行在尾部,与标记注入行同文 → 不重复注入。
+	// 详情读回 ①:标记激活、持久化行在尾部与注入行同文 → 不重复注入;
+	// ②(241 真机):续跑起跑后标记停用,详情仍要有持久化的中断说明行——此前
+	// summarizeVibeTranscriptForDisplay 把全部 system 行丢弃,续跑一起跑记录就没了。
 	setTestAgentHome(t)
 	writeAgentCoreJournalFixture(t, agentCoreJournalDir(), "sess-k", "/tmp/pd")
 	svc := NewAgentService()
@@ -268,6 +270,20 @@ func TestInterruptedNotePersistedToJournal(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("详情应恰 1 条中断说明行(持久化 + 注入去重), got %d", n)
+	}
+	deactivateInterruptedMarker("sess-k")
+	detail2, err := svc.VibeSessionDetail("sess-k", 24, "")
+	if err != nil {
+		t.Fatalf("详情(标记停用): %v", err)
+	}
+	n = 0
+	for _, row := range detail2.Transcript {
+		if strings.HasPrefix(row.ID, "interrupted-") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("标记停用后详情应仍保留 1 条持久化中断说明行, got %d", n)
 	}
 }
 
