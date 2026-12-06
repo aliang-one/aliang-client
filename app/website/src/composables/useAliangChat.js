@@ -2357,7 +2357,7 @@ export function useAliangChat() {
         if (prev) clearTimeout(prev);
         const timer = setTimeout(() => {
           reconcileRetryTimers.delete(conv.id);
-          reconcileDraftWithJournalRetry(conv, attempts - 1, delayMs * 2);
+          reconcileDraftWithJournalRetry(conv, attempts - 1, delayMs * 2, opts);
         }, delayMs);
         timer.unref?.();
         reconcileRetryTimers.set(conv.id, timer);

@@ -179,7 +179,11 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     conv.deviceLoadedAt = 0;
     const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
     detailMock.mockReset();
-    // 第一次:agent 进程已起(HTTP 通)但上报未成功,journal 里只有提问、没有说明行。
+    // 前两次:agent 进程已起(HTTP 通)但上报未成功,journal 里只有提问、没有说明行
+    // (第二次必须仍然不 apply——递归重试丢了 opts 就会在这里把提问顶上去并停掉)。
+    detailMock.mockResolvedValueOnce({
+      transcript: [{ id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' }],
+    });
     detailMock.mockResolvedValueOnce({
       transcript: [{ id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' }],
     });
@@ -196,8 +200,12 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(detailMock.mock.calls.length).toBe(1);
     expect(conv.messages.at(-1).status).toBe('error');
 
+    await new Promise(r => setTimeout(r, 30));
+    expect(detailMock.mock.calls.length).toBe(2);
+    expect(conv.messages.at(-1).status).toBe('error');
+
     await new Promise(r => setTimeout(r, 250));
-    expect(detailMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(detailMock.mock.calls.length).toBe(3);
     const last = conv.messages.at(-1);
     expect(last.kind).toBe('system');
     expect(String(last.content)).toBe(reason);
