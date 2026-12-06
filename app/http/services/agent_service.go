@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -539,6 +540,26 @@ func (s *AgentService) VibeSessionDetail(sessionID string, limit int, beforeMess
 		return models.AgentVibeSession{}, errors.New("vibe session not found")
 	}
 	session.Transcript = summarizeVibeTranscriptForDisplay(session.Transcript, agentVibeAssistantSummaryRunes)
+	// RUN-01/RUN-09:上一回合因 agent 重启中断时,在最新页末尾补一条系统消息说明
+	// 原因——仪表盘重开只装 journal,且重启窗口里错过了终态帧(2026-12-06 真机:
+	// 没有这条,用户只看到「!」)。翻旧页(before 非空)不注入;同一说明已在尾部
+	// 时不重复。新回合起跑时标记清除(见 addInflightRun)。
+	if beforeMessageID == "" {
+		if marker, ok := InterruptedMarkerFor(sessionID); ok {
+			last := models.AgentVibeMessage{}
+			if n := len(session.Transcript); n > 0 {
+				last = session.Transcript[n-1]
+			}
+			if !(strings.EqualFold(last.Role, "system") && last.Content == marker.Reason) {
+				session.Transcript = append(session.Transcript, models.AgentVibeMessage{
+					ID:        "interrupted-" + strconv.FormatInt(marker.At.UnixNano(), 36),
+					Role:      "system",
+					Content:   marker.Reason,
+					Timestamp: marker.At.UTC().Format(time.RFC3339),
+				})
+			}
+		}
+	}
 	return session, nil
 }
 

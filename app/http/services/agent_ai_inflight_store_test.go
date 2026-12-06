@@ -266,3 +266,42 @@ func TestReportInterruptedRunsRetriesUntilWrittenThenClearsDisk(t *testing.T) {
 		t.Fatalf("写成功后未出队/清盘: sent=%d pending=%d disk=%d", sent, remain, len(loadInflightRuns(path)))
 	}
 }
+
+// RUN-01/RUN-09 网页侧重开路径(2026-12-06 真机):仪表盘重开只装 journal 详情、且
+// 重启窗口里错过终态帧——上报成功后留「已中断」标记,详情最新页末尾补一条系统
+// 消息说明原因;重复读取不叠加;该会话新回合起跑后标记清除。
+func TestVibeSessionDetailAppendsInterruptedMarkerUntilNextRun(t *testing.T) {
+	setupInflightTest(t)
+	setTestAgentHome(t)
+	writeAgentCoreJournalFixture(t, agentCoreJournalDir(), "conv-intr", "/tmp/pd")
+	svc := NewAgentService()
+
+	base, err := svc.VibeSessionDetail("conv-intr", 24, "")
+	if err != nil || base.ID != "conv-intr" {
+		t.Fatalf("基线详情: err=%v id=%q", err, base.ID)
+	}
+
+	rememberInterrupted("conv-intr", inflightInterruptedReason, time.Now())
+	got, err := svc.VibeSessionDetail("conv-intr", 24, "")
+	if err != nil {
+		t.Fatalf("带标记详情: %v", err)
+	}
+	if len(got.Transcript) != len(base.Transcript)+1 {
+		t.Fatalf("带标记转录 = %d 条, want %d", len(got.Transcript), len(base.Transcript)+1)
+	}
+	last := got.Transcript[len(got.Transcript)-1]
+	if last.Role != "system" || last.Content != inflightInterruptedReason {
+		t.Fatalf("末条 = %+v, want system/%q", last, inflightInterruptedReason)
+	}
+	// 再读一次:不叠加。
+	again, _ := svc.VibeSessionDetail("conv-intr", 24, "")
+	if len(again.Transcript) != len(got.Transcript) {
+		t.Fatalf("重复读取叠加了: %d → %d", len(got.Transcript), len(again.Transcript))
+	}
+	// 新回合起跑:标记清除,详情回到基线。
+	addInflightRun(inflightRun{SessionID: "conv-intr", RunSeq: 1, StartedAt: time.Now()})
+	cleared, _ := svc.VibeSessionDetail("conv-intr", 24, "")
+	if len(cleared.Transcript) != len(base.Transcript) {
+		t.Fatalf("新回合后仍有中断说明: %d 条, want %d", len(cleared.Transcript), len(base.Transcript))
+	}
+}
