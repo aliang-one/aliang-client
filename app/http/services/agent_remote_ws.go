@@ -833,15 +833,6 @@ func (s *AgentService) handleRemoteAgentMessage(ctx context.Context, msg map[str
 		s.applyCloudOperation(account, msg)
 	case models.AgentEventRegistered:
 		logger.Info(fmt.Sprintf("[AGENT-BOOT] remote_connection registered_ack server_device_id=%s", strings.TrimSpace(fmt.Sprint(msg["device_id"]))))
-		// RUN-01:注册确认后上报上一进程遗留的在途回合(崩溃/被杀路径)。此时写
-		// 必然通过;写成功的才出队并清盘,失败的留到下次 ack 重试。
-		s.ai.reportInterruptedRuns(func(p interface{}) error {
-			w := s.currentRemoteWriter()
-			if w == nil {
-				return errors.New("remote agent writer unavailable (disconnected)")
-			}
-			return w(p)
-		})
 		// 增量协议轻对账(零新协议):agent.registered 每帧必回。对账源=
 		// server_session_count(服务端真实总量,2026-11-28 rank3);老服务端
 		// 回落 vibe_session_count(行为与旧版一致)。服务端归零而基线非零 =
@@ -863,6 +854,10 @@ func (s *AgentService) handleRemoteAgentMessage(ctx context.Context, msg map[str
 		// registration). Both are idempotent (run_id+event_seq / approval-id
 		// keyed), so periodic re-hellos re-triggering them is safe.
 		s.markRegistrationReady()
+		// RUN-01:gate 打开后再上报上一进程遗留的在途回合(崩溃/被杀路径)——
+		// 放在 markRegistrationReady 之前会被自己的注册闸挡住(2026-12-06 真机:
+		// 5s 期限一到就 report_failed)。写成功的才出队并清盘,失败的留到下次 ack 重试。
+		s.ai.reportInterruptedRuns(writeJSON)
 		supported, _ := msg["operation_progress_v1"].(bool)
 		s.progress.supported.Store(supported)
 		if account, _ := ctx.Value(operationConnectionAccount{}).(string); supported && account == s.operationAccount() {
