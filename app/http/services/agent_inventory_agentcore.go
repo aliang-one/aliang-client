@@ -175,6 +175,8 @@ func readAgentCoreSessionMetaWithOptions(path string, options agentVibeSessionRe
 			// Seq 是写侧落的会话级单调序号（2026-11-10 聊天记录身份化）。
 			// 0 = 旧 agent / 旧文件没有该键，原样透传 0 让前端按数组序回落。
 			Seq int64 `json:"seq"`
+			// InterruptCount RUN-09:agent 持久化的中断说明行携带的链计数。
+			InterruptCount int `json:"interrupt_count"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
 			return true // 半行容忍：跳过损坏行
@@ -201,6 +203,26 @@ func readAgentCoreSessionMetaWithOptions(path string, options agentVibeSessionRe
 				return false
 			}
 		case "msg":
+			// RUN-09:agent 持久化的中断说明行(role=system,message_id 前缀
+			// interrupted-)进转录但不计消息数——续跑后重开仍能看到「上一回合
+			// 中断」的记录;其它 system 行与既有口径一致跳过。
+			if row.Role == "system" {
+				if strings.HasPrefix(row.MessageID, "interrupted-") && strings.TrimSpace(row.Text) != "" {
+					parsedAny = true
+					ts := normalizeAgentTime(row.Ts)
+					transcriptRow++
+					window.add(models.AgentVibeMessage{
+						ID:             row.MessageID,
+						Role:           "system",
+						Content:        truncateAgentTextOptionFenceAware(row.Text, agentVibeTranscriptMaxContentRunes),
+						Timestamp:      ts,
+						Index:          transcriptRow - 1,
+						Seq:            row.Seq,
+						InterruptCount: row.InterruptCount,
+					})
+				}
+				return true
+			}
 			if row.Role != "user" && row.Role != "assistant" {
 				return true
 			}

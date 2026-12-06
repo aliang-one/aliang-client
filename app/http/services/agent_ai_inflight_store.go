@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -318,7 +319,18 @@ func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
 			continue
 		}
 		reported++
-		rememberInterrupted(run.SessionID, interruptedReasonWithCount(count), time.Now())
+		marker := rememberInterrupted(run.SessionID, interruptedReasonWithCount(count), time.Now())
+		// RUN-09:说明行同时落 journal(role=system,id 与详情注入行同式),续跑后重开
+		// 仍能看到中断记录;详情注入见到尾部同文不再重复。
+		if m.coreJournal != nil {
+			m.coreJournal.appendInterruptedNote(
+				run.SessionID,
+				"interrupted-"+strconv.FormatInt(marker.At.UnixNano(), 36),
+				marker.Reason,
+				marker.At.UTC().Format(time.RFC3339),
+				marker.Count,
+			)
+		}
 		// 写成功才出队并清盘上记录——否则每次重启都会把已收口的回合再「恢复」一遍。
 		inflightMu.Lock()
 		pendingReport = removeInflightRunFrom(pendingReport, run.SessionID, run.RunID)

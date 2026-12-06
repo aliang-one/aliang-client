@@ -596,6 +596,34 @@ func (j *agentCoreJournal) appendMsg(sessionID, role, messageID, text, ts string
 	j.markWrittenLocked(key)
 }
 
+// appendInterruptedNote RUN-09:把回合中断说明作为 role=system 的 msg 行落 journal
+// (message_id 固定 interrupted- 前缀,带链计数)。续跑后重开,详情/快照读回这行,
+// 「上一回合中断」的记录不随本地视图替换而丢失;展示读侧只放行这一种 system 行,
+// 模型上下文读侧不喂。message_id 由计数与时刻确定,重放(重复上报)天然去重。
+func (j *agentCoreJournal) appendInterruptedNote(sessionID, messageID, text, ts string, count int) {
+	if j == nil || j.dir == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	key := sessionID + "\x00system\x00" + messageID
+	if _, dup := j.written[key]; dup {
+		return
+	}
+	row := map[string]interface{}{
+		"kind":            "msg",
+		"role":            "system",
+		"message_id":      messageID,
+		"text":            text,
+		"ts":              ts,
+		"interrupt_count": count,
+	}
+	if !j.appendLineLocked(sessionID, row) {
+		return
+	}
+	j.markWrittenLocked(key)
+}
+
 // markWrittenLocked 记「该消息已落盘」并维护 FIFO 淘汰队列；调用方必须持有
 // j.mu（appendMsg 在持锁路径上调用）。
 func (j *agentCoreJournal) markWrittenLocked(key string) {
@@ -1226,6 +1254,26 @@ func (j *agentCoreJournal) seqBaselineLocked(sessionID string) int64 {
 		count++
 	}
 	return count
+}
+
+// journalRowPositiveInt 读行内正整数键（JSON 数字反序列化为 float64）；缺失/非
+// 正数视为无。
+func journalRowPositiveInt(raw interface{}) (int64, bool) {
+	switch v := raw.(type) {
+	case float64:
+		if v > 0 {
+			return int64(v), true
+		}
+	case int64:
+		if v > 0 {
+			return v, true
+		}
+	case int:
+		if v > 0 {
+			return int64(v), true
+		}
+	}
+	return 0, false
 }
 
 // journalRowSeq 读行内 seq（JSON 数字反序列化为 float64）；缺失/非正数视为无 seq。

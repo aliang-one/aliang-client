@@ -305,6 +305,9 @@ type agentAIMessage struct {
 	MessageID string
 	Content   string
 	CreatedAt time.Time
+	// InterruptCount RUN-09:持久化的中断说明行(role=system)携带的链计数;
+	// 非说明行为 0。
+	InterruptCount int
 	// Seq 是 journal 写侧分配的会话级单调序号（2026-11-10 聊天记录身份化）。
 	// 读侧原样透传到快照/详情 wire，供前端确定性排序与幂等合并；0 = 无该
 	// 字段（内存新消息、旧文件），调用方按既有数组序回落。

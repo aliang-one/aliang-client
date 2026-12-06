@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -206,6 +208,66 @@ func TestReportInterruptedRunsChainCount(t *testing.T) {
 	}
 	if _, ok := InterruptedMarkerFor("sess-chain"); ok {
 		t.Fatal("清零后不应再有激活的中断说明")
+	}
+}
+
+// TestInterruptedNotePersistedToJournal RUN-09:上报成功后中断说明作为 role=system
+// 的 msg 行落 journal(带链计数)——展示读侧(详情/快照)读回、模型上下文读侧不喂;
+// 续跑后重开仍能看到中断记录。
+func TestInterruptedNotePersistedToJournal(t *testing.T) {
+	setupInflightTest(t)
+	dir := t.TempDir()
+	m := newAgentAIManager()
+	m.coreJournal = newAgentCoreJournal(dir)
+	inflightMu.Lock()
+	pendingReport = []inflightRun{{SessionID: "sess-j", RunSeq: 1}}
+	inflightMu.Unlock()
+	m.reportInterruptedRuns(func(p interface{}) error { return nil })
+
+	display, _, err := readAgentCoreJournalTranscriptFrom(dir, "sess-j", true)
+	if err != nil {
+		t.Fatalf("读 journal: %v", err)
+	}
+	var notes []agentAIMessage
+	for _, msg := range display {
+		if strings.HasPrefix(msg.MessageID, "interrupted-") {
+			notes = append(notes, msg)
+		}
+	}
+	if len(notes) != 1 || notes[0].Role != "system" || notes[0].Content != inflightInterruptedReason || notes[0].InterruptCount != 1 {
+		t.Fatalf("展示读侧应读回 1 条中断说明行(count=1), got %+v", notes)
+	}
+	history, _, err := readAgentCoreJournalTranscriptFrom(dir, "sess-j", false)
+	if err != nil {
+		t.Fatalf("读 journal(上下文变体): %v", err)
+	}
+	for _, msg := range history {
+		if msg.Role == "system" {
+			t.Fatalf("模型上下文变体不得喂系统行: %+v", msg)
+		}
+	}
+	// 详情读回:持久化行在尾部,与标记注入行同文 → 不重复注入。
+	setTestAgentHome(t)
+	writeAgentCoreJournalFixture(t, agentCoreJournalDir(), "sess-k", "/tmp/pd")
+	svc := NewAgentService()
+	rememberInterrupted("sess-k", inflightInterruptedReason, time.Now())
+	marker, _ := InterruptedMarkerFor("sess-k")
+	newAgentCoreJournal(agentCoreJournalDir()).appendInterruptedNote("sess-k", "interrupted-"+strconv.FormatInt(marker.At.UnixNano(), 36), marker.Reason, marker.At.UTC().Format(time.RFC3339), marker.Count)
+	detail, err := svc.VibeSessionDetail("sess-k", 24, "")
+	if err != nil {
+		t.Fatalf("详情: %v", err)
+	}
+	n := 0
+	for _, row := range detail.Transcript {
+		if strings.HasPrefix(row.ID, "interrupted-") {
+			n++
+			if row.InterruptCount != 1 {
+				t.Fatalf("持久化行应带 interrupt_count=1, got %+v", row)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("详情应恰 1 条中断说明行(持久化 + 注入去重), got %d", n)
 	}
 }
 

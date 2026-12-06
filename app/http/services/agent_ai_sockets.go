@@ -505,6 +505,10 @@ func (m *agentAIManager) buildSessionSnapshotPayload(sessionID string) map[strin
 			if msg.Seq > 0 {
 				row["seq"] = msg.Seq
 			}
+			// RUN-09:持久化的中断说明行带链计数(与注入行同口径)。
+			if msg.InterruptCount > 0 {
+				row["interrupt_count"] = msg.InterruptCount
+			}
 			if !msg.CreatedAt.IsZero() {
 				row["ts"] = msg.CreatedAt.UTC().Format(time.RFC3339)
 			}

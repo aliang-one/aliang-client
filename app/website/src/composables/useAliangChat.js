@@ -66,7 +66,7 @@ export async function fetchFullJournalTranscript(id, fetchDetail, { limit = DEVI
 // （aiSessionId 存在）+ journal 清单有同 id 会话 + 非 running（流式气泡
 // 保护）+ TTL 外」时才需要以 journal 重建历史。running 中跳过——重建会把
 // 流式中的气泡换成 journal 块级快照；run 终态由既有快照对账接管。
-export function draftNeedsJournalReconcile(conv, journalSessions) {
+export function draftNeedsJournalReconcile(conv, journalSessions, { ignoreTtl = false } = {}) {
   if (!conv || conv.running) return false;
   // 流式气泡保护（2026-11-09 审计 REAL-high）：running 标记只在设备壳上置位，
   // 本地草稿流式中恒 undefined，旧守卫放行——journal 全量重建把直播气泡换成
@@ -76,7 +76,10 @@ export function draftNeedsJournalReconcile(conv, journalSessions) {
     && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running')) return false;
   if (!conv.aiSessionId) return false;
   if (!Array.isArray(journalSessions) || !journalSessions.some(s => s && s.id === conv.aiSessionId)) return false;
-  if (Date.now() - (conv.deviceLoadedAt || 0) <= DEVICE_SESSION_DETAIL_TTL_MS) return false;
+  // ignoreTtl:中断对账(untilInterrupted)由调用方显式要求现拉——同一会话 5 分钟内
+  // 连续中断时,上一次对账刚盖的戳会把后面几次全挡在门外(240 真机:第 2/3 次中断
+  // 一次详情都没拉,熔断永不触发)。running 气泡/清单成员等守卫照常。
+  if (!ignoreTtl && Date.now() - (conv.deviceLoadedAt || 0) <= DEVICE_SESSION_DETAIL_TTL_MS) return false;
   return true;
 }
 
@@ -2371,7 +2374,7 @@ export function useAliangChat() {
   // opts.untilInterrupted:agent 崩溃重启的对账重试用——转录里没有中断说明行
   // 时不 apply、返回 'skip'(错误气泡留着,原因落盘后下一次重试再换上)。
   async function reconcileDraftWithJournal(conv, { untilInterrupted = false } = {}) {
-    if (!draftNeedsJournalReconcile(conv, deviceSessions.value)) {
+    if (!draftNeedsJournalReconcile(conv, deviceSessions.value, { ignoreTtl: untilInterrupted })) {
       return conv && conv.running ? 'skip-running' : 'skip';
     }
     const { transcript, pageError } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);

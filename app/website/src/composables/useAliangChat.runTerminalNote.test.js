@@ -442,6 +442,26 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(FakeWebSocket.instances.length).toBe(before);
   });
 
+  it('同一会话 5 分钟内再次中断:untilInterrupted 对账绕过 TTL,拉详情让第 N 次说明进来', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    conv.deviceLoadedAt = Date.now(); // 上一次对账刚盖的戳:普通对账会被 5 分钟 TTL 挡住
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue (2 consecutive interruptions)';
+    detailMock.mockReset();
+    detailMock.mockResolvedValue({
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-dndbmtlcnsv5', role: 'system', content: reason, timestamp: '2026-12-06T03:14:54Z', interrupt_count: 2 },
+      ],
+    });
+
+    chat.reconcileDraftWithJournalRetry(conv, 2, 20, { untilInterrupted: true });
+    await new Promise(r => setTimeout(r, 60));
+    expect(getAgentSessionDetail.mock.calls.some(c => String(c[0]) === 'sess-z')).toBe(true);
+    const last = conv.messages.at(-1);
+    expect(last).toMatchObject({ kind: 'system', note: 'run_interrupted', interruptCount: 2, content: reason });
+  });
+
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
     // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
     // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。
