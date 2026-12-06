@@ -2359,6 +2359,11 @@ export function useAliangChat() {
     // 留在设置条上的「设备 agent 不在线 / 连接已中断」横幅已过时,清掉。只清这
     // 两句(它们只由 markRunsInterrupted 写入),其它错误文案(模型必填等)不动。
     if (untilInterrupted) clearStaleOfflineBanner();
+    // RUN-02 真机(2026-12-06):等审批时 agent 崩溃——对账把原因换上了,但断线前
+    // 挂着的审批卡还在(详情路径不碰审批),输入框被「有待审批请求」永久锁死,
+    // 而那张卡永远不可能被作答(消费方进程已死)。中断收口即清该会话在挂审批
+    // (键位记 handled,迟到的重投不复活)。
+    if (untilInterrupted) clearApprovalsForSession(conv, conv.aiSessionId);
     saveToStorage();
     return 'applied';
   }

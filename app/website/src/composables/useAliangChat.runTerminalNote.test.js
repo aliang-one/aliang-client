@@ -313,6 +313,37 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(chat.createError.value).toBe('模型必填');
   });
 
+  it('RUN-02:等审批时 agent 崩溃——中断对账成功后清掉在挂审批卡,输入框解锁', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    // 走会话池里的响应式代理:sendApprovalBlocked 是 computed,写 raw 对象不触发。
+    const live = chat.conversations.value.find(c => c.id === conv.id);
+    live.deviceLoadedAt = 0;
+    // 断线前挂着的审批卡(run 已死,永远不可能被作答)。
+    live.approvals = [{ key: 'sess-z:ap-1', id: 'ap-1', sessionId: 'sess-z', status: 'pending', title: 'Bash' }];
+    expect(chat.sendApprovalBlocked.value).toBe(true);
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    detailMock.mockResolvedValue({
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-dndbmtlcnsv5', role: 'system', content: reason, timestamp: '2026-12-06T03:14:54Z' },
+      ],
+    });
+
+    chat.reconcileDraftWithJournalRetry(live, 2, 20, { untilInterrupted: true });
+    await new Promise(r => setTimeout(r, 60));
+    expect(live.messages.at(-1).kind).toBe('system');
+    expect(live.approvals).toHaveLength(0);
+    expect(chat.sendApprovalBlocked.value).toBe(false);
+    // 迟到的重投不复活(sweepApprovalKey/handledApprovalIds 口径):帧再来也不落卡。
+    const sock = lastSock();
+    sock.readyState = FakeWebSocket.OPEN;
+    frame(sock, { type: 'ai.approval.request', session_id: 'sess-z', approval_id: 'ap-1', status: 'pending', title: 'Bash' });
+    await flushMicrotasks();
+    expect(live.approvals).toHaveLength(0);
+  });
+
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
     // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
     // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。
