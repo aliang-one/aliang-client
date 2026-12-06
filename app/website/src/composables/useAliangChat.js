@@ -2321,14 +2321,17 @@ export function useAliangChat() {
 
   // reconcileDraftWithJournalRetry 对账失败(典型:agent 崩溃重启窗口里核心代理到
   // 56433 被拒 → 500)或会话仍标 running(服务端收口前)有界重试:5s 起翻倍、最多
-  // 4 次(+0/+5/+15/+35s,覆盖 agent 启动 + 上报收口的 ~22s),成功/无事可做即停。
+  // 5 次(+0/+5/+15/+35/+75s,覆盖 agent 启动 + 上报收口 + 清单刷新),成功即停。
   // RUN-01/09 真机(2026-12-06):重连触发的对账撞上 agent 未起,一次失败后原因就
   // 再也拉不进来。
   const reconcileRetryTimers = new Map();
-  function reconcileDraftWithJournalRetry(conv, attempts = 4, delayMs = 5000) {
+  function reconcileDraftWithJournalRetry(conv, attempts = 5, delayMs = 5000) {
     if (!conv || chatDisposed) return;
+    // 除 'applied' 外都继续重试:'skip' 守卫在 agent 断线期间同样可能不成立
+    // (/api/agent/sessions 拉不到 → journal 清单为空),而 skip 不发请求,重试只是
+    // 重新评估守卫,代价为零;真正无 journal 的会话最多多评估几次即停。
     void reconcileDraftWithJournal(conv).then(result => {
-      if ((result !== 'error' && result !== 'skip-running') || attempts <= 1 || chatDisposed) return;
+      if (result === 'applied' || attempts <= 1 || chatDisposed) return;
       const prev = reconcileRetryTimers.get(conv.id);
       if (prev) clearTimeout(prev);
       const timer = setTimeout(() => {
