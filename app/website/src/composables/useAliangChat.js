@@ -2364,6 +2364,19 @@ export function useAliangChat() {
       }).catch(() => {});
   }
 
+  // 重开页面(228 真机):上次激活的草稿自动选中,不走侧栏点击路径,末尾的错误态
+  // 气泡(agent 崩溃/断线时标的)在 journal 已有中断说明后仍一直显示旧错误。
+  // 清单拉完后给它补一次对账;守卫与重试口径同 onopen 重连分支。
+  function reconcileRestoredActiveDraft() {
+    const active = activeConversation.value;
+    if (!active || active.deviceSession || active.running) return;
+    const msgs = Array.isArray(active.messages) ? active.messages : [];
+    const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
+    if (lastAsst && lastAsst.status === 'error') {
+      reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
+    }
+  }
+
   function selectConversation(id) {
     activeId.value = id;
     showMobileSidebar.value = false;
@@ -5127,7 +5140,13 @@ export function useAliangChat() {
   onMounted(() => {
     console.log('[aliang-chat] ChatPage mounted build=stream-v4 ws=' + aiSocketUrl());
     loadFromStorage();
-    loadDeviceSessions(); // 设备会话清单：每次进页拉取（权威在后端，不进 localStorage）
+    // 设备会话清单：每次进页拉取（权威在后端，不进 localStorage）。拉完给上次
+    // 激活的草稿补一次对账:重开页面自动选中的会话此前不走侧栏点击路径,末尾
+    // 的错误态气泡(agent 崩溃/断线时标的)在 journal 已有中断说明后仍一直显示
+    // 旧错误(228 真机:点侧栏项才换上原因)。
+    loadDeviceSessions()
+      .then(reconcileRestoredActiveDraft)
+      .catch(() => {});
     ensureAISocket().catch(() => {}); // Idle viewers also receive title updates.
     resubscribeRestoredRuns(); // 后台静默运行对账：恢复的 running 气泡向真值收敛
     // 审批卡 expires_at 倒计时刷新（30s 粒度，见 ChatApprovalCard 的 approvalExpiresLabel）
@@ -5281,6 +5300,7 @@ export function useAliangChat() {
     activeStopRequested,
     activeSubagentsByMessage,
     reconcileDraftWithJournalRetry,
+    reconcileRestoredActiveDraft,
     subagentWatchingTaskId,
     refetchSubagentsForSession,
     // 会话诊断（spec 2026-11-26-chat-info-drawer）：信息抽屉实时（progress
