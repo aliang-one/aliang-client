@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -288,6 +289,57 @@ func TestInterruptedNotePersistedToJournal(t *testing.T) {
 }
 
 // TestPersistInflightRunsAtomic 空表写 "[]" 而非删文件。
+//
+// TestClearRunningResetsInterruptedChainOnlyOnSuccess RUN-04:只有正常完成才清
+// 连续中断链;被杀的回合(killReason 非空:看门狗 / 判死 / 优雅退出 agent_shutdown)
+// 不算成功,链计数保留(242 真机:换装杀掉在跑回合后链被误清零)。
+func TestClearRunningResetsInterruptedChainOnlyOnSuccess(t *testing.T) {
+	setupInflightTest(t)
+	cases := []struct {
+		name        string
+		killReason  string
+		wantCleared bool
+	}{
+		{"正常完成→清零", "", true},
+		{"优雅退出杀掉→保留", "agent_shutdown", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newAgentAIManager()
+			defer m.closeAll()
+			sid := "s-chain"
+			activity := newAgentAIActivity()
+			_, cancel := context.WithCancel(context.Background())
+			m.mu.Lock()
+			m.sessions[sid] = &agentAISession{id: sid, runSeq: 1, cancel: cancel, activity: activity}
+			m.mu.Unlock()
+			run := agentAIRun{sessionID: sid, runID: "r", messageID: "m", runSeq: 1, activity: activity, cancel: cancel}
+			rec := &recordingWriter{}
+			g := m.attachRunGuard(run, rec.write)
+			if g == nil {
+				t.Fatal("guard not attached")
+			}
+			// 上一回合中断过一次,本回合起跑把说明停用、计数保留。
+			rememberInterrupted(sid, inflightInterruptedReason, time.Now())
+			addInflightRun(inflightRun{SessionID: sid, RunID: "r", RunSeq: 1, StartedAt: time.Now()})
+			if got := InterruptedChainCount(sid); got != 1 {
+				t.Fatalf("前置:链计数应 为 1, got %d", got)
+			}
+			if tc.killReason != "" {
+				activity.setKillReason(tc.killReason)
+			}
+			m.clearRunning(sid, 1, rec.write, g)
+			got := InterruptedChainCount(sid)
+			if tc.wantCleared && got != 0 {
+				t.Fatalf("正常完成后链应清零, got %d", got)
+			}
+			if !tc.wantCleared && got != 1 {
+				t.Fatalf("被杀回合不应清链, got %d", got)
+			}
+		})
+	}
+}
+
 func TestPersistInflightRunsAtomic(t *testing.T) {
 	path := setupInflightTest(t)
 	persistInflightRuns()

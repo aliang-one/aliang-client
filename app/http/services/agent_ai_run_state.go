@@ -34,6 +34,12 @@ func (m *agentAIManager) clearRunning(sessionID string, runSeq int, writeJSON ag
 			// markRunGuardDone 只有 agentcore 路径调用；缺了这一步，codex/claude
 			// 回合被合法 kill 后 30s 还会再跑一次多余的强拆（终态被 emitter 闸
 			// 丢弃，但会多一条 force_finalize 日志 + 一个多余 goroutine）。
+			// RUN-04:只有「正常完成」才清连续中断链——被判死 / 看门狗 / 优雅退出
+			// (agent_shutdown)杀掉的回合 killReason 非空,不算成功,链计数保留,
+			// 下一次中断继续累加(242 真机:换装杀掉在跑回合后链被误清零)。
+			if session.guard.activity.killReasonOr("") == "" {
+				resetInterruptedChain(sessionID)
+			}
 			session.guard.markDone()
 			session.guard = nil
 		}

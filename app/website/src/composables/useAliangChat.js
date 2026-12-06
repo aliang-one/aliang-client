@@ -4607,7 +4607,9 @@ export function useAliangChat() {
           // 在尾部已存在时不重复(重连重放同帧)。
           if (e.error && !reasonWrittenToBubble && mayTouchBubble) {
             const text = String(e.error);
-            const dup = conv.messages.slice(-3).some(
+            // 去重扫全会话(242 真机:中间夹了审批留痕条时只看尾部 3 条漏判,同一
+            // 原因被补了两条);系统说明条数量极少,全扫代价可忽略。
+            const dup = conv.messages.some(
               m => m && m.kind === 'system' && (m.note === 'run_terminal' || m.note === 'run_interrupted') && m.content === text,
             );
             if (!dup) {
