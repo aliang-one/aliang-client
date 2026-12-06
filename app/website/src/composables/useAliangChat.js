@@ -2296,19 +2296,42 @@ export function useAliangChat() {
   // running 中跳过——流式气泡保护，run 终态由既有快照对账接管）。TTL 语义
   // 与设备壳一致：deviceLoadedAt 是瞬态（conversationForStorage 剥离），
   // 跨页重开必重建。
+  // 返回 'applied' | 'skip' | 'error':error = 详情拉取失败(agent 本地服务未起等),
+  // 调用方可有界重试;deviceLoadedAt 不盖戳,下次触发仍会重拉。
   async function reconcileDraftWithJournal(conv) {
-    if (!draftNeedsJournalReconcile(conv, deviceSessions.value)) return;
-    const { transcript } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
-    if (!transcript.length) return;
+    if (!draftNeedsJournalReconcile(conv, deviceSessions.value)) return 'skip';
+    const { transcript, pageError } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
+    if (pageError) return 'error';
+    if (!transcript.length) return 'skip';
     // apply 前复查（守卫的 TOCTOU 缝）：守卫判定与 fetch 完成之间用户可能
     // 已发出新消息并建了 running 气泡——此时替换仍会吞流，宁可放弃本次对账
     // （下次 TTL 外/终态后再对）。
     if (conv.running
       || (Array.isArray(conv.messages)
-        && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return;
+        && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return 'skip';
     applyDeviceTranscript(conv, transcript);
     conv.deviceLoadedAt = now();
     saveToStorage();
+    return 'applied';
+  }
+
+  // reconcileDraftWithJournalRetry 对账失败(典型:agent 崩溃重启窗口里核心代理到
+  // 56433 被拒 → 500)有界重试:5s 起、最多 3 次,成功/跳过即停。RUN-01/09 真机
+  // (2026-12-06):重连触发的对账撞上 agent 未起,一次失败后原因就再也拉不进来。
+  const reconcileRetryTimers = new Map();
+  function reconcileDraftWithJournalRetry(conv, attempts = 3, delayMs = 5000) {
+    if (!conv || chatDisposed) return;
+    void reconcileDraftWithJournal(conv).then(result => {
+      if (result !== 'error' || attempts <= 1 || chatDisposed) return;
+      const prev = reconcileRetryTimers.get(conv.id);
+      if (prev) clearTimeout(prev);
+      const timer = setTimeout(() => {
+        reconcileRetryTimers.delete(conv.id);
+        reconcileDraftWithJournalRetry(conv, attempts - 1, delayMs * 2);
+      }, delayMs);
+      timer.unref?.();
+      reconcileRetryTimers.set(conv.id, timer);
+    }).catch(() => {});
   }
 
   function selectConversation(id) {
@@ -2859,7 +2882,7 @@ export function useAliangChat() {
           }
           const active = activeConversation.value;
           if (active && draftNeedsJournalReconcile(active, deviceSessions.value)) {
-            void reconcileDraftWithJournal(active);
+            reconcileDraftWithJournalRetry(active);
           }
         }
         aiSocketOpenedBefore = true;
@@ -5089,6 +5112,8 @@ export function useAliangChat() {
   function disposeChat() {
     chatDisposed = true;
     aiSocketOpenedBefore = false;
+    for (const timer of reconcileRetryTimers.values()) clearTimeout(timer);
+    reconcileRetryTimers.clear();
     if (aiIdleProbeTimer) {
       clearInterval(aiIdleProbeTimer);
       aiIdleProbeTimer = null;
@@ -5216,6 +5241,7 @@ export function useAliangChat() {
     activeHasRunningSubagents,
     activeStopRequested,
     activeSubagentsByMessage,
+    reconcileDraftWithJournalRetry,
     subagentWatchingTaskId,
     refetchSubagentsForSession,
     // 会话诊断（spec 2026-11-26-chat-info-drawer）：信息抽屉实时（progress

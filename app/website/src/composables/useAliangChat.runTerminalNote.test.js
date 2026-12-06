@@ -4,10 +4,12 @@
 // 同一原因尾部已存在时不重复(重连重放同帧)。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const detailMock = vi.fn(async () => ({ transcript: [] }));
+
 vi.mock('../services/agentApi', () => ({
   getAgentIntegrations: vi.fn(),
   getAgentSessions: vi.fn(),
-  getAgentSessionDetail: vi.fn(async () => ({ transcript: [] })),
+  getAgentSessionDetail: vi.fn((...args) => detailMock(...args)),
   uploadChatAttachment: vi.fn(),
 }));
 
@@ -145,7 +147,7 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     // journal 清单里有该会话,draftNeedsJournalReconcile 的清单门才过。
     useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
     conv.deviceLoadedAt = Date.now();
-    getAgentSessionDetail.mockClear();
+    detailMock.mockClear();
 
     // 断线 → 重连:composable 的重连排期会建新 socket(FakeWebSocket.instances 增长)。
     sock.readyState = FakeWebSocket.CLOSED;
@@ -165,5 +167,29 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     // TTL 被清零(对账后会被重新盖戳,但详情已拉过一次)。
     expect(getAgentSessionDetail).toHaveBeenCalled();
     expect(getAgentSessionDetail.mock.calls.some(c => String(c[0]) === 'sess-z')).toBe(true);
+  });
+
+  it('对账拉取失败(agent 未起 → 500)后有界重试,agent 起来后原因被拉进来', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    conv.deviceLoadedAt = 0;
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    detailMock.mockRejectedValueOnce(new Error('500 User agent process is not running'));
+    detailMock.mockResolvedValue({
+      transcript: [
+        { role: 'user', content: '问题', timestamp: '2026-12-06T02:41:56Z' },
+        { role: 'system', content: reason, timestamp: '2026-12-06T02:42:38Z' },
+      ],
+    });
+
+    chat.reconcileDraftWithJournalRetry(conv, 3, 20);
+    await new Promise(r => setTimeout(r, 400));
+    // 第一次失败 → 重试成功 → 原因以系统气泡出现在末尾。
+    expect(detailMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const last = conv.messages.at(-1);
+    expect(last.kind).toBe('system');
+    expect(String(last.content)).toBe(reason);
+    expect(conv.deviceLoadedAt).toBeGreaterThan(0);
   });
 });
