@@ -38,12 +38,60 @@ var (
 	// interruptedMarkers 记录「该会话上一回合已中断」的人话原因(上报成功时写入,
 	// 该会话下一次起跑时清除)。仪表盘重开会话只装 journal 详情、且重启窗口里错过
 	// 了终态帧——没有这个标记,用户重开只看到「!」不知道为什么(2026-12-06 真机)。
+	// **落盘**:回合在用户态 agent 进程跑、标记写在它内存里,而仪表盘的详情由核心
+	// 进程直接读 journal——跨进程看不见,必须经 interrupted_markers.json 传递。
 	interruptedMarkers = map[string]interruptedMarker{}
 )
 
 type interruptedMarker struct {
-	Reason string
-	At     time.Time
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+const interruptedMarkersFilename = "interrupted_markers.json"
+
+func interruptedMarkersFilePath() (string, error) {
+	statePath, err := agentStatePath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(statePath), interruptedMarkersFilename), nil
+}
+
+// loadInterruptedMarkers 读盘(每次调用现读:文件极小、详情请求低频;核心进程没有
+// 内存表,只能靠文件)。缺失/解析失败按空处理。
+func loadInterruptedMarkers() map[string]interruptedMarker {
+	out := map[string]interruptedMarker{}
+	path, err := interruptedMarkersFilePath()
+	if err != nil {
+		return out
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// persistInterruptedMarkersLocked 原子写(tmp+rename)。调用方持 inflightMu。
+func persistInterruptedMarkersLocked() {
+	path, err := interruptedMarkersFilePath()
+	if err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(interruptedMarkers, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
 }
 
 func rememberInterrupted(sessionID, reason string, at time.Time) {
@@ -51,21 +99,25 @@ func rememberInterrupted(sessionID, reason string, at time.Time) {
 		return
 	}
 	inflightMu.Lock()
+	// 以盘上为准合并:标记可能由上一进程写入,本进程内存表未必完整。
+	interruptedMarkers = loadInterruptedMarkers()
 	interruptedMarkers[sessionID] = interruptedMarker{Reason: reason, At: at}
+	persistInterruptedMarkersLocked()
 	inflightMu.Unlock()
 }
 
 // InterruptedMarkerFor 会话详情用:上一回合的中断原因(无则零值,false)。
 func InterruptedMarkerFor(sessionID string) (interruptedMarker, bool) {
-	inflightMu.Lock()
-	defer inflightMu.Unlock()
-	m, ok := interruptedMarkers[sessionID]
+	// 现读盘:核心进程没有内存表;agent 进程内存表与盘一致(写即落盘)。
+	m, ok := loadInterruptedMarkers()[sessionID]
 	return m, ok
 }
 
 func clearInterruptedMarker(sessionID string) {
 	inflightMu.Lock()
+	interruptedMarkers = loadInterruptedMarkers()
 	delete(interruptedMarkers, sessionID)
+	persistInterruptedMarkersLocked()
 	inflightMu.Unlock()
 }
 
