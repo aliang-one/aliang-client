@@ -533,9 +533,9 @@ func (s *AgentService) runRemoteAgentSession(conn *websocket.Conn, accounts ...s
 	// 在飞 run 的会话若不在册就会静默失联。按本机活跃 run 权威补订；门关着
 	// 也没关系，订阅集在内存里，门开后扇出照常投递。
 	s.ai.resubscribeRemoteAISessionsForActiveRuns()
-	// RUN-01:上报上一进程遗留的在途回合(崩溃/被杀路径)。只报一次——
-	// takePendingInterruptedRuns 取后清空,重连不重复。
-	s.ai.reportInterruptedRuns(writeJSON)
+	// RUN-01 的遗留回合上报不在这里发:建连时 agent 可能还没注册完,writer 的
+	// 「等注册」有期限,慢一点就写失败(2026-12-06 真机)。改在 agent.registered
+	// ack 分支里发(见下),写失败的保留到下次 ack 重试。
 
 	// Read liveness: enforce a read deadline that is refreshed by inbound pongs
 	// (and any application message). If the peer goes silent the deadline fires
@@ -833,6 +833,15 @@ func (s *AgentService) handleRemoteAgentMessage(ctx context.Context, msg map[str
 		s.applyCloudOperation(account, msg)
 	case models.AgentEventRegistered:
 		logger.Info(fmt.Sprintf("[AGENT-BOOT] remote_connection registered_ack server_device_id=%s", strings.TrimSpace(fmt.Sprint(msg["device_id"]))))
+		// RUN-01:注册确认后上报上一进程遗留的在途回合(崩溃/被杀路径)。此时写
+		// 必然通过;写成功的才出队并清盘,失败的留到下次 ack 重试。
+		s.ai.reportInterruptedRuns(func(p interface{}) error {
+			w := s.currentRemoteWriter()
+			if w == nil {
+				return errors.New("remote agent writer unavailable (disconnected)")
+			}
+			return w(p)
+		})
 		// 增量协议轻对账(零新协议):agent.registered 每帧必回。对账源=
 		// server_session_count(服务端真实总量,2026-11-28 rank3);老服务端
 		// 回落 vibe_session_count(行为与旧版一致)。服务端归零而基线非零 =

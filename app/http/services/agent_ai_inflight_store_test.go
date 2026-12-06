@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -107,18 +108,22 @@ func TestLoadInflightRunsCorruptFile(t *testing.T) {
 	}
 }
 
-// TestTakePendingInterruptedRuns 取后清空,第二次返回空(WS 重连不重复上报)。
-func TestTakePendingInterruptedRuns(t *testing.T) {
+// TestPendingInterruptedRunsSnapshot 快照不移除:出队只发生在写成功之后
+// (2026-12-06 真机修正——此前 take 即清空,写失败就丢记录)。
+func TestPendingInterruptedRunsSnapshot(t *testing.T) {
 	setupInflightTest(t)
 	inflightMu.Lock()
 	pendingReport = []inflightRun{{SessionID: "s", RunID: "r"}}
 	inflightMu.Unlock()
 
-	if got := takePendingInterruptedRuns(); len(got) != 1 {
-		t.Fatalf("first take = %d, want 1", len(got))
+	got := pendingInterruptedRuns()
+	if len(got) != 1 {
+		t.Fatalf("snapshot = %d, want 1", len(got))
 	}
-	if got := takePendingInterruptedRuns(); len(got) != 0 {
-		t.Fatalf("second take = %d, want 0", len(got))
+	// 快照是副本:改快照不影响队列;再取仍为 1。
+	got[0].SessionID = "mutated"
+	if again := pendingInterruptedRuns(); len(again) != 1 || again[0].SessionID != "s" {
+		t.Fatalf("snapshot must be a non-destructive copy: %+v", again)
 	}
 }
 
@@ -227,5 +232,37 @@ func TestReportInterruptedRunsLoadsDiskOnFreshProcess(t *testing.T) {
 	}
 	if sent[0]["error"] == "" || sent[0]["run_seq"] != 2 {
 		t.Fatalf("上报帧缺可读 error / run_seq: %v", sent[0])
+	}
+}
+
+// 2026-12-06 真机发现:建连后立刻上报,agent 注册慢于 writer 的等注册期限 → 写
+// 失败;旧实现 take 后清空,这条记录就永远丢了,而盘上记录又不清,每次重启都再
+// 「恢复」一遍。修正:写失败保留待上报与盘上记录,下次 agent.registered 重试;
+// 写成功才出队并清盘。
+func TestReportInterruptedRunsRetriesUntilWrittenThenClearsDisk(t *testing.T) {
+	path := setupInflightTest(t)
+	m := newAgentAIManager()
+	inflightMu.Lock()
+	pendingReport = []inflightRun{{SessionID: "sess-r", RunID: "run-r", RunSeq: 1}}
+	inflightRuns[inflightKey("sess-r", "run-r")] = inflightRun{SessionID: "sess-r", RunID: "run-r", RunSeq: 1}
+	inflightMu.Unlock()
+	persistInflightRuns()
+
+	// 第一次写失败(模拟 agent 未注册完):记录必须还在。
+	m.reportInterruptedRuns(func(interface{}) error { return errors.New("remote agent not registered within deadline") })
+	inflightMu.Lock()
+	remain := len(pendingReport)
+	inflightMu.Unlock()
+	if remain != 1 || len(loadInflightRuns(path)) != 1 {
+		t.Fatalf("写失败后记录丢失: pending=%d disk=%d, want 1/1", remain, len(loadInflightRuns(path)))
+	}
+	// 第二次写成功(模拟 agent.registered 后重试):出队并清盘。
+	var sent int
+	m.reportInterruptedRuns(func(interface{}) error { sent++; return nil })
+	inflightMu.Lock()
+	remain = len(pendingReport)
+	inflightMu.Unlock()
+	if sent != 1 || remain != 0 || len(loadInflightRuns(path)) != 0 {
+		t.Fatalf("写成功后未出队/清盘: sent=%d pending=%d disk=%d", sent, remain, len(loadInflightRuns(path)))
 	}
 }

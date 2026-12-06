@@ -145,13 +145,13 @@ func persistInflightRuns() {
 	}
 }
 
-// takePendingInterruptedRuns 取出启动时恢复的遗留回合(取后清空,只报一次)。
-// WS 每次重连都会调本函数,第二次起返回空。
-func takePendingInterruptedRuns() []inflightRun {
+// pendingInterruptedRuns 返回待上报快照(不移除;写成功的才由 reportInterruptedRuns
+// 逐条移除,写失败的留着下次 agent.registered 重试)。
+func pendingInterruptedRuns() []inflightRun {
 	inflightMu.Lock()
 	defer inflightMu.Unlock()
-	runs := pendingReport
-	pendingReport = nil
+	runs := make([]inflightRun, len(pendingReport))
+	copy(runs, pendingReport)
 	return runs
 }
 
@@ -167,7 +167,8 @@ func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
 	// 早于本进程第一次 addInflightRun,这里必须自己初始化(2026-12-06 真机发现:
 	// 此前不初始化,重启后永远报不出遗留回合)。
 	initInflightStore()
-	runs := takePendingInterruptedRuns()
+	runs := pendingInterruptedRuns()
+	reported := 0
 	for _, run := range runs {
 		payload := map[string]interface{}{
 			"type":       "ai.status",
@@ -182,9 +183,27 @@ func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
 		if err := write(payload); err != nil {
 			logger.Warn(fmt.Sprintf("[ai.inflight] report_failed session=%s run=%s err=%v",
 				run.SessionID, run.RunID, err))
+			continue
 		}
+		reported++
+		// 写成功才出队并清盘上记录——否则每次重启都会把已收口的回合再「恢复」一遍。
+		inflightMu.Lock()
+		pendingReport = removeInflightRunFrom(pendingReport, run.SessionID, run.RunID)
+		inflightMu.Unlock()
+		removeInflightRun(run.SessionID, run.RunID)
 	}
-	if len(runs) > 0 {
-		logger.Info(fmt.Sprintf("[ai.inflight] reported_interrupted count=%d", len(runs)))
+	if reported > 0 {
+		logger.Info(fmt.Sprintf("[ai.inflight] reported_interrupted count=%d", reported))
 	}
+}
+
+func removeInflightRunFrom(list []inflightRun, sessionID, runID string) []inflightRun {
+	out := list[:0]
+	for _, r := range list {
+		if r.SessionID == sessionID && r.RunID == runID {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
