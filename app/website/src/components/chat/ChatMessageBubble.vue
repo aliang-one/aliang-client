@@ -165,6 +165,23 @@
                管线里被剥成静态卡，红泡独不剥）。纯过滤后仍是转义插值，
                防注入语义不变。 -->
           <template v-else>{{ plainContent }}</template>
+          <!-- SUB-20:派发消息下方的聚合条——这轮派了几个子 agent、几个在跑 /
+               完了。摘要由 ChatMessageList 按 msg.id 从 subagentsByMessage 取出。 -->
+          <div
+            v-if="msg.role === 'assistant' && subagentSummary && subagentSummary.total > 0"
+            data-testid="chat-subagent-dispatch-strip"
+            class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-slate-200 pt-1.5 text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400"
+          >
+            <span class="inline-flex items-center gap-1 font-medium">
+              <span class="material-symbols-outlined text-sm leading-none">account_tree</span>
+              {{ t('chat_subagentDispatched', { n: subagentSummary.total }) }}
+            </span>
+            <span v-if="subagentSummary.running" class="text-primary">{{ t('chat_subagentEntryRunning', { n: subagentSummary.running }) }}</span>
+            <span v-if="subagentSummary.queued" class="text-sky-500">{{ t('chat_subagentEntryQueued', { n: subagentSummary.queued }) }}</span>
+            <span v-if="subagentSummary.completed">{{ t('chat_subagentEntryDone', { n: subagentSummary.completed }) }}</span>
+            <span v-if="subagentSummary.failed" class="text-red-500">{{ t('chat_subagentEntryFailed', { n: subagentSummary.failed }) }}</span>
+            <span v-if="subagentSummary.interrupted" class="text-amber-500">{{ t('chat_subagentEntryInterrupted', { n: subagentSummary.interrupted }) }}</span>
+          </div>
         </div>
       </div>
     </template>
@@ -190,6 +207,9 @@ const props = defineProps({
   recallEnabled: { type: Boolean, default: true },
   // 在挂交互卡的 option_id 集合（Task 14 防双份），透传给 ChatMarkdown。
   hiddenOptionIds: { type: Array, default: () => [] },
+  // SUB-20:本条消息派发的子 agent 摘要({total, running, queued, completed,
+  // failed, interrupted}),无则 null,气泡不渲染聚合条。
+  subagentSummary: { type: Object, default: null },
 });
 
 const emit = defineEmits(['recall']);

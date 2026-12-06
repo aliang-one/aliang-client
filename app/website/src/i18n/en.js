@@ -445,6 +445,7 @@ export default {
   chat_subagentEntryFailed: '{n} failed',
   chat_subagentEntryInterrupted: '{n} interrupted',
   chat_subagentEntryStopping: 'stopping',
+  chat_subagentDispatched: '{n} subagents dispatched',
   chat_subagentEntryView: 'View details',
   // Subagent panel + detail (Task 8, spec 2026-11-07-subagent-panel §3).
   chat_subagentPanelClose: 'Close',

@@ -105,7 +105,7 @@ import {
   recallCreatePayload,
   sliceMessagesBefore,
 } from '../utils/chatRecall';
-import { applySubagentEvent, hasActiveSubagents } from '../utils/subagentPanel';
+import { applySubagentEvent, hasActiveSubagents, summarizeSubagentsByMessage } from '../utils/subagentPanel';
 import { chatTurnBareId } from '../utils/chatTimeline';
 
 const STORAGE_KEY = 'aliang-chat-data';
@@ -953,6 +953,7 @@ export function subagentFrameToReducerMsg(e) {
     durationMs: e.duration_ms ?? null,
     summary: e.summary ?? null,
     statusDetail: e.status_detail ?? null,
+    messageId: typeof e.message_id === 'string' ? e.message_id : null,
     // SUB-15:实时帧没有 started_at,客户端收到时刻作为运行中已用时的起点。
     receivedAt: Date.now(),
   };
@@ -1110,6 +1111,7 @@ export function subagentDetailToReducerEntry(detail) {
     durationMs: Number.isFinite(detail.duration_ms) ? detail.duration_ms : null,
     summary: detail.summary || null,
     statusDetail: typeof detail.status_detail === 'string' && detail.status_detail ? detail.status_detail : null,
+    messageId: typeof detail.message_id === 'string' && detail.message_id ? detail.message_id : null,
     result: detail.result || null,
     startedAt: detail.started_at || null,
     endedAt: detail.ended_at || null,
@@ -1685,6 +1687,9 @@ export function useAliangChat() {
   // SUB-16「停止中」：用户已点停止、终态还没到的窗口（stopRun 置位，终态关窗
   // 清零）。入口条据此把「运行中」改写成「停止中」。
   const activeStopRequested = computed(() => activeConversation.value?.stopRequested === true);
+  // SUB-20:按派发消息(父 assistant message id)聚合当前会话的子 agent,消息气泡
+  // 下方的聚合条按 msg.id 取用。无 messageId 的条目不参与。
+  const activeSubagentsByMessage = computed(() => summarizeSubagentsByMessage(activeSubagents.value));
 
   // 「正在看该子agent详情」判定（spec M1 的 hook）：面板打开且选中某条目时才
   // 允许终态帧触发详情静默重拉。Task 8 面板选中态的落点（先声明占位 ref，
@@ -5166,6 +5171,7 @@ export function useAliangChat() {
     activeSubagents,
     activeHasRunningSubagents,
     activeStopRequested,
+    activeSubagentsByMessage,
     subagentWatchingTaskId,
     refetchSubagentsForSession,
     // 会话诊断（spec 2026-11-26-chat-info-drawer）：信息抽屉实时（progress

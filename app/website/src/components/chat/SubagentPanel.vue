@@ -11,7 +11,7 @@
     <!-- 遮罩：移动全屏态打底，桌面 drawer 点击空白处关闭 -->
     <div
       data-testid="chat-subagent-panel-backdrop"
-      class="fixed inset-0 z-[940] bg-black/50"
+      class="fixed inset-0 z-[940] bg-black/50 md:hidden"
       @click="emit('close')"
     ></div>
 

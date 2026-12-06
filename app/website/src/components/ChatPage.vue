@@ -79,6 +79,7 @@
         :tool-asks="activeToolAsks"
         :hidden-option-ids="hiddenOptionIds"
         :now-tick="nowTick"
+        :subagents-by-message="activeSubagentsByMessage"
         :set-container="setMessagesContainer"
         :near-bottom="messagesNearBottom"
         :set-near-bottom="setMessagesNearBottom"
@@ -203,6 +204,7 @@ const {
   activeSteerItems,
   activeSubagents,
   activeStopRequested,
+  activeSubagentsByMessage,
   applySessionSettings,
   applySlash,
   cancelRecall,

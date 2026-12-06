@@ -22,6 +22,8 @@ const blankEntry = taskId => ({
   durationMs: null,
   summary: null,
   statusDetail: null,
+  // SUB-20:派发这批子 agent 的父 assistant 消息 id(帧 message_id),聚合条按它归并。
+  messageId: null,
   // SUB-15:运行中已用时的起点。详情路径给 ISO 字符串(started_at),实时帧路径
   // 由调用方盖 receivedAt(数字)兜底——帧里没有 started_at,客户端首次见到
   // 即视为起点(误差 ≤ 一帧)。
@@ -74,6 +76,7 @@ export function applySubagentEvent(subagents, msg) {
       name: (typeof msg.subagentType === 'string' && msg.subagentType) ? msg.subagentType : msg.taskId,
       description: msg.description ?? null,
       startedAt: msg.startedAt ?? msg.receivedAt ?? null,
+      messageId: msg.messageId ?? null,
     }];
   }
 
@@ -94,6 +97,7 @@ export function applySubagentEvent(subagents, msg) {
       name: (typeof msg.subagentType === 'string' && msg.subagentType) ? msg.subagentType : msg.taskId,
       description: msg.description ?? null,
       currentStep: msg.currentStep ?? null,
+      messageId: msg.messageId ?? null,
     }];
   }
 
@@ -188,4 +192,23 @@ export function subagentElapsedMs(subagent, nowMs) {
   const now = Number(nowMs);
   if (!Number.isFinite(start) || start <= 0 || !Number.isFinite(now)) return 0;
   return Math.max(0, now - start);
+}
+
+// SUB-20:按父消息(派发消息)聚合子 agent,供消息下方的聚合条显示「派了几个 /
+// 几个在跑 / 几个完了」。没有 messageId 的条目(详情旧版/未知来源)不参与。
+// 返回 Map<messageId, {total, running, queued, completed, failed, interrupted}>。
+export function summarizeSubagentsByMessage(subagents) {
+  const byMessage = new Map();
+  for (const s of Array.isArray(subagents) ? subagents : []) {
+    if (!s || !s.messageId) continue;
+    const cur = byMessage.get(s.messageId) || {
+      total: 0, running: 0, queued: 0, completed: 0, failed: 0, interrupted: 0,
+    };
+    cur.total += 1;
+    if (s.phase === 'queued') cur.queued += 1;
+    else if (ACTIVE_PHASES.has(s.phase)) cur.running += 1;
+    else if (TERMINAL_PHASES.has(s.phase)) cur[s.phase] += 1;
+    byMessage.set(s.messageId, cur);
+  }
+  return byMessage;
 }

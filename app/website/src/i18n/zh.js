@@ -443,6 +443,7 @@ export default {
   chat_subagentEntryFailed: '{n} 失败',
   chat_subagentEntryInterrupted: '{n} 中断',
   chat_subagentEntryStopping: '停止中',
+  chat_subagentDispatched: '派了 {n} 个子 agent',
   chat_subagentEntryView: '查看详情',
   // 子agent面板与详情（Task 8, spec 2026-11-07-subagent-panel §三），与 en.js
   // 成对维护（i18n.test.js 守键集）。

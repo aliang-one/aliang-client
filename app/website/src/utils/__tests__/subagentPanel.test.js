@@ -6,6 +6,7 @@ import {
   formatSubagentDuration,
   formatSubagentTokens,
   subagentElapsedMs,
+  summarizeSubagentsByMessage,
 } from '../subagentPanel';
 
 // 构造 ai.subagent 事件帧的便捷工厂
@@ -138,6 +139,25 @@ describe('applySubagentEvent', () => {
     expect(subagentElapsedMs({ phase: 'started', startedAt: '1970-01-01T00:00:01.000Z' }, 3000)).toBe(2000);
     expect(subagentElapsedMs({ phase: 'progress', startedAt: null }, 9999)).toBe(0);
     expect(subagentElapsedMs({ phase: 'progress', startedAt: 5000 }, 1000)).toBe(0);
+  });
+
+  it('SUB-20:messageId 随 started/queued 帧落到条目;按父消息聚合(无 messageId 不计)', () => {
+    const out = applySubagentEvent([], ev('t1', 'started', { messageId: 'm-1', receivedAt: 1000 }));
+    expect(out[0].messageId).toBe('m-1');
+    const queued = applySubagentEvent(out, ev('t2', 'queued', { messageId: 'm-1', currentStep: '排队' }));
+    expect(queued[1].messageId).toBe('m-1');
+    const noId = applySubagentEvent(queued, ev('t3', 'started', { receivedAt: 1000 }));
+    expect(noId[2].messageId).toBeNull();
+
+    let list = applySubagentEvent(noId, ev('t1', 'progress', { toolUses: 2 }));
+    list = applySubagentEvent(list, ev('t2', 'completed', { durationMs: 1200 }));
+    const byMessage = summarizeSubagentsByMessage(list);
+    expect(byMessage.get('m-1')).toEqual({
+      total: 2, running: 1, queued: 0, completed: 1, failed: 0, interrupted: 0,
+    });
+    // t3 没有 messageId,不参与任何聚合
+    expect(byMessage.size).toBe(1);
+    expect(summarizeSubagentsByMessage(null).size).toBe(0);
   });
 
   it('终态后迟到 progress 不复活条目(phase 钉死+原引用)', () => {
