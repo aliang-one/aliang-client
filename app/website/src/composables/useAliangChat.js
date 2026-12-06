@@ -4398,8 +4398,32 @@ export function useAliangChat() {
           // 文案行与渲染腿同门（二轮评审 major 探针实证）：own-send 期外来
           // 终态不得把停止文案写进本端在途占位泡（真 delta 会续写在污染文本
           // 之后并随 persist 落盘）。
-          if (asst && !asst.content && (matchedById || !isOwnSendInFlight(conv))) {
+          // 在途发送让位口径(评审 R-major):own-send 期的外来终态不得改写本端占位泡。
+          const mayTouchBubble = matchedById || !isOwnSendInFlight(conv);
+          const reasonWrittenToBubble = Boolean(asst && !asst.content && mayTouchBubble);
+          if (reasonWrittenToBubble) {
             asst.content = e.error || t('chat_runStopped');
+          }
+          // RUN-01/RUN-09:终态带人话原因但运行气泡已不在(断线时被标成错误态)
+          // 或已有正文时,原因此前直接丢掉——用户只看到「!」不知道为什么。补一条
+          // 系统胶囊(命中与否都补:命中会话的气泡同样可能已关/已有正文);同一原因
+          // 在尾部已存在时不重复(重连重放同帧)。
+          if (e.error && !reasonWrittenToBubble && mayTouchBubble) {
+            const text = String(e.error);
+            const dup = conv.messages.slice(-3).some(
+              m => m && m.kind === 'system' && m.note === 'run_terminal' && m.content === text,
+            );
+            if (!dup) {
+              conv.messages.push({
+                role: 'assistant',
+                kind: 'system',
+                note: 'run_terminal',
+                content: text,
+                status: 'done',
+                ts: now(),
+              });
+              scrollToBottom();
+            }
           }
           // 账务腿归属门控（评审 R-major：第三条终态腿——手动停止/看门狗击杀/
           // 限流类终止只发终态 ai.status 不发 ai.done/error，恰是迟到终态最常见
