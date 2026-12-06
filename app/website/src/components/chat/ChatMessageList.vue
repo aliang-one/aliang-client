@@ -54,6 +54,7 @@
               :hidden-option-ids="hiddenOptionIds"
               :subagent-summary="subagentsByMessage && item.id ? subagentsByMessage.get(item.id) : null"
               @recall="emit('recall', $event)"
+              @resume-interrupted="emit('resume-interrupted', item, $event)"
             />
             <!-- 插话气泡（原 Task 4 轻量条融入时间线）：⚡ 徽 + 插话标签 +
                  状态 chip（steerStatusLabel 六态）+ 正文/失败详情。v-else-if
@@ -152,7 +153,7 @@ const props = defineProps({
   scrollToBottom: { type: Function, required: true },
 });
 
-const emit = defineEmits(['approval-respond', 'option-respond', 'tool-ask-respond', 'recall']);
+const emit = defineEmits(['approval-respond', 'option-respond', 'tool-ask-respond', 'recall', 'resume-interrupted']);
 
 const { t } = useI18n();
 

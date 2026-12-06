@@ -366,6 +366,82 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     });
   });
 
+  // RUN-05/09:中断说明上一键「继续」——同一会话发续跑文案(带「先核对已完成动作」
+  // 提示)接上原上下文;「重新开始」重发上一条提问并经确认;RUN-04:连续 ≥3 次
+  // 拒绝一键续跑(返回 false、不建新连接、不发消息)。
+  function interruptedConv(id) {
+    return {
+      id, title: '', provider: 'agentcore', model: 'glm-x', aiSessionId: 'sess-z',
+      messages: [
+        { role: 'user', content: '原问题', status: 'done', ts: 1, messageId: 'm-u1' },
+        { role: 'assistant', kind: 'system', note: 'run_interrupted', content: 'Agent restarted mid-run', interruptCount: 1, status: 'done', ts: 2 },
+      ],
+      approvals: [], optionCards: [], toolAsks: [],
+    };
+  }
+
+  async function settleResume(chat, promise) {
+    await flushMicrotasks();
+    const sock = lastSock();
+    sock.readyState = FakeWebSocket.OPEN;
+    sock.onopen();
+    await flushMicrotasks();
+    frame(sock, { type: 'ai.session.created', session_id: 'sess-z' });
+    await flushMicrotasks();
+    return promise;
+  }
+
+  it('RUN-05/09:一键「继续」发续跑文案,接原上下文', async () => {
+    const chat = useAliangChat();
+    const conv = interruptedConv('c3');
+    chat.conversations.value.push(conv);
+    chat.activeId.value = 'c3';
+    const before = FakeWebSocket.instances.length;
+    const ok = await settleResume(chat, chat.resumeInterrupted(conv));
+    expect(ok).toBe(true);
+    const sock = lastSock();
+    expect(FakeWebSocket.instances.length).toBe(before + 1);
+    const sent = sock.sent.map(s => JSON.parse(s)).find(p => p.type === 'ai.message');
+    const resumeText = useI18n().t('chat_runResumePrompt');
+    expect(sent.content).toBe(resumeText);
+    // 记录不丢:说明行仍在,续跑提问作为新 user 气泡落在其后。
+    expect(conv.messages[1].note).toBe('run_interrupted');
+    expect(conv.messages.at(-2)).toMatchObject({ role: 'user', content: resumeText });
+  });
+
+  it('RUN-05:「重新开始」经确认后重发上一条提问(带核对提示);取消则不发', async () => {
+    const chat = useAliangChat();
+    const conv = interruptedConv('c4');
+    chat.conversations.value.push(conv);
+    chat.activeId.value = 'c4';
+    const prevConfirm = globalThis.confirm;
+    globalThis.confirm = vi.fn(() => false);
+    const before = FakeWebSocket.instances.length;
+    expect(await chat.resumeInterrupted(conv, { restart: true })).toBe(false);
+    expect(globalThis.confirm).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances.length).toBe(before);
+
+    globalThis.confirm = vi.fn(() => true);
+    const ok = await settleResume(chat, chat.resumeInterrupted(conv, { restart: true }));
+    globalThis.confirm = prevConfirm;
+    expect(ok).toBe(true);
+    const sent = lastSock().sent.map(s => JSON.parse(s)).find(p => p.type === 'ai.message');
+    expect(sent.content).toContain('原问题');
+    expect(sent.content).toContain(useI18n().t('chat_runRestartPrompt', { prompt: '原问题' }));
+  });
+
+  it('RUN-04:连续中断 ≥3 次拒绝一键续跑', async () => {
+    const chat = useAliangChat();
+    const conv = interruptedConv('c5');
+    conv.messages[1].interruptCount = 3;
+    chat.conversations.value.push(conv);
+    chat.activeId.value = 'c5';
+    const before = FakeWebSocket.instances.length;
+    expect(await chat.resumeInterrupted(conv)).toBe(false);
+    expect(await chat.resumeInterrupted(conv, { restart: true })).toBe(false);
+    expect(FakeWebSocket.instances.length).toBe(before);
+  });
+
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
     // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
     // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。

@@ -32,6 +32,63 @@ function mountBubble(msg) {
   return el;
 }
 
+// RUN-05/09:可续跑的中断说明——「继续 / 重新开始」动作;RUN-04:连续 ≥3 次收起
+// 动作、显示人工处理提示。run_terminal 只有带 resume(agent_restart 终态帧)才挂动作。
+function mountInterrupted(msg) {
+  const emitted = [];
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const app = createApp({ render: () => h(ChatMessageBubble, { msg, onResumeInterrupted: (p) => emitted.push(p) }) });
+  app.mount(el);
+  mountedApps.push({ app, el });
+  return { el, emitted };
+}
+
+describe('中断说明的续跑动作', () => {
+  afterEach(() => {
+    while (mountedApps.length) {
+      const { app, el } = mountedApps.pop();
+      app.unmount();
+      el.remove();
+    }
+  });
+
+  it('run_interrupted 且 <3 次:渲染继续 / 重新开始,点击发出 resume-interrupted', async () => {
+    const { el, emitted } = mountInterrupted({
+      role: 'assistant', kind: 'system', note: 'run_interrupted', content: 'Agent restarted mid-run',
+      interruptCount: 1, status: 'done', ts: 1,
+    });
+    await flush();
+    expect(el.querySelector('[data-testid="chat-run-interrupted-note"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="chat-run-interrupted-manual"]')).toBeNull();
+    el.querySelector('[data-testid="chat-run-resume-button"]').click();
+    el.querySelector('[data-testid="chat-run-restart-button"]').click();
+    await flush();
+    expect(emitted).toEqual([{ restart: false }, { restart: true }]);
+  });
+
+  it('连续 ≥3 次:不再提供一键续跑,显示人工处理提示', async () => {
+    const { el, emitted } = mountInterrupted({
+      role: 'assistant', kind: 'system', note: 'run_interrupted', content: 'Agent restarted mid-run (3 consecutive interruptions)',
+      interruptCount: 3, status: 'done', ts: 1,
+    });
+    await flush();
+    expect(el.querySelector('[data-testid="chat-run-interrupted-manual"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="chat-run-resume-button"]')).toBeNull();
+    expect(el.querySelector('[data-testid="chat-run-restart-button"]')).toBeNull();
+    expect(emitted).toEqual([]);
+  });
+
+  it('run_terminal 带 resume 挂动作;不带 resume 的普通终态说明不挂', async () => {
+    const a = mountInterrupted({ role: 'assistant', kind: 'system', note: 'run_terminal', resume: true, interruptCount: 1, content: 'x', status: 'done', ts: 1 });
+    const b = mountInterrupted({ role: 'assistant', kind: 'system', note: 'run_terminal', content: 'y', status: 'done', ts: 1 });
+    await flush();
+    expect(a.el.querySelector('[data-testid="chat-run-resume-button"]')).not.toBeNull();
+    expect(b.el.querySelector('[data-testid="chat-run-resume-button"]')).toBeNull();
+    expect(b.el.querySelector('[data-testid="chat-run-interrupted-note"]')).toBeNull();
+  });
+});
+
 const copyBtn = (el) => el.querySelector('button[aria-label="chat_copyMessage"]');
 
 describe('ChatMessageBubble 复制链路', () => {

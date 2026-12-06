@@ -7,7 +7,7 @@ vi.mock('../services/agentApi', () => ({
   uploadChatAttachment: vi.fn(),
 }));
 
-import { isInterruptedPlaceholderBubble, lastPlainAssistantBubble, reconcileLocalSnapshotMessages } from './useAliangChat';
+import { deviceDetailTranscriptToMessages, isInterruptedPlaceholderBubble, lastPlainAssistantBubble, reconcileLocalSnapshotMessages } from './useAliangChat';
 
 // error 洗白律（症状1修复 2026-11-26）：误染红泡（看门狗假红/断线画法/外来帧
 // 误染）经快照对账自动翻绿——journal 权威失败信号是 end(error) 折出的系统条
@@ -122,13 +122,27 @@ describe('reconcile error 洗白律（症状1：红壳跨刷新永存根治）',
     ];
     const res = reconcileLocalSnapshotMessages(local, [
       uRow('m1', '问题', TS_A),
-      { ...sRow(reason, TS_A), message_id: 'interrupted-abc' },
+      { ...sRow(reason, TS_A), message_id: 'interrupted-abc', interrupt_count: 2 },
     ], { provider: 'agentcore', snapshotRunning: false, fallbackTs: FALLBACK });
     const answer = res.messages.find(m => m.role === 'assistant' && !m.kind);
     expect(answer.status).toBe('done'); // 滞留 running 泡按 settled 关账
     const note = res.messages[res.messages.length - 1];
     expect(note.kind).toBe('system');
     expect(note.content).toBe(reason);
+    // RUN-05/09:agent 注入的说明行识别为 run_interrupted(挂续跑动作),带链计数。
+    expect(note.note).toBe('run_interrupted');
+    expect(note.interruptCount).toBe(2);
+  });
+
+  it('详情转录:interrupted- 系统行 → run_interrupted 说明(带计数);其它系统行仍是 turn_failed', () => {
+    const out = deviceDetailTranscriptToMessages([
+      { id: 'm-u1', role: 'user', content: '问题', timestamp: TS_A },
+      { id: 'interrupted-abc', role: 'system', content: 'Agent restarted mid-run', timestamp: TS_A, interrupt_count: 3 },
+      { id: 'end-err', role: 'system', content: '回合失败：工具执行超时', timestamp: TS_A },
+    ], 'agentcore', FALLBACK);
+    expect(out.messages[1]).toMatchObject({ kind: 'system', note: 'run_interrupted', interruptCount: 3 });
+    expect(out.messages[2]).toMatchObject({ kind: 'system', note: 'turn_failed' });
+    expect(out.messages[2].interruptCount).toBeUndefined();
   });
 });
 

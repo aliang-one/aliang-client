@@ -84,8 +84,12 @@ export function draftNeedsJournalReconcile(conv, journalSessions) {
 // id 固定 interrupted- 前缀)。agent 崩溃重启场景里 agent 的 HTTP 比这行落盘早
 // 十几秒就起来了——此时详情拉得到但没有说明,直接 apply 会把错误气泡换成光秃秃
 // 的提问并停止重试,原因永远进不来。
+export function isInterruptedNoteId(id) {
+  return typeof id === 'string' && id.startsWith('interrupted-');
+}
+
 export function isInterruptedNoteRow(row) {
-  return !!row && row.role === 'system' && typeof row.id === 'string' && row.id.startsWith('interrupted-');
+  return !!row && row.role === 'system' && isInterruptedNoteId(row.id);
 }
 
 export function transcriptHasInterruptedNote(transcript) {
@@ -112,6 +116,16 @@ export function lastPlainAssistantBubble(conv) {
     if (m && m.role === 'assistant' && !m.kind) return m;
   }
   return null;
+}
+
+// RUN-04 熔断:同一回合链连续中断达到此次数,不再提供一键续跑(用户可见原因与
+// 次数,系统不再自动发起下一次执行;人工处理后再手动输入)。
+export const INTERRUPTED_CHAIN_BREAKER = 3;
+
+// isResumableInterruptedNote 可挂「继续 / 重新开始」动作的说明行:详情/快照注入的
+// run_interrupted,或终态帧补的 run_terminal 且 reason=agent_restart。
+export function isResumableInterruptedNote(m) {
+  return !!m && m.kind === 'system' && (m.note === 'run_interrupted' || (m.note === 'run_terminal' && m.resume === true));
 }
 
 // 对账 TTL 复用 openDeviceSession 语义，re-export 供调用方/测试单一来源。
@@ -206,10 +220,14 @@ export function normalizeApprovalDecisions(values) {
 // 系统条先例（审批取消/运行提示条：role:'assistant'+kind:'system'+note+
 // status:'done'）渲染为居中弱化胶囊。note='turn_failed' 供 testid 分流；文案
 // server 已人话化，原样展示。
-export function deviceSystemNoteBubble(content, ts, seq = 0) {
+// kind:turn_failed(journal end(error) 折出的失败说明)/ run_interrupted(agent
+// 注入的中断说明,RUN-05/09 据此挂「继续 / 重新开始」动作);interruptCount 为
+// 回合链连续中断次数(RUN-04:≥3 次不再提供一键续跑)。
+export function deviceSystemNoteBubble(content, ts, seq = 0, kind = 'turn_failed', interruptCount = 0) {
   return {
-    role: 'assistant', kind: 'system', note: 'turn_failed', content, status: 'done', ts,
+    role: 'assistant', kind: 'system', note: kind, content, status: 'done', ts,
     ...(seq > 0 ? { seq } : {}),
+    ...(kind === 'run_interrupted' ? { interruptCount: interruptCount || 1 } : {}),
   };
 }
 
@@ -305,7 +323,13 @@ export function deviceDetailTranscriptToMessages(rows, provider, fallbackTs, run
       && ((typeof m.content === 'string' && m.content) || hasAtts(m)))
   )));
   const messages = renderable.map(m => m.role === 'system'
-    ? deviceSystemNoteBubble(m.content || '', Date.parse(m.timestamp) || fallbackTs, chatMessageSeq(m))
+    ? deviceSystemNoteBubble(
+      m.content || '',
+      Date.parse(m.timestamp) || fallbackTs,
+      chatMessageSeq(m),
+      isInterruptedNoteRow(m) ? 'run_interrupted' : 'turn_failed',
+      Number(m.interrupt_count || 0),
+    )
     : {
       role: m.role,
       content: m.content || '',
@@ -621,7 +645,10 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
       const r = rounds[rounds.length - 1];
       if (typeof row.text !== 'string' || !row.text) continue;
       if (row.role === 'system') {
-        r.notes.push({ text: row.text, ts: tsOf(row), seq: chatMessageSeq(row) });
+        r.notes.push({
+          text: row.text, ts: tsOf(row), seq: chatMessageSeq(row),
+          mid: String(row.message_id || ''), count: Number(row.interrupt_count || 0),
+        });
         continue;
       }
       r.texts.push(row.text);
@@ -946,7 +973,11 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
           && (chatTurnBareId(m.failedMessageId) === chatTurnBareId(failedMessageId) || (n.seq && m.seq === n.seq) || m.content === n.text))
           || (m?.status === 'error' && m.content && n.text.endsWith(`：${m.content}`)))) continue;
         messages.push({
-          ...deviceSystemNoteBubble(n.text, n.ts, n.seq),
+          ...deviceSystemNoteBubble(
+            n.text, n.ts, n.seq,
+            isInterruptedNoteId(n.mid) ? 'run_interrupted' : 'turn_failed',
+            n.count,
+          ),
           failedMessageId,
         });
         result.appended++;
@@ -2413,6 +2444,24 @@ export function useAliangChat() {
     if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
       reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
     }
+  }
+
+  // RUN-05/09 中断回合的一键续跑 / 重新开始:同一会话直接发下一条消息,模型按
+  // journal 原上下文接上(记录不丢);续跑文案带「先核对已完成的动作」提示,重新
+  // 开始则重发上一条提问并经确认(之前完成的动作不会撤销)。RUN-04:连续中断
+  // ≥INTERRUPTED_CHAIN_BREAKER 次不再一键续跑,返回 false 由调用方保持人工输入。
+  async function resumeInterrupted(conv, { restart = false } = {}) {
+    if (!conv || conv.id !== activeId.value || isConversationRunning(conv) || sending.value) return false;
+    const note = [...conv.messages].reverse().find(isResumableInterruptedNote);
+    if (!note) return false;
+    if (Number(note.interruptCount || 1) >= INTERRUPTED_CHAIN_BREAKER) return false;
+    if (restart && !confirm(t('chat_runRestartConfirm'))) return false;
+    const lastUser = [...conv.messages].reverse().find(m => m && m.role === 'user');
+    inputText.value = restart
+      ? t('chat_runRestartPrompt', { prompt: String(lastUser?.content || '') })
+      : t('chat_runResumePrompt');
+    await sendMessage();
+    return true;
   }
 
   function selectConversation(id) {
@@ -4556,7 +4605,7 @@ export function useAliangChat() {
           if (e.error && !reasonWrittenToBubble && mayTouchBubble) {
             const text = String(e.error);
             const dup = conv.messages.slice(-3).some(
-              m => m && m.kind === 'system' && m.note === 'run_terminal' && m.content === text,
+              m => m && m.kind === 'system' && (m.note === 'run_terminal' || m.note === 'run_interrupted') && m.content === text,
             );
             if (!dup) {
               conv.messages.push({
@@ -4566,6 +4615,11 @@ export function useAliangChat() {
                 content: text,
                 status: 'done',
                 ts: now(),
+                // RUN-05/09:agent 重启导致的中断可一键续跑(与详情/快照注入的
+                // run_interrupted 说明同款动作);RUN-04:带链计数,≥3 次收起。
+                ...(e.reason === 'agent_restart'
+                  ? { resume: true, interruptCount: Number(e.interrupt_count || 1) }
+                  : {}),
               });
               scrollToBottom();
             }
@@ -5352,6 +5406,7 @@ export function useAliangChat() {
     activeSubagentsByMessage,
     reconcileDraftWithJournalRetry,
     reconcileRestoredActiveDraft,
+    resumeInterrupted,
     subagentWatchingTaskId,
     refetchSubagentsForSession,
     // 会话诊断（spec 2026-11-26-chat-info-drawer）：信息抽屉实时（progress

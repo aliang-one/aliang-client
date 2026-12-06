@@ -88,6 +88,7 @@
         @option-respond="onOptionRespond"
         @tool-ask-respond="onToolAskRespond"
         @recall="startRecall"
+        @resume-interrupted="onResumeInterrupted"
       />
 
       <!-- 子agent状态入口条（Task 7）：消息区底部常驻，点击置面板打开标志
@@ -263,6 +264,7 @@ const {
   slashOpen,
   skills,
   startRecall,
+  resumeInterrupted,
   startRename,
   steerBlocked,
   stopRun,
@@ -370,6 +372,12 @@ function onApplySettings(patch) {
 // 审批卡应答落点：conv 取当前活跃会话（列表只渲染活跃会话的审批）。
 function onApprovalRespond(approval, decision) {
   respondApproval(activeConversation.value, approval, decision);
+}
+
+// RUN-05/09:中断说明上的「继续 / 重新开始」——同一会话发下一条消息接上原上下文
+// (重新开始经确认);RUN-04:连续中断 ≥3 次 composable 拒绝一键续跑。
+function onResumeInterrupted(_msg, { restart } = {}) {
+  resumeInterrupted(activeConversation.value, { restart: restart === true });
 }
 
 // 方案交互卡作答落点（Task 14）：两步作答的 respond 事件（selected/customText）

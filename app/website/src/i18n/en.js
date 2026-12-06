@@ -376,6 +376,13 @@ export default {
   chat_approvalExpiresHours: '~{hours} h',
   chat_approvalFromSession: 'From session {id}',
   chat_approvalFromSubagent: 'Subagent request · {type}: {task}',
+  chat_runResumeButton: 'Continue',
+  chat_runRestartButton: 'Start over',
+  chat_runInterruptedHint: 'Continue from the original context; Start over resends your last prompt',
+  chat_runInterruptedManual: 'Interrupted {count} times in a row. Check the device and task state, then continue by typing manually.',
+  chat_runResumePrompt: 'Continue the previous turn from where it was interrupted. First check which actions were already completed and do not repeat them.',
+  chat_runRestartPrompt: 'Start the previous turn over. The previous turn was interrupted and completed actions were not undone; check the current state before redoing anything.\n\n{prompt}',
+  chat_runRestartConfirm: 'This will resend your last prompt and run the turn again. Actions already completed will not be undone. Start over?',
   // Approval-wait hard block hint (Task 10): persistent composer notice (paired with zh.js)
   chat_approvalBlockHint: 'Approval required before sending.',
   chat_noticeResumeMissing: 'Native session not found — continuing as a new conversation',

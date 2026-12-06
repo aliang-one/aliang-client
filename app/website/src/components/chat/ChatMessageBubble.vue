@@ -1,8 +1,43 @@
 <template>
   <div class="mb-4">
+    <!-- RUN-05/09:可续跑的中断说明(agent 重启导致,详情/快照注入的 run_interrupted
+         或终态帧补的 run_terminal+resume):原因 + 次数 + 「继续 / 重新开始」。
+         RUN-04 熔断:连续 ≥3 次不再提供一键续跑,提示人工处理;composable 的
+         resumeInterrupted 对 ≥3 同样拒绝,双保险。 -->
+    <div
+      v-if="msg.kind === 'system' && (msg.note === 'run_interrupted' || (msg.note === 'run_terminal' && msg.resume))"
+      data-testid="chat-run-interrupted-note"
+      class="mx-auto w-fit max-w-full rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-900/30 dark:text-rose-300"
+    >
+      <div class="whitespace-pre-wrap break-words">{{ msg.content }}<span
+        v-if="Number.isFinite(parseMsgTs(msg.ts))"
+        class="ml-2 opacity-70"
+        :title="absoluteTime(msg.ts)"
+      >{{ relativeTime(msg.ts) }}</span></div>
+      <div
+        v-if="interruptedManual"
+        data-testid="chat-run-interrupted-manual"
+        class="mt-1 font-medium"
+      >{{ t('chat_runInterruptedManual', { count: msg.interruptCount || 1 }) }}</div>
+      <div v-else class="mt-1.5 flex flex-wrap items-center gap-2">
+        <span class="opacity-80">{{ t('chat_runInterruptedHint') }}</span>
+        <button
+          type="button"
+          data-testid="chat-run-resume-button"
+          class="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white transition hover:bg-emerald-700"
+          @click="emit('resume-interrupted', { restart: false })"
+        >{{ t('chat_runResumeButton') }}</button>
+        <button
+          type="button"
+          data-testid="chat-run-restart-button"
+          class="rounded-lg border border-rose-300 bg-white/70 px-2.5 py-1 font-semibold text-rose-700 transition hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-200"
+          @click="emit('resume-interrupted', { restart: true })"
+        >{{ t('chat_runRestartButton') }}</button>
+      </div>
+    </div>
     <!-- 系统提示条（审批取消 / run notice）：不是对话气泡，居中弱化胶囊 -->
     <div
-      v-if="msg.kind === 'system'"
+      v-else-if="msg.kind === 'system'"
       :data-testid="systemNoteTestId(msg.note)"
       :role="msg.note === 'turn_failed' ? 'status' : undefined"
       class="mx-auto w-fit max-w-full border px-3 py-1 text-xs"
@@ -212,7 +247,13 @@ const props = defineProps({
   subagentSummary: { type: Object, default: null },
 });
 
-const emit = defineEmits(['recall']);
+const emit = defineEmits(['recall', 'resume-interrupted']);
+
+// RUN-04 熔断阈值:与 composable 的 INTERRUPTED_CHAIN_BREAKER 同值——气泡不 import
+// composable(多个组件测试对其做浅 mock);composable 侧 resumeInterrupted 以自己的
+// 常量再拒一次,双保险。
+const INTERRUPTED_CHAIN_BREAKER = 3;
+const interruptedManual = computed(() => Number(props.msg.interruptCount || 1) >= INTERRUPTED_CHAIN_BREAKER);
 
 const { t } = useI18n();
 

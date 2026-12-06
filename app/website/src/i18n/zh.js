@@ -375,6 +375,13 @@ export default {
   chat_approvalExpiresHours: '约 {hours} 小时',
   chat_approvalFromSession: '来自会话 {id}',
   chat_approvalFromSubagent: '子 agent 请求 · {type}：{task}',
+  chat_runResumeButton: '继续',
+  chat_runRestartButton: '重新开始',
+  chat_runInterruptedHint: '可从原上下文继续；重新开始会重发上一条提问',
+  chat_runInterruptedManual: '已连续中断 {count} 次，请先人工处理（检查设备与任务状态），处理后再手动输入继续。',
+  chat_runResumePrompt: '继续上一回合：从中断处接着做。先核对上一回合已经完成的动作，不要重复执行。',
+  chat_runRestartPrompt: '重新开始上一回合。上一回合已中断，之前完成的动作不会撤销；执行前先核对现状，不要重复已完成的动作。\n\n{prompt}',
+  chat_runRestartConfirm: '将重新发送上一回合的提问并重新执行，之前已完成的动作不会撤销。确认重新开始？',
   // 审批等待期硬拦提示（Task 10）：输入区常驻说明（与 en.js 成对维护）
   chat_approvalBlockHint: '有待审批请求，请先处理后再发送',
   chat_noticeResumeMissing: '原生会话不存在，已按新会话继续',
