@@ -3119,6 +3119,7 @@ export function useAliangChat() {
   // 绝不自动落「连接已中断」假中断（本分支主诉求；旧实现关窗/断线即污染
   // 气泡并持久化）。
   function markRunsInterrupted(convList, closeCode) {
+    const interrupted = [];
     for (const conv of convList) {
       const inFlight = conv.id === activeId.value && sending.value;
       const asst = findRunningAssistant(conv);
@@ -3134,6 +3135,7 @@ export function useAliangChat() {
         conv.recoveredRun = true;
         disarmIdleWatchdog(conv);
         endRunWindow(conv);
+        interrupted.push(conv);
       }
       conv.aiSessionCreated = false; // 下条消息经确认门重发 create 重试
       // 离线语义下同步压住设置条的 serviceUnavailable（先设 createError，
@@ -3146,6 +3148,13 @@ export function useAliangChat() {
       if (inFlight) finishRun(conv);
     }
     saveToStorage();
+    // 229 真机:错误态是在这里(重连预算耗尽)才打上的,而两次 onopen 都发生在
+    // 这之前、气泡还是 running——onopen 入口等不到错误态。从这一刻起 WS 不再
+    // 重连,journal 里随后落盘的中断说明只能靠 HTTP 对账拉进来:对刚标红的
+    // 会话起对账重试(agent 起来+上报成功后原因换上错误气泡)。
+    for (const conv of interrupted) {
+      reconcileDraftWithJournalRetry(conv, 5, 5000, { untilInterrupted: true });
+    }
   }
 
   // Ask the agent for the active provider's `/`-command surface. Cached per

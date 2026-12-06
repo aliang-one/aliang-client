@@ -227,6 +227,59 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(conv.messages.some(m => m.status === 'error')).toBe(false);
   });
 
+  it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
+    // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
+    // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。
+    const chat = useAliangChat();
+    const conv = {
+      id: 'c2', title: '', provider: 'agentcore', model: 'glm-x', aiSessionId: 'sess-z',
+      messages: [], approvals: [], optionCards: [], toolAsks: [],
+    };
+    chat.conversations.value.push(conv);
+    chat.activeId.value = 'c2';
+    useDeviceSessions().deviceSessions.value = [];
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    detailMock.mockResolvedValue({
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:26:59Z' },
+        { id: 'interrupted-abc', role: 'system', content: reason, timestamp: '2026-12-06T03:27:37Z' },
+      ],
+    });
+
+    // 真实发送路径:running 占位 + sending=true。
+    chat.inputText.value = '问题';
+    const sent = chat.sendMessage();
+    await flushMicrotasks();
+    let sock = lastSock();
+    sock.readyState = FakeWebSocket.OPEN;
+    sock.onopen();
+    await flushMicrotasks();
+    frame(sock, { type: 'ai.session.created', session_id: 'sess-z' });
+    await flushMicrotasks();
+    await sent;
+    expect(conv.messages.at(-1).status).toBe('running');
+
+    // 断线 → 两次重连都被 1011 拒 → 预算耗尽标中断 → 同一刻起对账重试。
+    sock.readyState = FakeWebSocket.CLOSED;
+    sock.onclose({ code: 1006, reason: '' });
+    for (let i = 0; i < 2; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      sock = lastSock();
+      sock.readyState = FakeWebSocket.OPEN;
+      sock.onopen();
+      await flushMicrotasks();
+      sock.readyState = FakeWebSocket.CLOSED;
+      sock.onclose({ code: 1011, reason: 'device agent offline' });
+      await flushMicrotasks();
+    }
+    await new Promise(r => setTimeout(r, 100));
+    const last = conv.messages.at(-1);
+    expect(last.kind).toBe('system');
+    expect(String(last.content)).toBe(reason);
+    expect(conv.messages.some(m => m.status === 'error')).toBe(false);
+  });
+
   it('对账拉取失败(agent 未起 → 500)后有界重试,agent 起来后原因被拉进来', async () => {
     const { chat, conv } = await mountInterruptedSession();
     useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
