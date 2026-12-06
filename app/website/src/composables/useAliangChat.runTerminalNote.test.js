@@ -32,7 +32,7 @@ vi.mock('./useDeviceSessions', async (importOriginal) => {
 
 import { useAliangChat } from './useAliangChat';
 import { useDeviceSessions } from './useDeviceSessions';
-import { getAgentSessionDetail } from '../services/agentApi';
+import { getAgentSessionDetail, getAgentSessions } from '../services/agentApi';
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -143,12 +143,14 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(conv.messages.length).toBe(before);
   });
 
-  it('重连后:末尾错误态气泡的会话清零对账 TTL 并立即拉详情', async () => {
+  it('重连后:清单在断线期间被清空 → 仍进入对账重试(先刷清单再拉详情)', async () => {
     const { chat, conv, sock } = await mountInterruptedSession();
-    // journal 清单里有该会话,draftNeedsJournalReconcile 的清单门才过。
-    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    // 227 真机条件:断线期间 /api/agent/sessions 经核心代理拿到 200 空列表,
+    // 清单被清空且不会自动重拉——入口守卫不能再依赖它。
+    useDeviceSessions().deviceSessions.value = [];
     conv.deviceLoadedAt = Date.now();
     detailMock.mockClear();
+    getAgentSessions.mockClear();
 
     // 断线 → 重连:composable 的重连排期会建新 socket(FakeWebSocket.instances 增长)。
     sock.readyState = FakeWebSocket.CLOSED;
@@ -165,9 +167,41 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     }
     await flushMicrotasks();
     await new Promise(r => setTimeout(r, 50));
-    // TTL 被清零(对账后会被重新盖戳,但详情已拉过一次)。
+    // 重试入口先刷新清单,守卫过了,详情已拉过一次。
+    expect(getAgentSessions).toHaveBeenCalled();
     expect(getAgentSessionDetail).toHaveBeenCalled();
     expect(getAgentSessionDetail.mock.calls.some(c => String(c[0]) === 'sess-z')).toBe(true);
+  });
+
+  it('agent HTTP 先起、原因尚未落 journal → 不 apply、继续重试;说明行落盘后拉进来', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    conv.deviceLoadedAt = 0;
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    // 第一次:agent 进程已起(HTTP 通)但上报未成功,journal 里只有提问、没有说明行。
+    detailMock.mockResolvedValueOnce({
+      transcript: [{ id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' }],
+    });
+    detailMock.mockResolvedValue({
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-dndbmtlcnsv5', role: 'system', content: reason, timestamp: '2026-12-06T03:14:54Z' },
+      ],
+    });
+
+    chat.reconcileDraftWithJournalRetry(conv, 3, 20, { untilInterrupted: true });
+    await new Promise(r => setTimeout(r, 10));
+    // 拉到无说明行的详情:错误气泡保留(没被光秃秃的提问顶掉),重试没停。
+    expect(detailMock.mock.calls.length).toBe(1);
+    expect(conv.messages.at(-1).status).toBe('error');
+
+    await new Promise(r => setTimeout(r, 250));
+    expect(detailMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const last = conv.messages.at(-1);
+    expect(last.kind).toBe('system');
+    expect(String(last.content)).toBe(reason);
+    expect(conv.messages.some(m => m.status === 'error')).toBe(false);
   });
 
   it('对账拉取失败(agent 未起 → 500)后有界重试,agent 起来后原因被拉进来', async () => {

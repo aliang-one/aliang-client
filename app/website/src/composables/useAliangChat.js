@@ -80,6 +80,18 @@ export function draftNeedsJournalReconcile(conv, journalSessions) {
   return true;
 }
 
+// journal 详情里的「回合被中断」说明行(agent VibeSessionDetail 在上报成功后追加,
+// id 固定 interrupted- 前缀)。agent 崩溃重启场景里 agent 的 HTTP 比这行落盘早
+// 十几秒就起来了——此时详情拉得到但没有说明,直接 apply 会把错误气泡换成光秃秃
+// 的提问并停止重试,原因永远进不来。
+export function isInterruptedNoteRow(row) {
+  return !!row && row.role === 'system' && typeof row.id === 'string' && row.id.startsWith('interrupted-');
+}
+
+export function transcriptHasInterruptedNote(transcript) {
+  return Array.isArray(transcript) && transcript.some(isInterruptedNoteRow);
+}
+
 // 对账 TTL 复用 openDeviceSession 语义，re-export 供调用方/测试单一来源。
 export { DEVICE_SESSION_DETAIL_TTL_MS };
 
@@ -2300,13 +2312,16 @@ export function useAliangChat() {
   // 本地服务未起等);skip-running = 会话仍标 running(重订阅快照在服务端收口前会把
   // 会话重新标成 running,流式保护守卫放行不了)——两者都可由调用方有界重试;
   // deviceLoadedAt 不盖戳,下次触发仍会重拉。
-  async function reconcileDraftWithJournal(conv) {
+  // opts.untilInterrupted:agent 崩溃重启的对账重试用——转录里没有中断说明行
+  // 时不 apply、返回 'skip'(错误气泡留着,原因落盘后下一次重试再换上)。
+  async function reconcileDraftWithJournal(conv, { untilInterrupted = false } = {}) {
     if (!draftNeedsJournalReconcile(conv, deviceSessions.value)) {
       return conv && conv.running ? 'skip-running' : 'skip';
     }
     const { transcript, pageError } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
     if (pageError) return 'error';
     if (!transcript.length) return 'skip';
+    if (untilInterrupted && !transcriptHasInterruptedNote(transcript)) return 'skip';
     // apply 前复查（守卫的 TOCTOU 缝）：守卫判定与 fetch 完成之间用户可能
     // 已发出新消息并建了 running 气泡——此时替换仍会吞流，宁可放弃本次对账
     // （下次 TTL 外/终态后再对）。
@@ -2325,7 +2340,7 @@ export function useAliangChat() {
   // RUN-01/09 真机(2026-12-06):重连触发的对账撞上 agent 未起,一次失败后原因就
   // 再也拉不进来。
   const reconcileRetryTimers = new Map();
-  function reconcileDraftWithJournalRetry(conv, attempts = 5, delayMs = 5000) {
+  function reconcileDraftWithJournalRetry(conv, attempts = 5, delayMs = 5000, opts = {}) {
     if (!conv || chatDisposed) return;
     // 除 'applied' 外都继续重试。重试前先刷新设备会话清单:agent 断线期间
     // /api/agent/sessions 拉失败会把清单清空,而它之后不会自动重拉——不刷新的话
@@ -2333,8 +2348,10 @@ export function useAliangChat() {
     void Promise.resolve()
       .then(() => loadDeviceSessions())
       .catch(() => {})
-      .then(() => reconcileDraftWithJournal(conv))
+      .then(() => reconcileDraftWithJournal(conv, opts))
       .then(result => {
+        // 'skip-running'/'skip'/'error' 都继续:'skip' 不发详情请求,代价只有一次清单
+        // 拉取;untilInterrupted 模式下 'applied' 已含「说明行已在转录里」。
         if (result === 'applied' || attempts <= 1 || chatDisposed) return;
         const prev = reconcileRetryTimers.get(conv.id);
         if (prev) clearTimeout(prev);
@@ -2888,14 +2905,23 @@ export function useAliangChat() {
         // 即视为经历过断线:把末尾是错误态气泡的会话的 deviceLoadedAt 清零,并对
         // 当前会话立即对账一次。
         if (aiSocketOpenedBefore) {
+          let activeEndedInError = false;
           for (const c of conversations.value) {
             const msgs = Array.isArray(c?.messages) ? c.messages : [];
             const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
-            if (lastAsst && lastAsst.status === 'error') c.deviceLoadedAt = 0;
+            if (lastAsst && lastAsst.status === 'error') {
+              c.deviceLoadedAt = 0;
+              if (c.id === activeId.value) activeEndedInError = true;
+            }
           }
           const active = activeConversation.value;
-          if (active && draftNeedsJournalReconcile(active, deviceSessions.value)) {
-            reconcileDraftWithJournalRetry(active);
+          // 清单门不在这里判:断线期间 /api/agent/sessions 经核心代理拿到 200 空列表
+          // 会把清单清空,且之后不会自动重拉——拿它做入口守卫等于把重试整个掐掉
+          // (227 真机:一个对账请求都没发)。reconcileDraftWithJournalRetry 自己先
+          // 刷新清单,reconcileDraftWithJournal 再复查守卫;untilInterrupted 让它在
+          // agent 已起、原因尚未落 journal 的窗口里继续等。
+          if (active && activeEndedInError && !active.running) {
+            reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
           }
         }
         aiSocketOpenedBefore = true;
