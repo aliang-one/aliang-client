@@ -92,6 +92,16 @@ export function transcriptHasInterruptedNote(transcript) {
   return Array.isArray(transcript) && transcript.some(isInterruptedNoteRow);
 }
 
+// 断线/中断占位气泡:错误态,或正文就是 markRunsInterrupted 写的那两句占位文案
+// ——它们绝不是模型回答;被旧版洗白律翻成 done 后仍留在屏上(2026-12-06 真机),
+// 都要当对账触发条件。文案由调用方按当前语言传入。
+export function isInterruptedPlaceholderBubble(m, offlineText, interruptedText) {
+  if (!m || m.role !== 'assistant' || m.kind) return false;
+  if (m.status === 'error') return true;
+  const c = typeof m.content === 'string' ? m.content : '';
+  return !!c && (c === offlineText || c === interruptedText);
+}
+
 // 对账 TTL 复用 openDeviceSession 语义，re-export 供调用方/测试单一来源。
 export { DEVICE_SESSION_DETAIL_TTL_MS };
 
@@ -699,7 +709,7 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
       }
       if (answer.status !== 'error') {
         answer.status = streaming ? 'running' : 'done';
-      } else if (settled && !r.notes.length && typeof answer.content === 'string' && answer.content) {
+      } else if (settled && text && !r.notes.length && typeof answer.content === 'string' && answer.content) {
         // error 洗白律（症状1修复 2026-11-26）：journal 定谳（settled）且该
         // 回合没有 end(error) 折出的系统条（r.notes=journal 权威失败信号）且
         // 有正文 → 误染红洗白。误染源（看门狗假红/断线画法/外来帧误染）
@@ -840,7 +850,10 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
           // 唯一权威失败信号是 end(error) 折出的 anchorRound.notes。误染（无
           // notes）定谳即翻绿；真失败（notes 非空）保留红。洗白后不会重复补
           // 失败条（补条段 failedMessageId 去重兜底）。
-          if (candidate.status === 'error' && anchorRound.notes.length === 0
+          // 洗白前提是「journal 有成功正文」:没有正文的红壳(断线占位/中断)
+          // 没有可洗的东西,洗成 done 只会把「设备 agent 不在线」当成答案留
+          // 在屏上(2026-12-06 真机:重开页时快照先于详情到达)。
+          if (candidate.status === 'error' && anchorTexts && anchorRound.notes.length === 0
             && typeof candidate.content === 'string' && candidate.content) {
             candidate.status = 'done';
             result.changed = true;
@@ -2372,7 +2385,7 @@ export function useAliangChat() {
     if (!active || active.deviceSession || active.running) return;
     const msgs = Array.isArray(active.messages) ? active.messages : [];
     const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
-    if (lastAsst && lastAsst.status === 'error') {
+    if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
       reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
     }
   }
@@ -2922,7 +2935,7 @@ export function useAliangChat() {
           for (const c of conversations.value) {
             const msgs = Array.isArray(c?.messages) ? c.messages : [];
             const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
-            if (lastAsst && lastAsst.status === 'error') {
+            if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
               c.deviceLoadedAt = 0;
               if (c.id === activeId.value) activeEndedInError = true;
             }

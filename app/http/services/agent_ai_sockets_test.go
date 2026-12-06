@@ -534,6 +534,49 @@ func TestDispatchLocalAISnapshotTranscriptBounded(t *testing.T) {
 	}
 }
 
+// TestBuildSessionSnapshotAppendsInterruptedNote RUN-01/RUN-09(2026-12-06 真机):
+// 上一回合因 agent 重启中断时,订阅快照尾部与详情接口同口径补一条系统说明行。
+// 缺它时前端「本地草稿对账」按 journal 无失败行把断线标红的气泡洗白成 done,
+// 原因永远补不上。无标记不追加;重建不重复(说明行不写 journal,每次恰一条)。
+// 标记文件走生产路径解析,隔离 HOME / ALIANG_DATA_DIR。
+func TestBuildSessionSnapshotAppendsInterruptedNote(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ALIANG_DATA_DIR", home)
+	m := newTestAISocketsManager(t)
+	dir := t.TempDir()
+	m.coreJournal = newAgentCoreJournal(dir)
+	ts := time.Now().UTC().Format(time.RFC3339)
+	m.coreJournal.ensureSessionHeader("s-int", "/proj", "glm-5.3", "", ts, "phone", nil, nil, "")
+	m.coreJournal.appendUser("s-int", "m-u1", "问", ts)
+
+	p := m.buildSessionSnapshotPayload("s-int")
+	tr, _ := p["transcript"].([]map[string]interface{})
+	if len(tr) != 1 {
+		t.Fatalf("无中断标记时快照应只有 journal 行,实际 %d", len(tr))
+	}
+
+	at := time.Now().UTC().Truncate(time.Second)
+	rememberInterrupted("s-int", inflightInterruptedReason, at)
+	for i := 0; i < 2; i++ {
+		p = m.buildSessionSnapshotPayload("s-int")
+		tr, _ = p["transcript"].([]map[string]interface{})
+		if len(tr) != 2 {
+			t.Fatalf("第 %d 次:快照应为 journal 行 + 说明行 = 2,实际 %d", i+1, len(tr))
+		}
+		last := tr[1]
+		if last["role"] != "system" || last["text"] != inflightInterruptedReason {
+			t.Fatalf("尾行应为中断说明 system 行,实际 %v", last)
+		}
+		if mid, _ := last["message_id"].(string); !strings.HasPrefix(mid, "interrupted-") {
+			t.Fatalf("说明行 id 应带 interrupted- 前缀,实际 %q", mid)
+		}
+		if got, _ := last["ts"].(string); got != at.Format(time.RFC3339) {
+			t.Fatalf("说明行 ts 应为标记时刻 %s,实际 %q", at.Format(time.RFC3339), got)
+		}
+	}
+}
+
 // TestDispatchLocalAIOptionResponseRouted option.response 本机作答入口：从
 // default unsupported 分支捞出来，路由进 manager 既有 optionResponse（不改它）。
 // 用缺字段的帧触发 optionResponse 自身守卫错误——合法帧遇未知会话在

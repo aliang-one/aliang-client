@@ -33,6 +33,7 @@ vi.mock('./useDeviceSessions', async (importOriginal) => {
 import { useAliangChat } from './useAliangChat';
 import { useDeviceSessions } from './useDeviceSessions';
 import { getAgentSessionDetail, getAgentSessions } from '../services/agentApi';
+import { useI18n } from '../i18n';
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -233,6 +234,30 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(last.kind).toBe('system');
     expect(String(last.content)).toBe(reason);
     expect(conv.messages.some(m => m.status === 'error')).toBe(false);
+  });
+
+  it('重开页面:被旧洗白律翻成 done 的占位文案也触发对账(2026-12-06 真机存量形态)', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    // 旧版快照洗白留下的形态:done + 「设备 agent 不在线」当答案,没有任何错误态。
+    const offlineText = useI18n().t('chat_agentOffline'); // 测试环境按 navigator.language 取文案
+    conv.messages[1] = { role: 'assistant', content: offlineText, status: 'done', ts: 2 };
+    useDeviceSessions().deviceSessions.value = [];
+    conv.deviceLoadedAt = 0; // 重开:deviceLoadedAt 不进 storage
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    detailMock.mockResolvedValue({
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-dndbmtlcnsv5', role: 'system', content: reason, timestamp: '2026-12-06T03:14:54Z' },
+      ],
+    });
+
+    chat.reconcileRestoredActiveDraft();
+    await new Promise(r => setTimeout(r, 60));
+    const last = conv.messages.at(-1);
+    expect(last.kind).toBe('system');
+    expect(String(last.content)).toBe(reason);
+    expect(conv.messages.some(m => m.content === offlineText)).toBe(false);
   });
 
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {

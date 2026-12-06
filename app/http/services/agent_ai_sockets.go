@@ -16,6 +16,7 @@ package services
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -511,6 +512,26 @@ func (m *agentAIManager) buildSessionSnapshotPayload(sessionID string) map[strin
 				row["attachments"] = msg.Attachments
 			}
 			tr = append(tr, row)
+		}
+		// RUN-01/RUN-09:上一回合因 agent 重启中断的说明行与详情接口
+		// (VibeSessionDetail)同口径追加在尾部。订阅快照是前端「本地草稿对账」
+		// 的权威来源,缺这一行时前端按「journal 无失败行」把断线标红的气泡洗白
+		// 成 done、原因永远补不上(2026-12-06 真机)。不占传输限幅(至多多 1 行)。
+		if marker, ok := InterruptedMarkerFor(sessionID); ok {
+			dup := false
+			if n := len(tr); n > 0 {
+				lastText, _ := tr[n-1]["text"].(string)
+				lastRole, _ := tr[n-1]["role"].(string)
+				dup = lastRole == "system" && lastText == marker.Reason
+			}
+			if !dup {
+				tr = append(tr, map[string]interface{}{
+					"role":       "system",
+					"text":       marker.Reason,
+					"message_id": "interrupted-" + strconv.FormatInt(marker.At.UnixNano(), 36),
+					"ts":         marker.At.UTC().Format(time.RFC3339),
+				})
+			}
 		}
 		payload["transcript"] = tr
 	}
