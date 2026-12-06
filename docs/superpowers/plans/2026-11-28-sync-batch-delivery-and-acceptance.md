@@ -2077,3 +2077,31 @@ P1,S。alianggate `10b437c5` + `3d18945d`,222.1 **v1.1.237-local**。
 SUB-15 ✓、SUB-16 ✓、SUB-20 ✓、SUB-07 现有实现已覆盖。余:SUB-01/02/03/05/08/
 09/10/11/17/18/19(主体在 PhoneServer 帧型 / RN,或需产品决策:SUB-08 工作区隔离、
 SUB-09/10 跨内核/跨设备委派)。
+
+### 9.48 RUN-07——三内核审批保护一致:MCP 默认门补齐 Claude hook / Codex（2026-12-06）
+
+P1,S。alianggate `f1216ce4`,222.1 **v1.1.238-local**。
+
+- **核对结论**:三内核的会话审批模式(默认 / ask_all / bypass_all / read_only)×
+  策略决策(auto_approve / auto_deny / require)× 会话批准记忆三条语义早已共用
+  同一组纯函数(`applyApprovalModeOverride` / `approvalModeSkipsSessionMemoryForTool`),
+  真正的差异只在 **MCP 默认门**——此前只有 agentcore 有,Claude hook / Codex 对无
+  显式规则命中的 `mcp__*` 按策略默认放行,同一调用切内核即放宽。
+- **修法**:抽成三内核共用判定 `mcpDefaultGateDecision`(放在模式覆盖之前:
+  bypass_all 仍放过、ask_all 照 require、显式规则优先),agentcore / Claude hook /
+  Codex 三处调用点同源。
+- **能力差异(明确解释)**:Codex app-server 现只对命令执行 / 文件改动 / 权限提升
+  请求审批,`mcp__*` 调用不经本入口上报——门在该内核当前不可达;协议日后上报即
+  自动生效(调用点已就位)。Claude 内核的 mcp__ 调用经 PreToolUse hook 上报,门生效。
+- **测试**:纯判定 6 例;Claude hook 四场景(默认弹卡 / bypass 放过 / ask_all 弹卡 /
+  显式规则优先;变异检查去掉门即失败在「门未生效」);Codex 钩子层模式四场景
+  (ask_all / read_only 升弹卡、bypass 放过、默认本地放行);既有 agentcore MCP 门
+  用例照常绿。
+- **真机状态**:agentcore 的 MCP 门此前批次已真机;Claude / Codex 钩子路径本轮为
+  单测三侧 ✓,真机未跑(需 222.1 上起 Claude Code / Codex 会话并触发 mcp__ 调用)。
+- services 包全量:进程组杀死 / 后台工具 journal / peer lan push 等 timing 用例在
+  docker 下轮换失败(两轮各不同),与本批无关;审批 / 子 agent / 快照相关组全绿。
+
+**RUN 板块状态**:RUN-01 ✓、RUN-02 ✓、RUN-07 ✓(单测三侧;Codex MCP 能力差异已
+记录)。余:RUN-03/04/05/06/08/10/11/12(RUN-08 能力矩阵 7.5 人日;RUN-10 排队依赖
+RUN-08)。
