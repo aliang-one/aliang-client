@@ -2327,20 +2327,24 @@ export function useAliangChat() {
   const reconcileRetryTimers = new Map();
   function reconcileDraftWithJournalRetry(conv, attempts = 5, delayMs = 5000) {
     if (!conv || chatDisposed) return;
-    // 除 'applied' 外都继续重试:'skip' 守卫在 agent 断线期间同样可能不成立
-    // (/api/agent/sessions 拉不到 → journal 清单为空),而 skip 不发请求,重试只是
-    // 重新评估守卫,代价为零;真正无 journal 的会话最多多评估几次即停。
-    void reconcileDraftWithJournal(conv).then(result => {
-      if (result === 'applied' || attempts <= 1 || chatDisposed) return;
-      const prev = reconcileRetryTimers.get(conv.id);
-      if (prev) clearTimeout(prev);
-      const timer = setTimeout(() => {
-        reconcileRetryTimers.delete(conv.id);
-        reconcileDraftWithJournalRetry(conv, attempts - 1, delayMs * 2);
-      }, delayMs);
-      timer.unref?.();
-      reconcileRetryTimers.set(conv.id, timer);
-    }).catch(() => {});
+    // 除 'applied' 外都继续重试。重试前先刷新设备会话清单:agent 断线期间
+    // /api/agent/sessions 拉失败会把清单清空,而它之后不会自动重拉——不刷新的话
+    // 每次重试都卡在「清单里有该会话」这道门上,一个请求都不发(226 真机)。
+    void Promise.resolve()
+      .then(() => loadDeviceSessions())
+      .catch(() => {})
+      .then(() => reconcileDraftWithJournal(conv))
+      .then(result => {
+        if (result === 'applied' || attempts <= 1 || chatDisposed) return;
+        const prev = reconcileRetryTimers.get(conv.id);
+        if (prev) clearTimeout(prev);
+        const timer = setTimeout(() => {
+          reconcileRetryTimers.delete(conv.id);
+          reconcileDraftWithJournalRetry(conv, attempts - 1, delayMs * 2);
+        }, delayMs);
+        timer.unref?.();
+        reconcileRetryTimers.set(conv.id, timer);
+      }).catch(() => {});
   }
 
   function selectConversation(id) {

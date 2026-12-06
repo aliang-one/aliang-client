@@ -8,7 +8,8 @@ const detailMock = vi.fn(async () => ({ transcript: [] }));
 
 vi.mock('../services/agentApi', () => ({
   getAgentIntegrations: vi.fn(),
-  getAgentSessions: vi.fn(),
+  // 重试前会刷新设备会话清单;返回含 sess-z 的清单让守卫通过。
+  getAgentSessions: vi.fn(async () => ({ sessions: [{ id: 'sess-z', provider: 'agentcore' }] })),
   getAgentSessionDetail: vi.fn((...args) => detailMock(...args)),
   uploadChatAttachment: vi.fn(),
 }));
