@@ -2787,14 +2787,13 @@ func (m *agentAIManager) agentCoreApprove(run agentAIRun, writeJSON agentTermina
 		}
 		if svc != nil {
 			decision, matchedID := svc.evaluateApprovalDecision(call.ToolName, toolInput, run.projectPath)
-			// MCP 默认门（spec §7）：没有显式设备规则命中（matchedID 为空 =
-			// 落到策略 DefaultDecision）的 mcp__* 工具一律要求手机审批——
-			// 显式规则（含放行）优先于本默认。已知例外：服务端若下发空 id
-			// 规则（现无生产方），显式放行会被本门改判 require（fail-safe
-			// 方向，宁可多问一次手机）。
-			if matchedID == "" && strings.HasPrefix(call.ToolName, "mcp__") {
+			// MCP 默认门（spec §7；RUN-07 抽成三内核共用判定，Claude hook /
+			// Codex 同口径）：没有显式设备规则命中的 mcp__* 一律要求手机审批。
+			// 已知例外：服务端若下发空 id 规则（现无生产方），显式放行会被
+			// 本门改判 require（fail-safe 方向，宁可多问一次手机）。
+			if gated := mcpDefaultGateDecision(matchedID, call.ToolName, decision); gated != decision {
 				logger.Info(fmt.Sprintf("approval-hook: MCP default gate require_approval tool=%s session=%s matched=none", call.ToolName, run.sessionID))
-				decision = decisionRequireApproval
+				decision = gated
 			}
 			// 会话级审批模式覆盖(spec 2026-11-05;2026-11-15 read_only 并入):
 			// bypass_all 降 require 为放行(跳手机);ask_all 降 auto_approve 为
