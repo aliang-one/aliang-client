@@ -29,6 +29,15 @@ const inflightRunsFilename = "inflight_runs.json"
 // inflightInterruptedReason 上报帧与会话详情系统消息共用的人话原因。
 const inflightInterruptedReason = "Agent restarted mid-run; the in-flight turn can no longer continue"
 
+// interruptedReasonWithCount 连续中断 ≥2 次时把次数写进原因(RUN-04:用户可见
+// 原因和中断次数);首次中断只用基础原因。
+func interruptedReasonWithCount(count int) string {
+	if count <= 1 {
+		return inflightInterruptedReason
+	}
+	return fmt.Sprintf("%s (%d consecutive interruptions)", inflightInterruptedReason, count)
+}
+
 var (
 	inflightMu    sync.Mutex
 	inflightRuns  = map[string]inflightRun{} // key=sessionID+"/"+runID
@@ -44,8 +53,13 @@ var (
 )
 
 type interruptedMarker struct {
+	// Reason 空 = 当前没有「上一回合中断」说明(新回合已起跑把它停用),但链计数
+	// 仍保留——同一回合链再次中断时在 Count 上继续累加。
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
+	// Count 该会话回合链的连续中断次数(RUN-04):中断时 +1;新回合正常完成
+	// (markDone)才清零;新回合起跑只停用说明、不清计数。
+	Count int `json:"count"`
 }
 
 const interruptedMarkersFilename = "interrupted_markers.json"
@@ -94,26 +108,52 @@ func persistInterruptedMarkersLocked() {
 	_ = os.Rename(tmp, path)
 }
 
-func rememberInterrupted(sessionID, reason string, at time.Time) {
+func rememberInterrupted(sessionID, reason string, at time.Time) interruptedMarker {
 	if sessionID == "" {
-		return
+		return interruptedMarker{}
 	}
 	inflightMu.Lock()
 	// 以盘上为准合并:标记可能由上一进程写入,本进程内存表未必完整。
 	interruptedMarkers = loadInterruptedMarkers()
-	interruptedMarkers[sessionID] = interruptedMarker{Reason: reason, At: at}
+	next := interruptedMarkers[sessionID].Count + 1
+	interruptedMarkers[sessionID] = interruptedMarker{Reason: reason, At: at, Count: next}
+	persistInterruptedMarkersLocked()
+	inflightMu.Unlock()
+	return interruptedMarker{Reason: reason, At: at, Count: next}
+}
+
+// InterruptedMarkerFor 会话详情用:上一回合的中断原因(无则零值,false)。
+// 新回合起跑后说明被停用(Reason 空)→ 视为无标记;链计数经 InterruptedChainCount 仍可读。
+func InterruptedMarkerFor(sessionID string) (interruptedMarker, bool) {
+	// 现读盘:核心进程没有内存表;agent 进程内存表与盘一致(写即落盘)。
+	m, ok := loadInterruptedMarkers()[sessionID]
+	if !ok || m.Reason == "" {
+		return interruptedMarker{Count: m.Count}, false
+	}
+	return m, true
+}
+
+// InterruptedChainCount 会话回合链的连续中断次数(0 = 无记录)。
+func InterruptedChainCount(sessionID string) int {
+	return loadInterruptedMarkers()[sessionID].Count
+}
+
+// deactivateInterruptedMarker 新回合起跑:上一回合的中断说明退场,链计数保留
+// (RUN-04:计数只在正常完成时清零)。
+func deactivateInterruptedMarker(sessionID string) {
+	inflightMu.Lock()
+	interruptedMarkers = loadInterruptedMarkers()
+	if m, ok := interruptedMarkers[sessionID]; ok {
+		m.Reason = ""
+		m.At = time.Time{}
+		interruptedMarkers[sessionID] = m
+	}
 	persistInterruptedMarkersLocked()
 	inflightMu.Unlock()
 }
 
-// InterruptedMarkerFor 会话详情用:上一回合的中断原因(无则零值,false)。
-func InterruptedMarkerFor(sessionID string) (interruptedMarker, bool) {
-	// 现读盘:核心进程没有内存表;agent 进程内存表与盘一致(写即落盘)。
-	m, ok := loadInterruptedMarkers()[sessionID]
-	return m, ok
-}
-
-func clearInterruptedMarker(sessionID string) {
+// resetInterruptedChain 回合正常完成:连续中断链清零(下一次中断重新从 1 数)。
+func resetInterruptedChain(sessionID string) {
 	inflightMu.Lock()
 	interruptedMarkers = loadInterruptedMarkers()
 	delete(interruptedMarkers, sessionID)
@@ -183,7 +223,7 @@ func addInflightRun(run inflightRun) {
 	if run.SessionID == "" {
 		return
 	}
-	clearInterruptedMarker(run.SessionID) // 新回合起跑:上一回合的中断说明退场
+	deactivateInterruptedMarker(run.SessionID) // 新回合起跑:说明退场,链计数保留(RUN-04)
 	initInflightStore()
 	inflightMu.Lock()
 	inflightRuns[inflightKey(run.SessionID, run.RunID)] = run
@@ -258,6 +298,9 @@ func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
 	runs := pendingInterruptedRuns()
 	reported := 0
 	for _, run := range runs {
+		// 上报帧带链计数(RUN-04):以盘上计数 +1 预估——写成功后 rememberInterrupted
+		// 从盘上累加,正常情况下同值;写失败不消耗计数(pendingReport 保留下次重试)。
+		count := InterruptedChainCount(run.SessionID) + 1
 		payload := map[string]interface{}{
 			"type":       "ai.status",
 			"session_id": run.SessionID,
@@ -266,7 +309,8 @@ func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
 			"status":     "interrupted",
 			"reason":     "agent_restart",
 			// 网页终态气泡优先显示 e.error(人话原因),没有就落本地化兜底文案。
-			"error": inflightInterruptedReason,
+			"error":           interruptedReasonWithCount(count),
+			"interrupt_count": count,
 		}
 		if err := write(payload); err != nil {
 			logger.Warn(fmt.Sprintf("[ai.inflight] report_failed session=%s run=%s err=%v",
@@ -274,7 +318,7 @@ func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
 			continue
 		}
 		reported++
-		rememberInterrupted(run.SessionID, inflightInterruptedReason, time.Now())
+		rememberInterrupted(run.SessionID, interruptedReasonWithCount(count), time.Now())
 		// 写成功才出队并清盘上记录——否则每次重启都会把已收口的回合再「恢复」一遍。
 		inflightMu.Lock()
 		pendingReport = removeInflightRunFrom(pendingReport, run.SessionID, run.RunID)

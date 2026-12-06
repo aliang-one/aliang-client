@@ -174,6 +174,9 @@ func (g *agentAIRunGuard) markDone() {
 	g.doneOnce.Do(func() {
 		close(g.done)
 		removeInflightRun(g.sessionID, g.runID)
+		// RUN-04:回合正常完成 → 该会话的连续中断链清零(下一次中断重新从 1 数)。
+		// 判死(forceFinalize)不走这里:那是另一类失败,不动链计数。
+		resetInterruptedChain(g.sessionID)
 	})
 }
 

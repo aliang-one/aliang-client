@@ -556,6 +556,7 @@ func (s *AgentService) VibeSessionDetail(sessionID string, limit int, beforeMess
 					Role:      "system",
 					Content:   marker.Reason,
 					Timestamp: marker.At.UTC().Format(time.RFC3339),
+					InterruptCount: marker.Count,
 				})
 			}
 		}

@@ -150,10 +150,62 @@ func TestReportInterruptedRunsPayload(t *testing.T) {
 	if sent[0]["session_id"] != "sess-9" || sent[0]["run_id"] != "run-9" {
 		t.Fatalf("payload ids = %v", sent[0])
 	}
+	// RUN-04:上报帧带链计数(首次 = 1),原因不带次数后缀。
+	if got, _ := sent[0]["interrupt_count"].(int); got != 1 {
+		t.Fatalf("interrupt_count = %v, want 1", sent[0]["interrupt_count"])
+	}
+	if got, _ := sent[0]["error"].(string); got != inflightInterruptedReason {
+		t.Fatalf("error = %q, want 基础原因", got)
+	}
 	// 第二次(模拟重连)不再发
 	m.reportInterruptedRuns(writer)
 	if len(sent) != 1 {
 		t.Fatalf("reconnect resent, sent = %d, want 1", len(sent))
+	}
+}
+
+// TestReportInterruptedRunsChainCount RUN-04:同一回合链连续中断,上报帧的
+// interrupt_count 在上一轮计数上累加,原因带「N consecutive interruptions」后缀。
+func TestReportInterruptedRunsChainCount(t *testing.T) {
+	setupInflightTest(t)
+	// 上一轮:中断过一次(count=1),用户续跑后新回合起跑把说明停用、计数保留。
+	rememberInterrupted("sess-chain", inflightInterruptedReason, time.Now())
+	addInflightRun(inflightRun{SessionID: "sess-chain", RunSeq: 2, StartedAt: time.Now()})
+	if InterruptedChainCount("sess-chain") != 1 {
+		t.Fatalf("新回合起跑不应清链计数, got %d", InterruptedChainCount("sess-chain"))
+	}
+	inflightMu.Lock()
+	pendingReport = []inflightRun{{SessionID: "sess-chain", RunSeq: 2}}
+	inflightMu.Unlock()
+
+	var sent []map[string]interface{}
+	writer := func(p interface{}) error {
+		sent = append(sent, p.(map[string]interface{}))
+		return nil
+	}
+	newAgentAIManager().reportInterruptedRuns(writer)
+	if len(sent) != 1 {
+		t.Fatalf("sent = %d, want 1", len(sent))
+	}
+	if got, _ := sent[0]["interrupt_count"].(int); got != 2 {
+		t.Fatalf("interrupt_count = %v, want 2", sent[0]["interrupt_count"])
+	}
+	want := interruptedReasonWithCount(2)
+	if got, _ := sent[0]["error"].(string); got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+	// 写成功后标记:计数 2、原因带后缀、仍处于激活态。
+	m, ok := InterruptedMarkerFor("sess-chain")
+	if !ok || m.Count != 2 || m.Reason != want {
+		t.Fatalf("标记 = %+v ok=%v, want count=2 带后缀激活", m, ok)
+	}
+	// 正常完成 → 链清零。
+	resetInterruptedChain("sess-chain")
+	if InterruptedChainCount("sess-chain") != 0 {
+		t.Fatalf("正常完成后链计数应清零, got %d", InterruptedChainCount("sess-chain"))
+	}
+	if _, ok := InterruptedMarkerFor("sess-chain"); ok {
+		t.Fatal("清零后不应再有激活的中断说明")
 	}
 }
 

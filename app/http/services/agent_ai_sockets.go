@@ -525,12 +525,16 @@ func (m *agentAIManager) buildSessionSnapshotPayload(sessionID string) map[strin
 				dup = lastRole == "system" && lastText == marker.Reason
 			}
 			if !dup {
-				tr = append(tr, map[string]interface{}{
+				row := map[string]interface{}{
 					"role":       "system",
 					"text":       marker.Reason,
 					"message_id": "interrupted-" + strconv.FormatInt(marker.At.UnixNano(), 36),
 					"ts":         marker.At.UTC().Format(time.RFC3339),
-				})
+				}
+				if marker.Count > 0 {
+					row["interrupt_count"] = marker.Count
+				}
+				tr = append(tr, row)
 			}
 		}
 		payload["transcript"] = tr

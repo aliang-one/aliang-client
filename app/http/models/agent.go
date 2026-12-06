@@ -312,6 +312,9 @@ type AgentVibeMessage struct {
 	// 随 turn 行回放下发;server zod 剥未知字段、手机契约未消费——先上梅,
 	// Phase 1/2(思考历史渲染+门控)再点亮,避免届时再动传输结构。
 	Thinking string `json:"thinking,omitempty"`
+	// InterruptCount RUN-04:中断说明行携带的会话回合链连续中断次数(仅 agent
+	// 注入的 interrupted- 系统行有值;首次中断为 1)。网页据此在 ≥3 时收起一键续跑。
+	InterruptCount int `json:"interrupt_count,omitempty"`
 	// Attachments 是用户消息携带的图片引用（journal kind=msg 行的
 	// attachments 字段，2026-11-05 聊天图片链路新增）。纯图消息 Content
 	// 为空、仅靠本字段渲染缩略图。

@@ -574,6 +574,10 @@ func TestBuildSessionSnapshotAppendsInterruptedNote(t *testing.T) {
 		if got, _ := last["ts"].(string); got != at.Format(time.RFC3339) {
 			t.Fatalf("说明行 ts 应为标记时刻 %s,实际 %q", at.Format(time.RFC3339), got)
 		}
+		// RUN-04:说明行带链计数(首次 = 1)。
+		if got, _ := last["interrupt_count"].(int); got != 1 {
+			t.Fatalf("说明行 interrupt_count = %v, want 1", last["interrupt_count"])
+		}
 	}
 }
 
