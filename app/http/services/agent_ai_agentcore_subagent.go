@@ -605,7 +605,9 @@ func safeOnToolCall(onCall func(tool, summary string, isErr bool, result string)
 // 写进卡片(「哪个子 agent 的哪个任务在等」)。
 func (b *agentCoreSubagentBridge) taskApprove(taskID, description string) func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
 	if description != "" {
-		description = truncateAgentCoreSubagentTask(description, 120)
+		// 卡片用:纯 rune 安全截断,不带「任务超长」系统提示(那是发往上游的
+		// 任务文本口径,236 真机卡片上混进了这句提示)。
+		description = truncateAgentCoreMCPOutputRuneSafe(description, 240)
 	}
 	return func(ctx context.Context, req agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
 		return b.approve(withAgentCoreSubagentApprovalOrigin(ctx, agentCoreSubagentApprovalOrigin{

@@ -393,9 +393,12 @@ func TestAgentCoreSubagentsParallelViaKernelLoop(t *testing.T) {
 // 带任务身份(哪个子 agent 的哪个任务在等),主层对桥工具本身的审批不带;
 // 决策闭包仍是父 run 同一道门(gate 串行)——权限沿用,派发不扩权。
 func TestAgentCoreSubagentApprovalOriginTagged(t *testing.T) {
+	// 任务超长:卡片描述走纯截断(≤240 字节、rune 安全),不得混入发往上游的
+	// 「任务超长」系统提示(236 真机)。
+	longTask := "调研 X 并给出结论" + strings.Repeat("详细", 100)
 	singleTurn := `{"type":"message_start","message":{"id":"msg_single","model":"glm-5.2"}}` + "\n\n" +
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"u-a","name":"task"}}` + "\n\n" +
-		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"subagent_type\":\"sub-a\",\"task\":\"调研 X 并给出结论\"}"}}` + "\n\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"subagent_type\":\"sub-a\",\"task\":\"` + longTask + `\"}"}}` + "\n\n" +
 		`data: {"type":"content_block_stop","index":0}` + "\n\n" +
 		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`
 	toolTurn := `{"type":"message_start","message":{"id":"msg_t","model":"glm-5.2"}}` + "\n\n" +
@@ -475,5 +478,8 @@ func TestAgentCoreSubagentApprovalOriginTagged(t *testing.T) {
 	}
 	if sub.origin.Type != "sub-a" || !strings.Contains(sub.origin.Description, "调研 X") || sub.origin.TaskID == "" {
 		t.Fatalf("子 agent 身份字段不全: %+v", sub.origin)
+	}
+	if strings.Contains(sub.origin.Description, "系统提示") || len(sub.origin.Description) > 240 {
+		t.Fatalf("卡片描述应为纯截断(≤240 字节、无系统提示), got %d bytes: %q", len(sub.origin.Description), sub.origin.Description)
 	}
 }
