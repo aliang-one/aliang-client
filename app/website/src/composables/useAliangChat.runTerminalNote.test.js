@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../services/agentApi', () => ({
   getAgentIntegrations: vi.fn(),
   getAgentSessions: vi.fn(),
-  getAgentSessionDetail: vi.fn(),
+  getAgentSessionDetail: vi.fn(async () => ({ transcript: [] })),
   uploadChatAttachment: vi.fn(),
 }));
 
@@ -28,6 +28,8 @@ vi.mock('./useDeviceSessions', async (importOriginal) => {
 });
 
 import { useAliangChat } from './useAliangChat';
+import { useDeviceSessions } from './useDeviceSessions';
+import { getAgentSessionDetail } from '../services/agentApi';
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -136,5 +138,32 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     frame(sock, { type: 'ai.status', session_id: 'sess-z', status: 'interrupted' });
     await flushMicrotasks();
     expect(conv.messages.length).toBe(before);
+  });
+
+  it('重连后:末尾错误态气泡的会话清零对账 TTL 并立即拉详情', async () => {
+    const { chat, conv, sock } = await mountInterruptedSession();
+    // journal 清单里有该会话,draftNeedsJournalReconcile 的清单门才过。
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    conv.deviceLoadedAt = Date.now();
+    getAgentSessionDetail.mockClear();
+
+    // 断线 → 重连:composable 的重连排期会建新 socket(FakeWebSocket.instances 增长)。
+    sock.readyState = FakeWebSocket.CLOSED;
+    sock.onclose({ code: 1006, reason: 'agent_restart' });
+    await new Promise(r => setTimeout(r, 1200));
+    const sock2 = lastSock();
+    if (!sock2 || sock2 === sock) {
+      // 重连排期未到(退避),直接用同一 socket 重新 open 也能验证 onopen 分支。
+      sock.readyState = FakeWebSocket.CONNECTING;
+      sock.onopen();
+    } else {
+      sock2.readyState = FakeWebSocket.OPEN;
+      sock2.onopen();
+    }
+    await flushMicrotasks();
+    await new Promise(r => setTimeout(r, 50));
+    // TTL 被清零(对账后会被重新盖戳,但详情已拉过一次)。
+    expect(getAgentSessionDetail).toHaveBeenCalled();
+    expect(getAgentSessionDetail.mock.calls.some(c => String(c[0]) === 'sess-z')).toBe(true);
   });
 });

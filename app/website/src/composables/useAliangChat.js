@@ -1614,6 +1614,8 @@ export function useAliangChat() {
   let probeAISocket;
   // 最近一次收到任何 AI 帧的时刻(composable 作用域,跨 socket 重建;周期探针用)。
   let lastAiTrafficAt = -Infinity;
+  // 本 composable 是否已成功建过 AI socket(重连判定:非首次 onopen = 经历过断线)。
+  let aiSocketOpenedBefore = false;
   let clearAISocketProbe;
   // 挂起中建连 Promise 的 settle 句柄（2026-11-20 审计②）：onclose/onopen
   // 之外的出口此前只有构造器 throw——「CONNECTING 即断」时 Promise 永不落定，
@@ -2844,6 +2846,23 @@ export function useAliangChat() {
       aiSocketConnectTimer = connectTimer;
       sock.onopen = () => {
         console.log('[aliang-chat] ws open', aiSocketUrl());
+        // RUN-01/09 重连对账(2026-12-06 真机):agent 崩溃重启窗口里本端 WS 也断
+        // 了、错过终态帧,气泡被标成「!」;重连后 5 分钟 TTL 内选中会话不会重拉
+        // journal,原因(服务端/agent 在详情里补的系统说明)一直看不到。非首次连上
+        // 即视为经历过断线:把末尾是错误态气泡的会话的 deviceLoadedAt 清零,并对
+        // 当前会话立即对账一次。
+        if (aiSocketOpenedBefore) {
+          for (const c of conversations.value) {
+            const msgs = Array.isArray(c?.messages) ? c.messages : [];
+            const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
+            if (lastAsst && lastAsst.status === 'error') c.deviceLoadedAt = 0;
+          }
+          const active = activeConversation.value;
+          if (active && draftNeedsJournalReconcile(active, deviceSessions.value)) {
+            void reconcileDraftWithJournal(active);
+          }
+        }
+        aiSocketOpenedBefore = true;
         if (aiSocketConnectTimer && aiSocketConnectTimer.sock === sock) {
           clearTimeout(aiSocketConnectTimer.handle);
           aiSocketConnectTimer = null;
@@ -5069,6 +5088,7 @@ export function useAliangChat() {
   // disposeChat 供 onUnmounted 与未来调用点共用。
   function disposeChat() {
     chatDisposed = true;
+    aiSocketOpenedBefore = false;
     if (aiIdleProbeTimer) {
       clearInterval(aiIdleProbeTimer);
       aiIdleProbeTimer = null;
