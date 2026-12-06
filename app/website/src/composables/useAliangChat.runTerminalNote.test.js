@@ -192,4 +192,26 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(String(last.content)).toBe(reason);
     expect(conv.deviceLoadedAt).toBeGreaterThan(0);
   });
+
+  it('重订阅快照把会话重新标成 running(服务端收口前)→ 继续重试,收口后拉进来', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    conv.deviceLoadedAt = 0;
+    conv.running = true; // 重订阅快照在服务端收口前把会话标回 running
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    detailMock.mockResolvedValue({
+        transcript: [
+          { role: 'user', content: '问题', timestamp: '2026-12-06T02:50:45Z' },
+          { role: 'system', content: reason, timestamp: '2026-12-06T02:51:29Z' },
+        ],
+    });
+    // 服务端收口后快照把 running 翻回 false(独立于详情拉取)。
+    setTimeout(() => { conv.running = false; }, 30);
+
+    chat.reconcileDraftWithJournalRetry(conv, 5, 20);
+    await new Promise(r => setTimeout(r, 600));
+    expect(String(conv.messages.at(-1).content)).toBe(reason);
+    expect(conv.messages.at(-1).kind).toBe('system');
+  });
 });

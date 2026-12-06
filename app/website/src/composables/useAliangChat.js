@@ -2296,10 +2296,14 @@ export function useAliangChat() {
   // running 中跳过——流式气泡保护，run 终态由既有快照对账接管）。TTL 语义
   // 与设备壳一致：deviceLoadedAt 是瞬态（conversationForStorage 剥离），
   // 跨页重开必重建。
-  // 返回 'applied' | 'skip' | 'error':error = 详情拉取失败(agent 本地服务未起等),
-  // 调用方可有界重试;deviceLoadedAt 不盖戳,下次触发仍会重拉。
+  // 返回 'applied' | 'skip' | 'skip-running' | 'error':error = 详情拉取失败(agent
+  // 本地服务未起等);skip-running = 会话仍标 running(重订阅快照在服务端收口前会把
+  // 会话重新标成 running,流式保护守卫放行不了)——两者都可由调用方有界重试;
+  // deviceLoadedAt 不盖戳,下次触发仍会重拉。
   async function reconcileDraftWithJournal(conv) {
-    if (!draftNeedsJournalReconcile(conv, deviceSessions.value)) return 'skip';
+    if (!draftNeedsJournalReconcile(conv, deviceSessions.value)) {
+      return conv && conv.running ? 'skip-running' : 'skip';
+    }
     const { transcript, pageError } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
     if (pageError) return 'error';
     if (!transcript.length) return 'skip';
@@ -2308,7 +2312,7 @@ export function useAliangChat() {
     // （下次 TTL 外/终态后再对）。
     if (conv.running
       || (Array.isArray(conv.messages)
-        && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return 'skip';
+        && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return 'skip-running';
     applyDeviceTranscript(conv, transcript);
     conv.deviceLoadedAt = now();
     saveToStorage();
@@ -2316,13 +2320,15 @@ export function useAliangChat() {
   }
 
   // reconcileDraftWithJournalRetry 对账失败(典型:agent 崩溃重启窗口里核心代理到
-  // 56433 被拒 → 500)有界重试:5s 起、最多 3 次,成功/跳过即停。RUN-01/09 真机
-  // (2026-12-06):重连触发的对账撞上 agent 未起,一次失败后原因就再也拉不进来。
+  // 56433 被拒 → 500)或会话仍标 running(服务端收口前)有界重试:5s 起翻倍、最多
+  // 4 次(+0/+5/+15/+35s,覆盖 agent 启动 + 上报收口的 ~22s),成功/无事可做即停。
+  // RUN-01/09 真机(2026-12-06):重连触发的对账撞上 agent 未起,一次失败后原因就
+  // 再也拉不进来。
   const reconcileRetryTimers = new Map();
-  function reconcileDraftWithJournalRetry(conv, attempts = 3, delayMs = 5000) {
+  function reconcileDraftWithJournalRetry(conv, attempts = 4, delayMs = 5000) {
     if (!conv || chatDisposed) return;
     void reconcileDraftWithJournal(conv).then(result => {
-      if (result !== 'error' || attempts <= 1 || chatDisposed) return;
+      if ((result !== 'error' && result !== 'skip-running') || attempts <= 1 || chatDisposed) return;
       const prev = reconcileRetryTimers.get(conv.id);
       if (prev) clearTimeout(prev);
       const timer = setTimeout(() => {
