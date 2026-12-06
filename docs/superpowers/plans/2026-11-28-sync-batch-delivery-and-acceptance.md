@@ -2001,3 +2001,46 @@ SUB-15 ✓、SUB-16 ✓、SUB-20 ✓。SUB-07 核对为**现有实现已覆盖**
 2026-11-28「后台中」批),点进会话即进入;嵌套层级视图按规格书「随观测能力成熟」
 延后。余:SUB-01/02/03/04/05/08/09/10/11/17/18/19(主体在 PhoneServer 帧型 / RN,
 或需产品决策:SUB-04 审批卡、SUB-08 工作区隔离、SUB-09/10 跨内核/跨设备委派)。
+
+### 9.46 RUN-01 真机验收——agent 崩溃重启后回合状态与原因（2026-12-06）
+
+P0,S–M。alianggate `7cf897b8…a4c25c03`(18 提交),222.1 **v1.1.234-local**;
+PhoneServer `2928e3d`(v1.0.117,线上)+ 锚点 `a0abcf5`。
+
+验收场景(A 停在页面上 / B 关页期间崩溃、晚些重开):仪表盘新对话发长提示 →
+`systemctl --user kill -s KILL aliang-agent` → 2s 拉起 → 全程不点击页面。
+
+- **服务端 / agent 侧(217→227)**:仪表盘回合无 run_id 从未登记在途(改为只要求
+  SessionID)、上报前未读盘、上报被自己的注册闸挡(挪到 markRegistrationReady
+  之后)、写失败丢记录(快照式 take)、PhoneServer 不认无 run_id 的重启上报
+  (按会话收敛)、原因经 `interrupted_markers.json` 落盘并在详情尾追加系统说明行。
+- **网页侧(228→234,本轮)**:每轮真机抓到一个新根因——
+  1. onopen 入口拿断线期间被清空的清单(核心代理对 `/api/agent/sessions` 回 200
+     空列表)做守卫,重试一个请求都不发;
+  2. 错误态是重连预算耗尽那次 close 才打上的,两次 onopen 都在它之前(气泡仍
+     running)——重试改从 `markRunsInterrupted` 那刻起;
+  3. 递归重试丢 opts,`untilInterrupted` 只在第一次生效,拉到「只有提问、没有
+     说明行」的转录就 apply 停掉(变异检查钉死该用例);
+  4. 订阅快照没有 `interrupted-` 说明行 → 前端「error 洗白律」把真中断洗成
+     done + 「设备 agent 不在线」当答案;agent 快照尾部补说明行(与详情同口径)
+     + 洗白律要求 journal 真有回答正文;
+  5. 快照先把说明行追加到红泡后面,挂载 hook 用「最后一条 assistant 消息」撞上
+     说明行不触发——改找最后一条真助手气泡(`lastPlainAssistantBubble`);
+  6. 重开页面自动选中的会话不走侧栏点击路径——清单拉完后补一次对账;对账成功
+     清掉标中断留下的离线横幅(只清那两句占位文案)。
+- **实测时序(v1.1.234,222.1)**:kill→`registered_ack` 与 `reported_interrupted`
+  同秒,20–32s;场景 A kill→页面自动出现「Agent restarted mid-run; the in-flight
+  turn can no longer continue」约 40s(重试窗 +0/+5/+15/+35/+75 覆盖上报时刻);
+  场景 B 重开后清单→详情 200→[提问, 说明] <10s,无红泡、无离线文案、无横幅。
+- 测试:Go `TestBuildSessionSnapshotAppendsInterruptedNote` + inflight 组;前端
+  runTerminalNote 11 例 + reconcileWash 9 例,142 文件 1695 绿。services 包全量
+  2 个失败为基线 flake(`TestBackgroundToolsJournalNilSafe` /
+  `TestNewBackgroundCommandContextKillsProcessGroup`,单跑 3 次 1 失败 2 通过,
+  在后台工具 / 进程组杀死一族,与本批无关)。
+
+**真机验收状态**:RUN-01 ✓(场景 A/B 均过);RUN-02(等审批时崩溃)真机未单独跑
+——审批 settle 走同一出口(`agentRestartInterrupt` 收口 + 网页 run_terminal /
+对账链),单测覆盖,标「单测 ✓ / 真机未跑」;SUB-06 ✓(侧栏状态点,见 9.45)。
+已知限制:WS 重连预算(2 次 × 800ms)在 agent 重启窗口内必耗尽,页面靠 HTTP 对账
+收敛原因,WS 本身要等下次发送 / 切回标签页(第二条生命线)才重建——退避 / 预算
+按规矩未动。0.196 仍待并行会话 rebase 后装最新 master 包。
