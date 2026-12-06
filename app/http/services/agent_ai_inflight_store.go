@@ -29,13 +29,18 @@ const inflightRunsFilename = "inflight_runs.json"
 var (
 	inflightMu    sync.Mutex
 	inflightRuns  = map[string]inflightRun{} // key=sessionID+"/"+runID
-	inflightOnce  sync.Once
+	inflightOnce  = new(sync.Once)           // 指针:测试可整体替换以模拟新进程,不拷贝锁
 	inflightPath  string
 	pendingReport []inflightRun // 启动时读入的上一进程遗留,WS 首连后上报
 )
 
 // inflightKey 一条记录的唯一键(同 session 可能多回合,runID 区分)。
+// 仪表盘发起的回合没有 run_id(网页 ai.message 不带,服务端也不代发),此时
+// 退化为会话级键——同一会话同一时刻只跑一个回合,不会撞键。
 func inflightKey(sessionID, runID string) string {
+	if runID == "" {
+		return sessionID + "/"
+	}
 	return sessionID + "/" + runID
 }
 
@@ -88,7 +93,7 @@ func loadInflightRuns(path string) []inflightRun {
 
 // addInflightRun run 起跑后登记。调用方不得持 m.mu(文件 IO 在锁外)。
 func addInflightRun(run inflightRun) {
-	if run.SessionID == "" || run.RunID == "" {
+	if run.SessionID == "" {
 		return
 	}
 	initInflightStore()
@@ -100,7 +105,7 @@ func addInflightRun(run inflightRun) {
 
 // removeInflightRun run 终态后注销(正常完成与判死同一路径)。
 func removeInflightRun(sessionID, runID string) {
-	if sessionID == "" || runID == "" {
+	if sessionID == "" {
 		return
 	}
 	inflightMu.Lock()
@@ -152,19 +157,27 @@ func takePendingInterruptedRuns() []inflightRun {
 
 // reportInterruptedRuns WS 建立后上报上一进程遗留的在途回合(RUN-01)。
 // 只报一次(take 后清空),重连不重复。status=interrupted 让服务端把对应
-// run 从 running 收敛;服务端暂不识别该状态时忽略,不影响连接。
+// run 从 running 收敛(V2 run 按 run_id 对账;无 run_id 的仪表盘回合按会话
+// 收敛——两者服务端都有识别分支)。
 func (m *agentAIManager) reportInterruptedRuns(write agentTerminalWriter) {
 	if m == nil || write == nil {
 		return
 	}
+	// 新进程里 pendingReport 只有在 initInflightStore 读盘后才有值——WS 首连可能
+	// 早于本进程第一次 addInflightRun,这里必须自己初始化(2026-12-06 真机发现:
+	// 此前不初始化,重启后永远报不出遗留回合)。
+	initInflightStore()
 	runs := takePendingInterruptedRuns()
 	for _, run := range runs {
 		payload := map[string]interface{}{
 			"type":       "ai.status",
 			"session_id": run.SessionID,
 			"run_id":     run.RunID,
+			"run_seq":    run.RunSeq,
 			"status":     "interrupted",
 			"reason":     "agent_restart",
+			// 网页终态气泡优先显示 e.error(人话原因),没有就落本地化兜底文案。
+			"error": "Agent restarted mid-run; the in-flight turn can no longer continue",
 		}
 		if err := write(payload); err != nil {
 			logger.Warn(fmt.Sprintf("[ai.inflight] report_failed session=%s run=%s err=%v",
