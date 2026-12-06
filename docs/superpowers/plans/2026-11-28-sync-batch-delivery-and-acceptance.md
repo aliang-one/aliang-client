@@ -2049,3 +2049,31 @@ PhoneServer `2928e3d`(v1.0.117,线上)+ 锚点 `a0abcf5`。
 已知限制:WS 重连预算(2 次 × 800ms)在 agent 重启窗口内必耗尽,页面靠 HTTP 对账
 收敛原因,WS 本身要等下次发送 / 切回标签页(第二条生命线)才重建——退避 / 预算
 按规矩未动。0.196 仍待并行会话 rebase 后装最新 master 包。
+
+### 9.47 SUB-04——子 run 工具审批带任务身份;权限沿用由结构保证（2026-12-06）
+
+P1,S。alianggate `10b437c5` + `3d18945d`,222.1 **v1.1.237-local**。
+
+- **权限沿用(D5)**:子 run 与父 run 共用同一道审批门(同一 `agentCoreApprove`
+  闭包:同 run 的策略 / 模式 / 会话记忆 + `agentCoreApprovalGate` 串行),「派发不
+  扩权」由结构保证——`TestAgentCoreSubagentApprovalOriginTagged` 钉死子 run 的
+  `Read` 审批走的就是父层闭包。
+- **审批卡显示子 agent 和任务**:桥在 per-task 的 approve 包装里把 task id / 类型 /
+  任务描述放进 ctx,`buildAgentCoreApprovalRequest(ctx, …)` 取出写
+  `subagent_task_id / subagent_type / subagent_description`(主层对 `task` 工具本身
+  的审批不带);网页 `upsertApproval` 落位,`ChatApprovalCard` 渲染
+  「子 agent 请求 · {type}：{task}」。描述纯截断 240 字节(rune 安全、无「任务超长」
+  系统提示——236 真机混进去过,237 修)。
+- **并行三行可见 / 并发上限 2**:既有 SUB-12 设备级并发闸 + 面板 queued/started
+  帧(2026-11-10 ③)已覆盖,本条不另做。
+- **真机(v1.1.237,222.1)**:派 researcher 执行 `cat /etc/hostname` → 父层 `task`
+  审批卡(无子 agent 行)→ 批准 → 子 run 的 Bash 审批卡带「子 agent 请求 ·
+  researcher：…」、面板 researcher 运行中 → 拒绝 → 卡立刻收口「已选择：拒绝」、
+  子 agent 已完成、输入解锁,无需刷新。
+- 测试:Go `TestAgentCoreSubagentApprovalOriginTagged`(主层不带 / 子 run 带 /
+  决策同闭包 / 描述纯截断);前端帧映射 + 卡片渲染 2 例;142 文件 1698 绿。
+
+**SUB 板块状态**:SUB-04 ✓、SUB-06 ✓、SUB-12 ✓、SUB-13(网页)✓、SUB-14 ✓、
+SUB-15 ✓、SUB-16 ✓、SUB-20 ✓、SUB-07 现有实现已覆盖。余:SUB-01/02/03/05/08/
+09/10/11/17/18/19(主体在 PhoneServer 帧型 / RN,或需产品决策:SUB-08 工作区隔离、
+SUB-09/10 跨内核/跨设备委派)。
