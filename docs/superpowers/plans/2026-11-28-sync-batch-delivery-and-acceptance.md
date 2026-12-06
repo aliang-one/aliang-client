@@ -2105,3 +2105,39 @@ P1,S。alianggate `f1216ce4`,222.1 **v1.1.238-local**。
 **RUN 板块状态**:RUN-01 ✓、RUN-02 ✓、RUN-07 ✓(单测三侧;Codex MCP 能力差异已
 记录)。余:RUN-03/04/05/06/08/10/11/12(RUN-08 能力矩阵 7.5 人日;RUN-10 排队依赖
 RUN-08)。
+
+### 9.49 RUN-03——agent 退出后不留下仍会改文件的旧回合进程（2026-12-06）
+
+P0,S。alianggate `715b6e1e`,222.1 **v1.1.239-local**。
+
+- **现状核对**:三套兜底里两套已存在——优雅退出(SIGTERM)走 `RunForeground` →
+  `ShutdownInflightRuns` 取消在跑回合并触发进程组杀;Windows 托管树在 Job Object
+  (KILL_ON_JOB_CLOSE)里,agent 一死内核整树回收;Linux systemd 部署由
+  `KillMode=control-group` 兜底(真机实证:主进程 `kill -9` 后 `sleep 600` 被
+  systemd 收走)。**缺口**是不经 systemd 的 POSIX 环境(macOS / 手动
+  `aliang agent`):agent 被 SIGKILL/OOM 杀死时工具 shell / 内核 CLI 树成孤儿,
+  继续跑、继续改文件。
+- **修法**:每个托管命令的环境带 `ALIANG_HOSTED_TREE_OWNER=<agent pid>` 标记
+  (子孙继承;`MarkHostedEnv` 剔除继承来的陈旧标记、恒留一条)——内核 CLI 经
+  `agentChildProcessEnv()`,工具 shell(前台 / 后台)在 `tools_shell.go` 两处 env
+  赋值点;agent 启动第一件事 `ReapOrphanedHostedTrees`:扫 `/proc`(Linux)/
+  `ps -E`(macOS),owner 已死且不是本进程的标记进程按进程组整组 SIGKILL。不碰:
+  无标记的独立进程与系统服务、owner 仍活的树(别的 agent 实例)、本进程自己的树。
+  没用 `Pdeathsig`:它的语义是「父线程死亡」而非父进程,Go 的 Start goroutine
+  退出会误杀仍在用的子进程。
+- **真机(v1.1.239,222.1)**:① 真实工具进程 `sleep 600` 的 `/proc/<pid>/environ`
+  带 `ALIANG_HOSTED_TREE_OWNER=<agent pid>`;② 造一个 owner 已死的孤儿组 + 一个
+  无标记对照进程(都脱离 agent cgroup),`systemctl restart` agent:优雅路径
+  `[ai.run.kill] reason=agent_shutdown` + `finalized_inflight_runs count=1`,在跑
+  回合的 `sleep 600` 被收;新 agent 启动 `hosted-tree-reaper: orphan pid=…
+  owner=…(dead)` → `reaped_orphaned_hosted_trees count=1`,孤儿组清掉、对照进程
+  存活。清理器跑在本地 server 起来之前,「恢复可用后 5 秒内」由构造保证。
+- 测试:`MarkHostedEnv`(剔除陈旧 / nil 继承落标记);清理器集成用例(孤儿组
+  Wait 回收 + 组内无残留、无标记独立进程与本进程的树存活)+ 解析用例;
+  `agentChildProcessEnv` 带标记用例;agentcore 包全绿。
+- 未覆盖:MCP server 子进程的 env 不经上述两处(走 mcp 客户端库的 transport),
+  崩溃后可能遗留;MCP server 不直接改用户文件,先记为已知缺口。
+
+**RUN 板块状态**:RUN-01 ✓、RUN-02 ✓、RUN-03 ✓、RUN-07 ✓。余:RUN-04/05/06/08/
+10/11/12(RUN-08 能力矩阵 7.5 人日;RUN-10 排队依赖 RUN-08;RUN-11/12 Windows
+真机观察)。
