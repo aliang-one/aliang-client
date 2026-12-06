@@ -1980,3 +1980,20 @@ P2,S 级。alianggate `ebdb5ffd`,222.1 **v1.1.215-local**(sha `733c67c0…`,两�
 第三个排队→补位;运行期 2→1 调低后的挡与放;排队中父取消 / 单停返回对应错误且
 `inUse` 归零不漏槽)、`TestAgentCoreSubagentParallelContract` +3(设备闸 limit=2 /
 0 / 99 的契约口径);services 包 Subagent|Agentcore 全绿,go vet 净。
+
+### 9.45 SUB-20——桌面端面板与对话并排;派发消息下方聚合条（2026-12-06）
+
+P2,S–M。alianggate `0017ed08`,222.1 **v1.1.216-local**(0.196 仍待并行会话协调)。
+
+- **并排**:面板在 md+ 本就是右侧 36rem 停靠,但带一层全屏黑罩把对话盖住、也挡
+  交互——backdrop 改 `md:hidden`(移动端保留点遮罩关闭),桌面端对话可见可交互,
+  关闭走 X / Esc。
+- **聚合条**:子 agent 条目带 `messageId`(帧 / 详情的 `message_id` = 派发它的父
+  assistant 消息);`summarizeSubagentsByMessage` 按父消息聚合;
+  `activeSubagentsByMessage` → ChatMessageList → 气泡,assistant 气泡内、内容之后
+  渲染「派了 N 个子 agent · 运行中/排队/完成/失败/中断」,复用入口条的计数文案。
+  没有 `message_id` 的条目(详情旧版)不参与聚合。
+- 测试:reducer +1、气泡 +2(渲染/不渲染);前端 141 文件 1680 绿。
+
+**SUB 板块状态**:SUB-06 ✓、SUB-12 ✓、SUB-13(网页)✓、SUB-14(重拉不清空)✓、
+SUB-15 ✓、SUB-16 ✓、SUB-20 ✓。余:SUB-01/02/03/04/05/07/08/09/10/11/17/18/19。
