@@ -599,6 +599,23 @@ func safeOnToolCall(onCall func(tool, summary string, isErr bool, result string)
 	onCall(tool, summary, isErr, result)
 }
 
+// taskApprove 给子 run 的审批闭包打上任务身份(SUB-04):决策仍是 b.approve——
+// 父 run 同一道门(gate 串行、同一 run 的策略/会话记忆),权限严格沿用;只在
+// ctx 里带上 task id / 类型 / 任务描述,agentCoreApprove 构造审批请求时取出
+// 写进卡片(「哪个子 agent 的哪个任务在等」)。
+func (b *agentCoreSubagentBridge) taskApprove(taskID, description string) func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
+	if description != "" {
+		description = truncateAgentCoreSubagentTask(description, 120)
+	}
+	return func(ctx context.Context, req agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
+		return b.approve(withAgentCoreSubagentApprovalOrigin(ctx, agentCoreSubagentApprovalOrigin{
+			TaskID:      taskID,
+			Type:        b.name,
+			Description: description,
+		}), req)
+	}
+}
+
 // Execute：递归子 run。ctx 继承（内核单工具窗口由 TimeoutHint 覆盖为
 // toolCeiling，默认 6h——不再是 10 分钟，见 agentCoreSubagentToolCeiling）。
 // 子 Config 显式置零：Emit=nil（子 run 静默，防帧交错进父管道）。Hooks 只接
@@ -610,6 +627,8 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 		return agentcore.ToolResult{Content: "task 参数必填", IsError: true}
 	}
 	task = truncateAgentCoreSubagentTask(task, agentCoreSubagentTaskCap)
+	// 卡片用的任务描述:续跑简报注入前的原文(简报前置说明不是用户派的活)。
+	taskDesc := task
 	// 续跑简报注入（L3，2026-11-09）：resume_task_id 指向上回合被中断的那个子
 	// agent，把它的 sidechain 逐回合进展作为前置说明塞进本轮任务。见
 	// subagentSidechainBriefing 的注释——这是「接着干」的诚实降级，不是重放
@@ -734,7 +753,7 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 		System:  b.subSystem(),
 		Tools:   b.subRegistry(mcpTools, toolHook),
 		Env:     b.env,
-		Approve: b.approve,
+		Approve: b.taskApprove(subTaskID, taskDesc),
 		Logf:    b.logf,
 		// 与主 run 同窗口：子 run 的自动压缩阈值跟随会话设置。
 		ContextWindow: b.contextWindow,

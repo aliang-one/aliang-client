@@ -27,6 +27,12 @@
     <p v-if="approval.sourceId" class="mt-1.5 text-xs font-medium text-amber-700 dark:text-amber-200">
       {{ t('chat_approvalFromSession', { id: approval.sourceId }) }}
     </p>
+    <!-- SUB-04:子 run 内工具审批——哪个子 agent 的哪个任务在等(决策沿用父任务) -->
+    <p
+      v-if="approval.subagentTaskId"
+      data-testid="approval-subagent"
+      class="mt-1.5 text-xs font-medium text-amber-700 dark:text-amber-200"
+    >{{ t('chat_approvalFromSubagent', { type: approval.subagentType || '?', task: approval.subagentDescription }) }}</p>
     <!-- 摘要默认 4 行截断，点按展开/收起（局部状态，不发帧） -->
     <template v-if="approval.reason">
       <p

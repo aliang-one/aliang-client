@@ -375,6 +375,7 @@ export default {
   chat_approvalExpiresMinutes: '{minutes} min',
   chat_approvalExpiresHours: '~{hours} h',
   chat_approvalFromSession: 'From session {id}',
+  chat_approvalFromSubagent: 'Subagent request · {type}: {task}',
   // Approval-wait hard block hint (Task 10): persistent composer notice (paired with zh.js)
   chat_approvalBlockHint: 'Approval required before sending.',
   chat_noticeResumeMissing: 'Native session not found — continuing as a new conversation',

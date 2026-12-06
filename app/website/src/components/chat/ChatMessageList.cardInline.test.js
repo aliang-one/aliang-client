@@ -149,6 +149,28 @@ describe('交互卡内联进时间线(症状2)', () => {
     cleanup(app, el);
   });
 
+  it('SUB-04:子 run 内工具审批卡带任务身份行;主层审批不带', () => {
+    const messages = [
+      { role: 'user', content: 'q', ts: 100, messageId: 'm1', provider: 'agentcore' },
+    ];
+    const withOrigin = mountList({
+      activeMessages: messages,
+      approvals: [{
+        key: 'ap1', id: 'ap1', status: 'pending', title: 't', createdAt: 110,
+        subagentTaskId: 'task-1', subagentType: 'researcher', subagentDescription: '调研 X',
+      }],
+    });
+    expect(withOrigin.el.querySelector('[data-testid="approval-subagent"]')?.textContent).toContain('chat_approvalFromSubagent');
+    cleanup(withOrigin.app, withOrigin.el);
+
+    const plain = mountList({
+      activeMessages: messages,
+      approvals: [{ key: 'ap2', id: 'ap2', status: 'pending', title: 't', createdAt: 110 }],
+    });
+    expect(plain.el.querySelector('[data-testid="approval-subagent"]')).toBeNull();
+    cleanup(plain.app, plain.el);
+  });
+
   it('卡对象引用传递:原对象突变直接驱动终态渲染(防spread副本回归)', async () => {
     // respondOption/respondApproval 靠对象引用突变 pending→sending→answered
     // 驱动终态渲染;时间线卡条目若经 spread 变成副本,全部状态突变会落在副本

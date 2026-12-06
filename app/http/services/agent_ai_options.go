@@ -47,6 +47,11 @@ type agentAIApprovalRequest struct {
 	// Policy context surfaced to the approver (which rule + which policy version).
 	MatchedRuleID string
 	PolicyVersion int
+	// SUB-04:子 run 内工具审批的任务身份(主层审批为空)。卡片据此显示
+	// 「哪个子 agent / 哪个任务」在等;决策仍走父 run 同一道门(权限沿用)。
+	SubagentTaskID      string
+	SubagentType        string
+	SubagentDescription string
 	respond       chan agentAIApprovalResponse
 }
 

@@ -344,6 +344,28 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(live.approvals).toHaveLength(0);
   });
 
+  it('SUB-04:子 run 内工具审批帧带任务身份 → 审批卡字段落位', async () => {
+    const { conv, sock } = await mountInterruptedSession();
+    frame(sock, {
+      type: 'ai.approval.request',
+      session_id: 'sess-z',
+      approval_id: 'ap-sub-1',
+      status: 'pending',
+      title: 'Approve Aliang Agent tool use',
+      tool_name: 'Read',
+      subagent_task_id: 'task-1',
+      subagent_type: 'researcher',
+      subagent_description: '调研 X',
+    });
+    await flushMicrotasks();
+    const card = conv.approvals.find(a => a.id === 'ap-sub-1');
+    expect(card).toMatchObject({
+      subagentTaskId: 'task-1',
+      subagentType: 'researcher',
+      subagentDescription: '调研 X',
+    });
+  });
+
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
     // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
     // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。

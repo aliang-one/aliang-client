@@ -388,3 +388,92 @@ func TestAgentCoreSubagentsParallelViaKernelLoop(t *testing.T) {
 		t.Fatalf("activeSubagents = %d, want 0（begin/end 配平）", got)
 	}
 }
+
+// TestAgentCoreSubagentApprovalOriginTagged SUB-04(2026-12-06):子 run 内工具审批
+// 带任务身份(哪个子 agent 的哪个任务在等),主层对桥工具本身的审批不带;
+// 决策闭包仍是父 run 同一道门(gate 串行)——权限沿用,派发不扩权。
+func TestAgentCoreSubagentApprovalOriginTagged(t *testing.T) {
+	singleTurn := `{"type":"message_start","message":{"id":"msg_single","model":"glm-5.2"}}` + "\n\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"u-a","name":"task"}}` + "\n\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"subagent_type\":\"sub-a\",\"task\":\"调研 X 并给出结论\"}"}}` + "\n\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`
+	toolTurn := `{"type":"message_start","message":{"id":"msg_t","model":"glm-5.2"}}` + "\n\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"u1","name":"Read"}}` + "\n\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}` + "\n\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`
+	endTurn := agentCoreTextTurn("done", "")
+	up, srv := newAgentCoreUpstream(t, singleTurn, toolTurn, endTurn, endTurn)
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("ANTHROPIC_MODEL", "")
+	setTestAgentHome(t)
+	writeSubagentDef(t, os.Getenv("HOME"), "a.md", "---\nname: sub-a\n---\nx")
+
+	type approvalRec struct {
+		tool   string
+		origin agentCoreSubagentApprovalOrigin
+		tagged bool
+	}
+	var mu sync.Mutex
+	var recs []approvalRec
+	rawApprove := func(ctx context.Context, req agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
+		origin, tagged := agentCoreSubagentApprovalOriginFromContext(ctx)
+		mu.Lock()
+		recs = append(recs, approvalRec{tool: req.ToolName, origin: origin, tagged: tagged})
+		mu.Unlock()
+		return agentcore.ApprovalResponse{Approved: true}, nil
+	}
+	m := newAgentAIManager()
+	client := agentcore.NewClient(agentCoreBaseURL())
+	gate := newAgentCoreApprovalGate()
+	// 生产装配带状态镜像:task id 由 mirror.queue 分配(nil 镜像时为空)。
+	visSpy := &mirrorSpy{act: &agentAIActivity{}}
+	visMirror := &agentCoreSubagentMirror{
+		registry:  newAgentAISubagentRegistry(),
+		activity:  visSpy.act,
+		emit:      visSpy.emit,
+		sessionID: "s-kernel-origin",
+		messageID: "msg-kernel-origin",
+	}
+	bridges := m.agentCoreSubagentTools(
+		agentAIRun{sessionID: "s-kernel-origin", projectPath: t.TempDir(), model: "glm-5.2"},
+		client, &agentcore.ToolEnv{ProjectPath: t.TempDir()}, gate.wrap(rawApprove), nil, nil, visMirror, nil)
+	if len(bridges) != 1 {
+		t.Fatalf("应为唯一 task 路由器, got %+v", bridges)
+	}
+	registry := agentcore.NewRegistry()
+	for _, b := range bridges {
+		registry.Register(b)
+	}
+	_, err := agentcore.Run(context.Background(), &agentcore.Config{
+		Client:  client,
+		Model:   "glm-5.2",
+		System:  "测试",
+		Tools:   registry,
+		Env:     &agentcore.ToolEnv{ProjectPath: t.TempDir()},
+		Approve: gate.wrap(rawApprove),
+		Logf:    func(string, ...interface{}) {},
+	}, []agentcore.Message{{Role: "user", Content: "派一个子 agent"}})
+	if err != nil {
+		t.Fatalf("主 run 失败: %v", err)
+	}
+	if n := len(up.requests()); n != 4 {
+		t.Fatalf("上游请求数 = %d, want 4（主回合 + 子两回合 + 主收尾）", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(recs) != 2 {
+		t.Fatalf("审批调用数 = %d, want 2（主层 task + 子 run Read）: %+v", len(recs), recs)
+	}
+	if recs[0].tool != "task" || recs[0].tagged {
+		t.Fatalf("主层对桥工具的审批不应带子 agent 身份: %+v", recs[0])
+	}
+	sub := recs[1]
+	if sub.tool != "Read" || !sub.tagged {
+		t.Fatalf("子 run 内工具审批应带身份: %+v", sub)
+	}
+	if sub.origin.Type != "sub-a" || !strings.Contains(sub.origin.Description, "调研 X") || sub.origin.TaskID == "" {
+		t.Fatalf("子 agent 身份字段不全: %+v", sub.origin)
+	}
+}

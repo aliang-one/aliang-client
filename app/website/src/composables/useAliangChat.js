@@ -3326,6 +3326,11 @@ export function useAliangChat() {
       // 不存则模板倒计时永远渲染不出。已过/缺失由 approvalExpiresLabel 折叠为空。
       expiresAt: event.expires_at || existing?.expiresAt || '',
       availableDecisions: normalizeApprovalDecisions(event.available_decisions || event.availableDecisions || existing?.availableDecisions),
+      // SUB-04:子 run 内工具审批的任务身份(主层审批不带)——卡片显示
+      // 「哪个子 agent 的哪个任务在等」。
+      subagentTaskId: event.subagent_task_id || event.subagentTaskId || existing?.subagentTaskId || '',
+      subagentType: event.subagent_type || event.subagentType || existing?.subagentType || '',
+      subagentDescription: event.subagent_description || event.subagentDescription || existing?.subagentDescription || '',
       error: '',
       // 首建时刻（症状2锚点，同 upsertOptionCard 口径）：时间线内联依据。
       createdAt: existing?.createdAt || now(),
