@@ -7,7 +7,7 @@ vi.mock('../services/agentApi', () => ({
   uploadChatAttachment: vi.fn(),
 }));
 
-import { isInterruptedPlaceholderBubble, reconcileLocalSnapshotMessages } from './useAliangChat';
+import { isInterruptedPlaceholderBubble, lastPlainAssistantBubble, reconcileLocalSnapshotMessages } from './useAliangChat';
 
 // error 洗白律（症状1修复 2026-11-26）：误染红泡（看门狗假红/断线画法/外来帧
 // 误染）经快照对账自动翻绿——journal 权威失败信号是 end(error) 折出的系统条
@@ -144,5 +144,20 @@ describe('isInterruptedPlaceholderBubble', () => {
     expect(isInterruptedPlaceholderBubble({ role: 'assistant', status: 'done', content: '' }, OFFLINE, INTERRUPTED)).toBe(false);
     expect(isInterruptedPlaceholderBubble({ role: 'user', status: 'error', content: OFFLINE }, OFFLINE, INTERRUPTED)).toBe(false);
     expect(isInterruptedPlaceholderBubble(null, OFFLINE, INTERRUPTED)).toBe(false);
+  });
+
+  it('lastPlainAssistantBubble 跳过系统胶囊找最后一条真助手气泡', () => {
+    const conv = {
+      messages: [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: 'a1', status: 'done' },
+        { role: 'assistant', kind: 'system', note: 'run_terminal', content: 'n1', status: 'done' },
+        { role: 'assistant', kind: 'system', note: 'turn_failed', content: 'n2', status: 'done' },
+      ],
+    };
+    expect(lastPlainAssistantBubble(conv)?.content).toBe('a1');
+    expect(lastPlainAssistantBubble({ messages: [{ role: 'assistant', kind: 'system', content: 'only' }] })).toBeNull();
+    expect(lastPlainAssistantBubble({ messages: [] })).toBeNull();
+    expect(lastPlainAssistantBubble(null)).toBeNull();
   });
 });

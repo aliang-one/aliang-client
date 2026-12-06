@@ -102,6 +102,18 @@ export function isInterruptedPlaceholderBubble(m, offlineText, interruptedText) 
   return !!c && (c === offlineText || c === interruptedText);
 }
 
+// 末尾的「真」助手气泡:跳过系统胶囊(kind system)——订阅快照先到时会把中断
+// 说明行追加在红泡之后,拿「最后一条 assistant 消息」判错误态会撞上说明行
+// (2026-12-06 真机:hook 因此不触发,红泡 + 离线文案留在屏上)。
+export function lastPlainAssistantBubble(conv) {
+  const msgs = Array.isArray(conv?.messages) ? conv.messages : [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m && m.role === 'assistant' && !m.kind) return m;
+  }
+  return null;
+}
+
 // 对账 TTL 复用 openDeviceSession 语义，re-export 供调用方/测试单一来源。
 export { DEVICE_SESSION_DETAIL_TTL_MS };
 
@@ -2383,8 +2395,7 @@ export function useAliangChat() {
   function reconcileRestoredActiveDraft() {
     const active = activeConversation.value;
     if (!active || active.deviceSession || active.running) return;
-    const msgs = Array.isArray(active.messages) ? active.messages : [];
-    const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
+    const lastAsst = lastPlainAssistantBubble(active);
     if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
       reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
     }
@@ -2933,8 +2944,7 @@ export function useAliangChat() {
         if (aiSocketOpenedBefore) {
           let activeEndedInError = false;
           for (const c of conversations.value) {
-            const msgs = Array.isArray(c?.messages) ? c.messages : [];
-            const lastAsst = [...msgs].reverse().find(m => m && m.role === 'assistant');
+            const lastAsst = lastPlainAssistantBubble(c);
             if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
               c.deviceLoadedAt = 0;
               if (c.id === activeId.value) activeEndedInError = true;

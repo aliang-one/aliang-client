@@ -260,6 +260,31 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(conv.messages.some(m => m.content === offlineText)).toBe(false);
   });
 
+  it('重开页面:快照先把说明行追加到红泡后面,hook 仍能找到红泡并对账成 [提问, 说明]', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    // 232 真机形态:订阅快照先到 → 红泡(离线文案)后面跟一条 turn_failed 说明行。
+    const offlineText = useI18n().t('chat_agentOffline');
+    conv.messages[1] = { role: 'assistant', content: offlineText, status: 'error', ts: 2 };
+    conv.messages.push({ role: 'assistant', kind: 'system', note: 'turn_failed', content: 'Agent restarted mid-run; the in-flight turn can no longer continue', status: 'done', ts: 3 });
+    useDeviceSessions().deviceSessions.value = [];
+    conv.deviceLoadedAt = 0;
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    detailMock.mockResolvedValue({
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-dndbmtlcnsv5', role: 'system', content: reason, timestamp: '2026-12-06T03:14:54Z' },
+      ],
+    });
+
+    chat.reconcileRestoredActiveDraft();
+    await new Promise(r => setTimeout(r, 60));
+    expect(getAgentSessionDetail.mock.calls.some(c => String(c[0]) === 'sess-z')).toBe(true);
+    expect(conv.messages.map(m => m.role)).toEqual(['user', 'assistant']);
+    expect(conv.messages[1].kind).toBe('system');
+    expect(conv.messages.some(m => m.status === 'error' || m.content === offlineText)).toBe(false);
+  });
+
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
     // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
     // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。
