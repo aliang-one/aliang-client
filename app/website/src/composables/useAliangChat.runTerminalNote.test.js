@@ -285,6 +285,34 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(conv.messages.some(m => m.status === 'error' || m.content === offlineText)).toBe(false);
   });
 
+  it('中断对账成功后清掉标中断留下的离线横幅;其它错误文案不动', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    conv.deviceLoadedAt = 0;
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    detailMock.mockReset();
+    detailMock.mockResolvedValue({
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-dndbmtlcnsv5', role: 'system', content: reason, timestamp: '2026-12-06T03:14:54Z' },
+      ],
+    });
+    const offlineText = useI18n().t('chat_agentOffline');
+
+    chat.createError.value = offlineText; // markRunsInterrupted 留在设置条上的横幅
+    chat.reconcileDraftWithJournalRetry(conv, 2, 20, { untilInterrupted: true });
+    await new Promise(r => setTimeout(r, 60));
+    expect(conv.messages.at(-1).kind).toBe('system');
+    expect(chat.createError.value).toBe('');
+
+    // 其它错误文案(模型必填等)不属于断线占位,对账成功不得抹掉。
+    chat.createError.value = '模型必填';
+    conv.deviceLoadedAt = 0;
+    chat.reconcileDraftWithJournalRetry(conv, 2, 20, { untilInterrupted: true });
+    await new Promise(r => setTimeout(r, 60));
+    expect(chat.createError.value).toBe('模型必填');
+  });
+
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
     // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
     // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。

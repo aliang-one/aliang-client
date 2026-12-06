@@ -2355,8 +2355,17 @@ export function useAliangChat() {
         && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return 'skip-running';
     applyDeviceTranscript(conv, transcript);
     conv.deviceLoadedAt = now();
+    // 中断对账成功 = agent 已在服务(详情经核心代理到达 agent 并 200):标中断时
+    // 留在设置条上的「设备 agent 不在线 / 连接已中断」横幅已过时,清掉。只清这
+    // 两句(它们只由 markRunsInterrupted 写入),其它错误文案(模型必填等)不动。
+    if (untilInterrupted) clearStaleOfflineBanner();
     saveToStorage();
     return 'applied';
+  }
+
+  function clearStaleOfflineBanner() {
+    const v = createError.value;
+    if (v && (v === t('chat_agentOffline') || v === t('chat_connInterrupted'))) createError.value = '';
   }
 
   // reconcileDraftWithJournalRetry 对账失败(典型:agent 崩溃重启窗口里核心代理到
