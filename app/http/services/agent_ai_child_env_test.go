@@ -1,10 +1,13 @@
 package services
 
 import (
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"aliang.one/nursorgate/app/agentcore"
 	"aliang.one/nursorgate/processor/config"
 )
 
@@ -32,6 +35,24 @@ func TestAgentChildProcessEnvCustomOverrideWins(t *testing.T) {
 	env := agentChildProcessEnv()
 	if got := envPaths(env); len(got) != 1 || got[0] != "/custom/bin" {
 		t.Fatalf("自定义覆盖应获胜, got %v", got)
+	}
+}
+
+// RUN-03:内核 CLI 子进程环境必须带托管树 owner 标记(值 = 本 agent pid,恰一条),
+// 且不被自定义 env 覆盖掉——下一进程启动靠它清理被 SIGKILL 后遗留的孤儿树。
+func TestAgentChildProcessEnvCarriesHostedTreeOwner(t *testing.T) {
+	testCacheLoginShellPath(t, "/fake/login/bin")
+	setTestGlobalConfigCustomEnv(t, map[string]string{"FOO": "bar"})
+
+	want := agentcore.HostedTreeOwnerEnv + "=" + strconv.Itoa(os.Getpid())
+	var hits []string
+	for _, kv := range agentChildProcessEnv() {
+		if strings.HasPrefix(kv, agentcore.HostedTreeOwnerEnv+"=") {
+			hits = append(hits, kv)
+		}
+	}
+	if len(hits) != 1 || hits[0] != want {
+		t.Fatalf("托管树 owner 标记应恰一条且为 %q, got %v", want, hits)
 	}
 }
 

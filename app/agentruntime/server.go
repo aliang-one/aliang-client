@@ -34,6 +34,12 @@ func RunForeground(ctx context.Context) error {
 	defer lockFile.Close()
 
 	logger.Info("[AGENT-BOOT] foreground_runtime starting")
+	// RUN-03:启动第一件事——清掉上一进程被 SIGKILL 后遗留的托管进程树
+	// (工具 shell / 内核 CLI 孤儿还会继续改文件)。必须在起新回合之前,保证
+	// 「恢复可用后旧回合托管进程已停止」;systemd 托管时通常已由 cgroup 收走。
+	if n := services.ReapOrphanedHostedTrees(); n > 0 {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] reaped_orphaned_hosted_trees count=%d", n))
+	}
 	if err := StartLocalServer(); err != nil {
 		return err
 	}
