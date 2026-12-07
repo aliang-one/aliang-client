@@ -476,6 +476,11 @@ export default {
   chat_subagentReport: '完整报告',
   chat_subagentReportPending: '运行中，报告尚未生成',
   chat_subagentLiveText: '正在写…',
+  chat_subagentSteerPlaceholder: '给这个子 agent 追加指令…',
+  chat_subagentSteerSend: '发送',
+  chat_subagentStopTask: '停止此任务',
+  chat_subagentStopping: '正在停止…',
+  chat_subagentSteerQueued: '指令已排队，子 agent 下一轮会读到',
   chat_subagentCopyReport: '复制报告',
   chat_subagentCopied: '已复制',
   // 会话信息抽屉（spec 2026-11-26-chat-info-drawer-design）：右侧滑出的对话

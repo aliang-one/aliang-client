@@ -123,6 +123,44 @@
       </div>
       <p v-else class="mt-2 text-xs text-slate-400 dark:text-slate-500">{{ t('chat_subagentReportPending') }}</p>
     </div>
+
+    <!-- 快赢 #9 / SUB-03:单停与追加指令(仅运行中、可控制的子 agent;终态不渲染) -->
+    <div
+      v-if="controllable && controlSubagent && !isTerminal"
+      data-testid="chat-subagent-detail-controls"
+      class="shrink-0 border-t border-slate-200 px-4 py-2 dark:border-slate-700"
+    >
+      <div class="flex items-center gap-2">
+        <input
+          v-model="steerDraft"
+          data-testid="chat-subagent-steer-input"
+          class="min-h-[36px] min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 outline-none focus:border-primary dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+          :placeholder="t('chat_subagentSteerPlaceholder')"
+          :disabled="controlBusy"
+          @keydown.enter.prevent="sendSteer"
+        />
+        <button
+          type="button"
+          data-testid="chat-subagent-steer-send"
+          class="min-h-[36px] rounded-lg bg-primary px-2.5 py-1 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
+          :disabled="controlBusy || !steerDraft.trim()"
+          @click="sendSteer"
+        >{{ t('chat_subagentSteerSend') }}</button>
+        <button
+          type="button"
+          data-testid="chat-subagent-stop"
+          class="min-h-[36px] rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-xs font-semibold text-rose-600 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-rose-950/40 dark:text-rose-300"
+          :disabled="controlBusy"
+          @click="stopTask"
+        >{{ t('chat_subagentStopTask') }}</button>
+      </div>
+      <p
+        v-if="controlMsg"
+        data-testid="chat-subagent-control-msg"
+        class="mt-1 text-[11px] text-slate-500 dark:text-slate-400"
+        :class="controlMsgTone === 'error' ? 'text-rose-600 dark:text-rose-400' : ''"
+      >{{ controlMsg }}</p>
+    </div>
   </div>
 </template>
 
@@ -142,9 +180,54 @@ import ChatMarkdown from './ChatMarkdown.vue';
 const props = defineProps({
   subagent: { type: Object, default: null },
   now: { type: Number, default: () => Date.now() },
+  // controllable:当前会话内核支持子 agent 单停 / 追加指令(能力矩阵 subagents ✓
+  // 且为 agentcore 会话;claude Task 无控制通道)。由面板从 ChatPage 下传。
+  controllable: { type: Boolean, default: false },
+  // controlSubagent(taskId, action, content) → Promise<{result,error,code}>:
+  // composable 的发送/回执落定函数,经面板下传(组件不自己实例化 composable)。
+  controlSubagent: { type: Function, default: null },
 });
 defineEmits(['back']);
 const { t } = useI18n();
+
+const steerDraft = ref('');
+const controlBusy = ref(false);
+const controlMsg = ref('');
+const controlMsgTone = ref('info');
+const isTerminal = computed(() => TERMINAL_PHASES.has(props.subagent?.phase));
+
+// 快赢 #9:停止 / 追加指令的回执落成面板内一行反馈;not_found / not_running 等
+// 文案取 agent 的人话原因。
+async function stopTask() {
+  if (!props.subagent?.taskId || !props.controlSubagent || controlBusy.value) return;
+  controlBusy.value = true;
+  controlMsgTone.value = 'info';
+  controlMsg.value = t('chat_subagentStopping');
+  const r = await props.controlSubagent(props.subagent.taskId, 'stop');
+  controlBusy.value = false;
+  if (r.result !== 'stopping' && r.result !== 'ok') {
+    controlMsgTone.value = 'error';
+    controlMsg.value = r.error || r.result || 'error';
+    return;
+  }
+  controlMsg.value = t('chat_subagentStopping');
+}
+
+async function sendSteer() {
+  const content = steerDraft.value.trim();
+  if (!content || !props.subagent?.taskId || !props.controlSubagent || controlBusy.value) return;
+  controlBusy.value = true;
+  controlMsgTone.value = 'info';
+  const r = await props.controlSubagent(props.subagent.taskId, 'steer', content);
+  controlBusy.value = false;
+  if (r.result !== 'queued' && r.result !== 'ok') {
+    controlMsgTone.value = 'error';
+    controlMsg.value = r.error || r.result || 'error';
+    return;
+  }
+  steerDraft.value = '';
+  controlMsg.value = t('chat_subagentSteerQueued');
+}
 
 const meta = computed(() => subagentPhaseMeta(props.subagent?.phase));
 

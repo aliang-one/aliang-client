@@ -44,6 +44,16 @@ function mount(subagent) {
   return { el, events, app };
 }
 
+// 快赢 #9:带控制入口的挂载(controllable + controlSubagent 下传)。
+function mountControlled(subagent, control, controllable = true) {
+  const el = document.createElement('div');
+  const app = createApp({
+    render: () => h(SubagentDetail, { subagent, controllable, controlSubagent: control, onBack: () => {} }),
+  });
+  app.mount(el);
+  return { el, app };
+}
+
 describe('SubagentDetail', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -57,6 +67,35 @@ describe('SubagentDetail', () => {
     expect(done.el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
     const none = mount(entry());
     expect(none.el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
+  });
+
+  // 快赢 #9 / SUB-03:运行中且可控制时渲染「停止此任务」与追加指令;终态不渲染。
+  it('子 agent 单停 / 追加指令:运行中渲染并调用 controlSubagent;终态不渲染', async () => {
+    const calls = [];
+    const control = vi.fn(async (taskId, action, content) => {
+      calls.push({ taskId, action, content });
+      return { result: action === 'stop' ? 'stopping' : 'queued', error: '', code: '' };
+    });
+    const running = mountControlled(entry({ phase: 'progress' }), control);
+    expect(running.el.querySelector('[data-testid="chat-subagent-detail-controls"]')).not.toBeNull();
+    running.el.querySelector('[data-testid="chat-subagent-stop"]').click();
+    await nextTick();
+    expect(calls[0]).toEqual({ taskId: 'ta_1', action: 'stop', content: undefined });
+    expect(running.el.querySelector('[data-testid="chat-subagent-control-msg"]')?.textContent).toContain(t('chat_subagentStopping'));
+
+    const input = running.el.querySelector('[data-testid="chat-subagent-steer-input"]');
+    input.value = '先核对再继续';
+    input.dispatchEvent(new Event('input'));
+    await nextTick();
+    running.el.querySelector('[data-testid="chat-subagent-steer-send"]').click();
+    await nextTick();
+    expect(calls[1]).toMatchObject({ taskId: 'ta_1', action: 'steer', content: '先核对再继续' });
+
+    const done = mountControlled(entry({ phase: 'completed', summary: 'x' }), control);
+    expect(done.el.querySelector('[data-testid="chat-subagent-detail-controls"]')).toBeNull();
+    const uncontrollable = mountControlled(entry({ phase: 'progress' }), null, false);
+    expect(uncontrollable.el.querySelector('[data-testid="chat-subagent-detail-controls"]')).toBeNull();
+    running.app.unmount(); done.app.unmount(); uncontrollable.app.unmount();
   });
 
   it('状态头：名称/描述/状态徽标/当前步骤/最近工具/工具次数/耗时/token 字段齐全', () => {

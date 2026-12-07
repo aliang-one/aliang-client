@@ -462,6 +462,28 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(last).toMatchObject({ kind: 'system', note: 'run_interrupted', interruptCount: 2, content: reason });
   });
 
+  // 快赢 #9 / SUB-03:子 agent 单停 / 追加指令——下行 ai.subagent.control,回执
+  // ai.subagent.control.ack 按 task_id 落定;socket 未开直接 error。
+  it('controlSubagent:发控制帧,回执落定;socket 未开返回 error', async () => {
+    const { chat, conv, sock } = await mountInterruptedSession();
+    sock.readyState = FakeWebSocket.CLOSED;
+    expect(await chat.controlSubagent('task-1', 'stop')).toMatchObject({ result: 'error' });
+
+    sock.readyState = FakeWebSocket.OPEN;
+    const p = chat.controlSubagent('task-1', 'steer', '先核对再继续');
+    await flushMicrotasks();
+    const sent = sock.sent.map(s => JSON.parse(s)).find(f => f.type === 'ai.subagent.control');
+    expect(sent).toMatchObject({ session_id: 'sess-z', task_id: 'task-1', action: 'steer', content: '先核对再继续' });
+    frame(sock, { type: 'ai.subagent.control.ack', task_id: 'task-1', result: 'queued' });
+    expect(await p).toEqual({ result: 'queued', error: '', code: '' });
+    // 无关 task 的回执不落定别人的等待
+    const p2 = chat.controlSubagent('task-2', 'stop');
+    frame(sock, { type: 'ai.subagent.control.ack', task_id: 'task-9', result: 'stopping' });
+    frame(sock, { type: 'ai.subagent.control.ack', task_id: 'task-2', result: 'not_found', error: 'no such live subagent', code: 'task_not_found' });
+    expect(await p2).toEqual({ result: 'not_found', error: 'no such live subagent', code: 'task_not_found' });
+    expect(conv.messages.length).toBeGreaterThan(0);
+  });
+
   it('转录里有上一轮的持久化说明但 interrupted_active=false(本次中断尚未上报)→ 不 apply;active 后才换上', async () => {
     const { chat, conv } = await mountInterruptedSession();
     useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });

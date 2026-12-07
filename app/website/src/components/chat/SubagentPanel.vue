@@ -91,7 +91,7 @@
             <span class="material-symbols-outlined text-base leading-none">arrow_back</span>
             {{ t('chat_subagentPanelBack') }}
           </button>
-          <SubagentDetail :subagent="selected" :now="now" />
+          <SubagentDetail :subagent="selected" :now="now" :controllable="controllable" :control-subagent="controlSubagent" />
         </div>
       </div>
     </section>
@@ -115,6 +115,10 @@ import SubagentDetail from './SubagentDetail.vue';
 const props = defineProps({
   open: { type: Boolean, default: false },
   subagents: { type: Array, default: () => [] },
+  // 快赢 #9:子 agent 单停 / 追加指令入口(能力矩阵 + agentcore 会话门控),
+  // 透传给 SubagentDetail。
+  controllable: { type: Boolean, default: false },
+  controlSubagent: { type: Function, default: null },
 });
 const emit = defineEmits(['close', 'select']);
 const { t } = useI18n();

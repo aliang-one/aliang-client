@@ -4222,6 +4222,45 @@ export function useAliangChat() {
     }
   }
 
+  // --- 子 agent 单停 / 追加指令（快赢 #9 / SUB-03 网页侧） ---
+  // ai.subagent.control 下行(session_id+task_id 定位在跑子 run;action=stop|steer),
+  // agent 回 ai.subagent.control.ack(result=ok|stopping|queued|not_found|not_running|
+  // unsupported|error)。按 task_id 落定等待中的 Promise;10s 无回执按 timeout。
+  const subagentControlWaiters = new Map(); // taskID -> settle[]
+  function controlSubagent(taskId, action, content = '') {
+    const sid = activeConversation.value?.aiSessionId || '';
+    if (!sid || !taskId) {
+      return Promise.resolve({ result: 'error', error: 'no active session or task', code: '' });
+    }
+    if (!sendAI({ type: 'ai.subagent.control', session_id: sid, task_id: taskId, action, content })) {
+      return Promise.resolve({ result: 'error', error: 'socket closed', code: '' });
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle({ result: 'timeout', error: 'agent 未回应', code: '' }), 10000);
+      const settle = (res) => {
+        clearTimeout(timer);
+        const list = subagentControlWaiters.get(taskId) || [];
+        const idx = list.indexOf(settle);
+        if (idx >= 0) list.splice(idx, 1);
+        if (!list.length) subagentControlWaiters.delete(taskId);
+        resolve(res);
+      };
+      const list = subagentControlWaiters.get(taskId) || [];
+      list.push(settle);
+      subagentControlWaiters.set(taskId, list);
+    });
+  }
+
+  function settleSubagentControl(e) {
+    const taskId = String(e?.task_id || '');
+    const list = subagentControlWaiters.get(taskId);
+    if (!taskId || !list || !list.length) return;
+    const result = String(e.result || '');
+    const error = String(e.error || '');
+    const code = String(e.code || '');
+    for (const settle of [...list]) settle({ result, error, code });
+  }
+
   // --- 停止当前运行（Task 9，动作槽对齐手机端） ---
   // running 时可停：stop 帧不是终态——后端只回 ai.status "stopping" + 取消
   // 审批，终态由被取消 run 的 done/error 既有路径收敛（这里不新增等待/超时
@@ -4251,6 +4290,12 @@ export function useAliangChat() {
 
   function handleAIEvent(e, timingReceipt) {
     if (!e || !e.type) return;
+    // 快赢 #9 / SUB-03:子 agent 单停 / 追加指令的回执不带 session_id(agent 的
+    // reply 只回 task_id),必须在「无目标会话」路由守卫之前按 task_id 落定。
+    if (e.type === 'ai.subagent.control.ack') {
+      settleSubagentControl(e);
+      return;
+    }
     if (e.type === 'ai.session.rename.ack' || e.type === 'ai.session.title.updated') {
       if (e.type === 'ai.session.title.updated' || e.accepted === true) receiveConversationTitle(e);
       if (e.type === 'ai.session.rename.ack') pendingRenames.get(e.request_id)?.(e.accepted === true);
@@ -5424,6 +5469,7 @@ export function useAliangChat() {
     reconcileDraftWithJournalRetry,
     reconcileRestoredActiveDraft,
     resumeInterrupted,
+    controlSubagent,
     subagentWatchingTaskId,
     refetchSubagentsForSession,
     // 会话诊断（spec 2026-11-26-chat-info-drawer）：信息抽屉实时（progress

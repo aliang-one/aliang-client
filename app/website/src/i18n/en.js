@@ -477,6 +477,11 @@ export default {
   chat_subagentReport: 'Full report',
   chat_subagentReportPending: 'Running — report not ready yet',
   chat_subagentLiveText: 'Writing…',
+  chat_subagentSteerPlaceholder: 'Add instructions for this subagent…',
+  chat_subagentSteerSend: 'Send',
+  chat_subagentStopTask: 'Stop this task',
+  chat_subagentStopping: 'Stopping…',
+  chat_subagentSteerQueued: 'Queued — the subagent will read it on its next turn',
   chat_subagentCopyReport: 'Copy report',
   chat_subagentCopied: 'Copied',
   // Chat info drawer (spec 2026-11-26-chat-info-drawer-design): right

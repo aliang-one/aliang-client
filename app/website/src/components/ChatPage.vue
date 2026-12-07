@@ -120,6 +120,8 @@
         v-if="subagentPanelOpen"
         :open="subagentPanelOpen"
         :subagents="activeSubagents"
+        :controllable="subagentsControllable"
+        :control-subagent="controlSubagent"
         @close="closeSubagentPanel"
         @select="onSubagentPanelSelect"
       />
@@ -270,6 +272,7 @@ const {
   skills,
   startRecall,
   resumeInterrupted,
+  controlSubagent,
   startRename,
   steerBlocked,
   stopRun,
@@ -317,6 +320,11 @@ function openOperationSession(id) {
 const activeIsAgentcore = computed(
   () => normalizeDeviceProvider(activeConversation.value?.provider) === 'agentcore'
 );
+
+// 快赢 #9 / SUB-03:子 agent 单停 / 追加指令入口——仅 agentcore 会话(控制通道在
+// 内置内核)且能力矩阵 subagents 支持时渲染。
+const subagentsControllable = computed(() => activeIsAgentcore.value
+  && useProviderCapabilities().capability(activeConversation.value?.provider, 'subagents').supported);
 // 面板打开标志（Task 8 接线落点）：open 后挂 SubagentPanel（Task 7 占位注释
 // 的兑现）。打开瞬间以当前会话 aiSessionId 拉一次详情（只消费 subagents[]，
 // 走 refreshSubagentsFromDetail 的 status→phase 归一），补齐终态条目的
