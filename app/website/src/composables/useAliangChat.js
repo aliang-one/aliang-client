@@ -2417,6 +2417,10 @@ export function useAliangChat() {
         && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return 'skip-running';
     applyDeviceTranscript(conv, transcript);
     conv.deviceLoadedAt = now();
+    // SUB-05:对账已拿到详情,顺手装配子 agent 面板——详情 subagents[] 是会话级
+    // 持久真值;此前只装配转录,重开的本地草稿要等下一帧才有入口条,终态会话
+    // 永远等不到帧。
+    if (conv.aiSessionId) ingestDetailSubagents(subagentsBySession, conv.aiSessionId, lastDetail);
     // 中断对账成功 = agent 已在服务(详情经核心代理到达 agent 并 200):标中断时
     // 留在设置条上的「设备 agent 不在线 / 连接已中断」横幅已过时,清掉。只清这
     // 两句(它们只由 markRunsInterrupted 写入),其它错误文案(模型必填等)不动。
@@ -2474,7 +2478,11 @@ export function useAliangChat() {
     const lastAsst = lastPlainAssistantBubble(active);
     if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
       reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
+      return;
     }
+    // SUB-05:非中断形态的重开草稿不走转录对账(本地稿已是全量),但子 agent 面板
+    // 状态是瞬态(不落 localStorage)——从详情装配一次,入口条才有得点。
+    if (active.aiSessionId) refreshSubagentsFromDetail(subagentsBySession, active.aiSessionId);
   }
 
   // RUN-05/09 中断回合的一键续跑 / 重新开始:同一会话直接发下一条消息,模型按
