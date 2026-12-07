@@ -2177,3 +2177,30 @@ P0/P1,S–M。alianggate `c6695874…f59a5587`(6 提交),222.1 **v1.1.244-local*
 
 **RUN 板块终态**:RUN-01/02/03/04/05/06/07/09/11 ✓。余:RUN-08(能力矩阵 7.5 人日)、
 RUN-10(P2,依赖 RUN-08)、RUN-12(Windows 7 天真机观察)。
+
+### 9.51 SUB-02——子 agent 实时文本:agentcore 子 run 的 text_delta ≤1 帧/秒下发（2026-12-07）
+
+P1,M(agentcore 侧);claude 侧不流式(既有口径)。alianggate `a3cf08ed` + `88ce69e7`,
+222.1 **v1.1.245-local**。
+
+- **缺口**:内置内核子 run `Emit=nil`(spec §3 帧隔离),文字只在回合结束时落
+  sidechain——用户看不到它在写什么。
+- **修法**:子 run 的 `Emit` 接只解析 `text_delta` 的出口 → `mirror.textDelta`
+  (记录尾部 2000 rune、喂看门狗进度钟、每 task ≥1s 一帧 + 窗口内尾随补发)→
+  `ai.subagent` progress 帧带 `text`;不向父 delta 流写任何 `ai.delta`。
+  `finish` 清空 text(终态以 summary/result 承载);首回合纯文本的子 run 文字
+  产出即 progress 相(否则一直停在 started)。
+- **网页**:帧映射 / reducer 最新覆盖(不带 text 的工具 progress 帧不抹尾部)、
+  终态清空;`SubagentDetail` 运行中渲染「正在写…」尾部预览(滚动、2000 rune 封顶)。
+- **真机(v1.1.245,222.1)**:派 researcher 写 1500 字长文——WS 钩子抓到 12 条
+  progress 帧带 text,746 → 1715 字,严格每秒一帧;终态帧无 text;面板在文本
+  窗口内出现「正在写…」块。首轮采样落在窗口外(子 run 首个 LLM 调用含 ~35s
+  思考)误判未渲染,复测抓到。
+- 测试:Go 实时帧 / progress 相 / 终态无 text / 零 ai.delta + 解析器;前端 reducer /
+  帧映射 / 消费链全链 / 详情面板 / 面板随新数组实时渲染;142 文件 1711 绿。
+- 未覆盖:PhoneServer structured event 当前剥离未知字段,手机端暂不消费 `text`
+(需服务端 schema + RN);claude 子 agent 的 Task 文本到 agent 时已是整段。
+
+**SUB 板块状态**:SUB-02 ✓(agentcore + 网页;手机端待 PhoneServer schema)、
+SUB-04 ✓、SUB-06 ✓、SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/20 ✓。
+余:SUB-01/03/05/08/09/10/11/17/18/19(主体 PhoneServer 帧型 / RN,或需产品决策)。
