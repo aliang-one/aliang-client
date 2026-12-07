@@ -2204,3 +2204,36 @@ P1,M(agentcore 侧);claude 侧不流式(既有口径)。alianggate `a3cf08ed` + 
 **SUB 板块状态**:SUB-02 ✓(agentcore + 网页;手机端待 PhoneServer schema)、
 SUB-04 ✓、SUB-06 ✓、SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/20 ✓。
 余:SUB-01/03/05/08/09/10/11/17/18/19(主体 PhoneServer 帧型 / RN,或需产品决策)。
+
+### 9.52 RUN-08——内核能力矩阵:一个接口说清每个内核能做什么、不能做什么（2026-12-07）
+
+P1,S–M。alianggate `34941abc`…`663a57c0`,222.1 **v1.1.247-local**(二进制 sha
+be0935c3,之后两提交仅格式)。
+
+- **真值来源是代码,不是印象**:核对推翻两条旧记忆——agentcore 已支持 effort
+  (`output_config.effort` 经 `NormalizeEffortLevel` 归一,档位 low…ultracode)与图片
+  输入(`buildClaudeImageBlocks` → image 块)。矩阵里每条 ✗ 都有代码依据:recall
+  仅 agentcore(`ai.run.start` 锚点 provider!=agentcore 静默忽略)、codex 无子 agent
+  与后台 shell、agentcore 无 goal(注入不了报告环境);其余全支持。
+- **接口**:`GET /api/agent/capabilities`(全内核)/ `?provider=<别名>`(单内核,未知
+  400):每内核 `{provider, display_name, available, unavailable_reason?, capabilities:
+  {key: {supported, reason?}}}`,12 项能力键稳定(image_input / effort / thinking /
+  steer / recall / subagents / background_shell / mcp / slash_commands /
+  permission_modes / peer_tools / goal)。外部 CLI 内核可用性看 PATH,不可用给安装
+  提示(内核语义仍给出,「装好就能用」预告)。
+- **网页**:`useProviderCapabilities` 进页拉一次缓存;矩阵缺席 / 失败 / 未知 provider
+  一律按支持渲染(矩阵的职责是把「不支持」说清,不能在自己缺席时锁 UI)。composer
+  的推理力度 chip 与图片附件按钮按矩阵禁用、`title` 给原因(chip 另标「不支持」)。
+  命令入口(slash 清单)本就按 provider。
+- **真机(v1.1.247,222.1)**:全内核 200(agentcore ✗goal / claude ✗recall / codex
+  ✗recall+subagents+background_shell,原因文案到位,三个 CLI 均在 PATH);
+  `?provider=codex` 200、`opencode` 400;仪表盘进页已消费(200),AliangCode 会话
+  的 effort / 附件按代码事实为支持态。
+- 测试:Go 真值表(全登记 / ✗必带原因 / ✓不带原因 / 核对差异逐条)+ 别名归一 +
+  不可用原因;前端 composable 三态 + composer 门控两态;144 文件 1716 绿。
+- 未覆盖:手机端消费(PhoneServer 接同一接口 + RN 渲染);网页聊天窗当前只跑
+  AliangCode,composer 门控在真机上没有可见的 ✗ 场景(agentcore 支持 effort /
+  图片),门控逻辑由单测钉死。
+
+**RUN 板块终态**:RUN-01/02/03/04/05/06/07/08/09/11 ✓。余:RUN-10(P2 排队,依赖
+RUN-08 已就位)、RUN-12(Windows 7 天真机观察)。
