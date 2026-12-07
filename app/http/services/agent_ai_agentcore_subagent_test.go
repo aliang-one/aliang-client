@@ -219,6 +219,27 @@ func TestAgentCoreSubagentBridgeFailureTolerance(t *testing.T) {
 	}
 }
 
+// TestAgentCoreSubagentBridgeStoppedText 用户 / 控制指令停掉的子 run 报告文案按
+// 「已停止」口径(248 真机:面板显示「执行失败: context canceled」);isError 保持
+// true,phase 仍走 interrupted。
+func TestAgentCoreSubagentBridgeStoppedText(t *testing.T) {
+	bridge := &agentCoreSubagentBridge{
+		client:    agentcore.NewClient("http://127.0.0.1:1"),
+		mainModel: "glm-5.2",
+		name:      "reviewer",
+		body:      "x",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := bridge.Execute(ctx, map[string]interface{}{"task": "评审"}, nil)
+	if !res.IsError || !strings.Contains(res.Content, "子 agent 已停止") {
+		t.Fatalf("停止口径 = %+v", res)
+	}
+	if strings.Contains(res.Content, "执行失败") {
+		t.Fatalf("用户停止不应叫执行失败: %q", res.Content)
+	}
+}
+
 // TestAgentCoreSubagentToolsAssembly 锁死注入口（agentCoreSubagentTools）的
 // 两条边界：
 //

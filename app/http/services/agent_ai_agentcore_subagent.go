@@ -9,12 +9,13 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"sync"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -917,7 +918,14 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 	}
 	res, err := agentcore.Run(subCtx, cfg, []agentcore.Message{{Role: "user", Content: task}})
 	if err != nil {
-		isErr, text = true, "子 agent 执行失败: "+err.Error()
+		// 用户 / 控制指令停掉(per-task stop、父 run 停止)不是「执行失败」——报告
+		// 文案按停止口径写,phase 仍走 interrupted(isErr 保持 true,248 真机:
+		// 面板显示「子 agent 执行失败: context canceled」)。
+		if subCtx.Err() != nil && (errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled")) {
+			isErr, text = true, "子 agent 已停止"
+		} else {
+			isErr, text = true, "子 agent 执行失败: "+err.Error()
+		}
 	} else if res != nil && res.IsError {
 		isErr, text = true, "子 agent 内部错误: "+res.Text
 	} else if res != nil {
