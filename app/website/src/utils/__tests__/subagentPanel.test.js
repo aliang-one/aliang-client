@@ -73,6 +73,21 @@ describe('applySubagentEvent', () => {
     expect(out[0].lastTool).toBe('Read');
   });
 
+  // SUB-02:实时输出尾部随 progress 帧更新(最新覆盖);终态清空,报告以 result/summary 承载。
+  it('progress 帧带 text 更新实时尾部;终态清空 text', () => {
+    const seeded = [{ taskId: 't1', name: 'r', description: '', phase: 'started', currentStep: null, lastTool: null, toolUses: 0, totalTokens: null, durationMs: null, summary: null }];
+    const out1 = applySubagentEvent(seeded, ev('t1', 'progress', { text: '正在调研' }));
+    expect(out1[0].text).toBe('正在调研');
+    const out2 = applySubagentEvent(out1, ev('t1', 'progress', { text: '正在调研第一段结论' }));
+    expect(out2[0].text).toBe('正在调研第一段结论');
+    // 不带 text 的 progress 帧(工具行驱动)不抹掉已有尾部
+    const out3 = applySubagentEvent(out2, ev('t1', 'progress', { currentStep: '工具 #1', lastTool: 'Read' }));
+    expect(out3[0].text).toBe('正在调研第一段结论');
+    const out4 = applySubagentEvent(out3, ev('t1', 'completed', { summary: '结论' }));
+    expect(out4[0].text).toBeNull();
+    expect(out4[0].summary).toBe('结论');
+  });
+
   it('progress 未知 taskId 忽略(不新建)', () => {
     const out = applySubagentEvent([], ev('ghost', 'progress', { currentStep: 'x' }));
     expect(out).toHaveLength(0);

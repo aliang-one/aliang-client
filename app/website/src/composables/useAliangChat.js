@@ -1032,6 +1032,9 @@ export function subagentFrameToReducerMsg(e) {
     totalTokens: e.total_tokens ?? null,
     durationMs: e.duration_ms ?? null,
     summary: e.summary ?? null,
+    // SUB-02:子 run 实时输出尾部(agentcore 子 run 的 text_delta 经 ai.subagent
+    // progress 帧 ≤1 帧/秒下发;claude 子 agent 不流式,恒 null)。
+    text: e.text ?? null,
     statusDetail: e.status_detail ?? null,
     messageId: typeof e.message_id === 'string' ? e.message_id : null,
     // SUB-15:实时帧没有 started_at,客户端收到时刻作为运行中已用时的起点。

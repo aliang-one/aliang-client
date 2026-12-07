@@ -40,6 +40,7 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       duration_ms: 3200,
       summary: '全绿',
       status_detail: 'Stopped by user',
+      text: '正在写结论',
     }));
     expect(msg).toMatchObject({
       taskId: 't1',
@@ -53,6 +54,7 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       durationMs: 3200,
       summary: '全绿',
       statusDetail: 'Stopped by user',
+      text: '正在写结论',
     });
     expect(Number.isFinite(msg.receivedAt)).toBe(true);
   });

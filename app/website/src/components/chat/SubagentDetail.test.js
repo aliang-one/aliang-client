@@ -49,6 +49,16 @@ describe('SubagentDetail', () => {
     vi.restoreAllMocks();
   });
 
+  // SUB-02:运行中条目带实时文本(≤1s 一帧的尾部)时渲染「正在写」块;终态不渲染。
+  it('运行中带实时文本渲染 live 块;终态与无文本不渲染', () => {
+    const live = mount(entry({ text: '正在调研第一段结论,接下来核对' }));
+    expect(live.el.querySelector('[data-testid="chat-subagent-detail-live"]')?.textContent).toContain('正在调研第一段结论');
+    const done = mount(entry({ phase: 'completed', summary: '结论', text: '残留不应显示' }));
+    expect(done.el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
+    const none = mount(entry());
+    expect(none.el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
+  });
+
   it('状态头：名称/描述/状态徽标/当前步骤/最近工具/工具次数/耗时/token 字段齐全', () => {
     const m = mount(entry());
     expect(m.el.querySelector('[data-testid="chat-subagent-detail-name"]').textContent).toBe('Explore');

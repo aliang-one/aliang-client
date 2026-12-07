@@ -87,6 +87,19 @@
       <p v-else class="mt-1 text-xs text-slate-400 dark:text-slate-500">{{ t('chat_subagentNoTools') }}</p>
     </div>
 
+    <!-- SUB-02:运行中的实时输出(agentcore 子 run text_delta ≤1s 一帧,尾部预览);
+         终态清空,下方报告块以 result/summary 接管 -->
+    <div
+      v-if="liveText"
+      data-testid="chat-subagent-detail-live"
+      class="shrink-0 border-b border-slate-200 px-4 py-3 dark:border-slate-700"
+    >
+      <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+        <span class="mr-1.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500 align-middle"></span>{{ t('chat_subagentLiveText') }}
+      </p>
+      <div class="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700 dark:text-slate-300">{{ liveText }}</div>
+    </div>
+
     <!-- 完整报告：result 优先（详情 API 专供），summary 兜底；运行中无报告 → 占位 -->
     <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
       <div class="flex items-center justify-between gap-2">
@@ -167,6 +180,13 @@ const terminalReason = computed(() => {
   const s = props.subagent;
   if (!s || !TERMINAL_PHASES.has(s.phase)) return '';
   return typeof s.statusDetail === 'string' ? s.statusDetail.trim() : '';
+});
+
+// SUB-02:实时输出尾部——仅运行中(非终态)条目;终态 reducer 已清空 text。
+const liveText = computed(() => {
+  const s = props.subagent;
+  if (!s || TERMINAL_PHASES.has(s.phase)) return '';
+  return typeof s.text === 'string' ? s.text : '';
 });
 
 // 报告文本：result 优先，summary 兜底（completed 静默重拉补齐 result 后此

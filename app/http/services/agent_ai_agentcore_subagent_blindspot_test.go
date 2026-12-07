@@ -483,3 +483,120 @@ func TestAgentCoreSubagentApprovalOriginTagged(t *testing.T) {
 		t.Fatalf("卡片描述应为纯截断(≤240 字节、无系统提示), got %d bytes: %q", len(sub.origin.Description), sub.origin.Description)
 	}
 }
+
+// TestAgentCoreSubagentLiveTextStreamed SUB-02:子 run 的 text_delta 经 Emit 出口
+// 转成 ai.subagent progress 帧的 text 字段(实时尾部),主 run 的 Emit 不装、父 delta
+// 流零 ai.delta;终态帧 finish 清空 text(以 summary/result 承载全文)。
+func TestAgentCoreSubagentLiveTextStreamed(t *testing.T) {
+	singleTurn := `{"type":"message_start","message":{"id":"msg_single","model":"glm-5.2"}}` + "\n\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"u-a","name":"task"}}` + "\n\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"subagent_type\":\"sub-a\",\"task\":\"调研 X\"}"}}` + "\n\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`
+	subEnd := agentCoreTextTurn("子 agent 的结论", "")
+	mainEnd := agentCoreTextTurn("主 run 收尾", "")
+	up, srv := newAgentCoreUpstream(t, singleTurn, subEnd, mainEnd)
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("ANTHROPIC_MODEL", "")
+	setTestAgentHome(t)
+	writeSubagentDef(t, os.Getenv("HOME"), "a.md", "---\nname: sub-a\n---\nx")
+
+	m := newAgentAIManager()
+	client := agentcore.NewClient(agentCoreBaseURL())
+	gate := newAgentCoreApprovalGate()
+	rawApprove := func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
+		return agentcore.ApprovalResponse{Approved: true}, nil
+	}
+	visSpy := &mirrorSpy{act: &agentAIActivity{}}
+	visMirror := &agentCoreSubagentMirror{
+		registry:  newAgentAISubagentRegistry(),
+		activity:  visSpy.act,
+		emit:      visSpy.emit,
+		sessionID: "s-kernel-text",
+		messageID: "msg-kernel-text",
+	}
+	bridges := m.agentCoreSubagentTools(
+		agentAIRun{sessionID: "s-kernel-text", projectPath: t.TempDir(), model: "glm-5.2"},
+		client, &agentcore.ToolEnv{ProjectPath: t.TempDir()}, gate.wrap(rawApprove), nil, nil, visMirror, nil)
+	registry := agentcore.NewRegistry()
+	for _, b := range bridges {
+		registry.Register(b)
+	}
+	_, err := agentcore.Run(context.Background(), &agentcore.Config{
+		Client: client, Model: "glm-5.2", System: "测试", Tools: registry,
+		Env: &agentcore.ToolEnv{ProjectPath: t.TempDir()}, Approve: gate.wrap(rawApprove),
+		Logf: func(string, ...interface{}) {},
+	}, []agentcore.Message{{Role: "user", Content: "派一个子 agent"}})
+	if err != nil {
+		t.Fatalf("主 run 失败: %v", err)
+	}
+	if n := len(up.requests()); n != 3 {
+		t.Fatalf("上游请求数 = %d, want 3（主回合 + 子回合 + 主收尾）", n)
+	}
+	// 实时文本帧:节流窗口内的尾随补发最长 1s,轮询 2s。
+	deadline := time.Now().Add(2 * time.Second)
+	var live, terminal []map[string]interface{}
+	for {
+		visSpy.mu.Lock()
+		live, terminal = nil, nil
+		for _, f := range visSpy.frames {
+			if f["type"] != "ai.subagent" {
+				continue
+			}
+			if tx, _ := f["text"].(string); tx != "" {
+				live = append(live, f)
+			}
+			if p, _ := f["phase"].(string); p == "completed" || p == "failed" {
+				terminal = append(terminal, f)
+			}
+		}
+		visSpy.mu.Unlock()
+		if len(live) > 0 && strings.Contains(live[len(live)-1]["text"].(string), "子 agent 的结论") {
+			break
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(live) == 0 || !strings.Contains(live[len(live)-1]["text"].(string), "子 agent 的结论") {
+		t.Fatalf("子 run 的实时文本应经 ai.subagent progress 帧带 text 下发, live=%v", live)
+	}
+	if p, _ := live[0]["phase"].(string); p != "progress" {
+		t.Fatalf("实时文本帧应为 progress 相, got %q", p)
+	}
+	if len(terminal) == 0 {
+		t.Fatal("缺少子 agent 终态帧")
+	}
+	for _, f := range terminal {
+		if tx, _ := f["text"].(string); tx != "" {
+			t.Fatalf("终态帧不应再带实时 text(finish 清空), got %q", tx)
+		}
+	}
+	// 主 run 的 Emit 未装:整条 ai 事件流里不得出现 ai.delta。
+	visSpy.mu.Lock()
+	for _, f := range visSpy.frames {
+		if f["type"] == "ai.delta" {
+			t.Fatal("子 run 的 Emit 出口不得向父 delta 流写 ai.delta")
+		}
+	}
+	visSpy.mu.Unlock()
+}
+
+// TestAgentCoreSubagentTextDeltaParser 只认 stream_event/content_block_delta/
+// text_delta;thinking_delta / tool 帧忽略。
+func TestAgentCoreSubagentTextDeltaParser(t *testing.T) {
+	text := []byte(`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}}`)
+	if got := agentCoreSubagentTextDelta(text); got != "你好" {
+		t.Fatalf("text_delta = %q, want 你好", got)
+	}
+	for name, frame := range map[string][]byte{
+		"thinking": []byte(`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"x"}}}`),
+		"message":  []byte(`{"type":"message_start","message":{"id":"m"}}`),
+		"garbage":  []byte(`not-json`),
+	} {
+		if got := agentCoreSubagentTextDelta(frame); got != "" {
+			t.Fatalf("%s 帧应忽略, got %q", name, got)
+		}
+	}
+}

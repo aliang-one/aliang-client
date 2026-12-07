@@ -474,6 +474,7 @@ export default {
   chat_subagentNoTools: '暂无工具调用',
   chat_subagentReport: '完整报告',
   chat_subagentReportPending: '运行中，报告尚未生成',
+  chat_subagentLiveText: '正在写…',
   chat_subagentCopyReport: '复制报告',
   chat_subagentCopied: '已复制',
   // 会话信息抽屉（spec 2026-11-26-chat-info-drawer-design）：右侧滑出的对话

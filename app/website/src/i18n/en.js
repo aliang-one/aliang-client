@@ -475,6 +475,7 @@ export default {
   chat_subagentNoTools: 'No tool calls yet',
   chat_subagentReport: 'Full report',
   chat_subagentReportPending: 'Running — report not ready yet',
+  chat_subagentLiveText: 'Writing…',
   chat_subagentCopyReport: 'Copy report',
   chat_subagentCopied: 'Copied',
   // Chat info drawer (spec 2026-11-26-chat-info-drawer-design): right

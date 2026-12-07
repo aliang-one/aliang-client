@@ -22,6 +22,8 @@ const blankEntry = taskId => ({
   durationMs: null,
   summary: null,
   statusDetail: null,
+  // SUB-02:运行中的实时输出尾部(仅 progress 帧;终态清空,报告以 result/summary 承载)。
+  text: null,
   // SUB-20:派发这批子 agent 的父 assistant 消息 id(帧 message_id),聚合条按它归并。
   messageId: null,
   // SUB-15:运行中已用时的起点。详情路径给 ISO 字符串(started_at),实时帧路径
@@ -114,6 +116,7 @@ export function applySubagentEvent(subagents, msg) {
       lastTool: msg.lastTool ?? s.lastTool,
       toolUses: maxOr(s.toolUses, msg.toolUses),
       statusDetail: pickDefined(s.statusDetail, msg.statusDetail),
+      text: msg.text ?? s.text,
       phase: 'progress',
     } : s));
   }
@@ -129,6 +132,7 @@ export function applySubagentEvent(subagents, msg) {
       // SUB-16:终态带可读原因(agent 的 status_detail:用户停 / 看门狗 / 回合结束;
       // 服务端收口时补的 Agent restarted 等)。
       statusDetail: pickDefined(s.statusDetail, msg.statusDetail),
+      text: null, // 终态:实时尾部退场,报告块接管
     } : s));
   }
 
