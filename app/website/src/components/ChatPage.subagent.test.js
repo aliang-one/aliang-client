@@ -140,6 +140,19 @@ describe('ChatPage 子agent面板接线（Task 8 / M1）', () => {
     expect(__test.refetchSpy).toHaveBeenCalledWith('sess-1');
   });
 
+  // SUB-01(网页):入口条不再按内核门控——claudecode 会话只要有子 agent 帧同样显示
+  //(控制入口另行按能力矩阵门控)。
+  it('claudecode 会话有子 agent 帧时入口条同样显示', async () => {
+    const prev = __test.activeConversation.value;
+    __test.activeConversation.value = { ...prev, provider: 'claudecode' };
+    try {
+      const { el } = await mountPage();
+      expect(el.querySelector('button[data-testid="chat-subagent-entry"]')).toBeTruthy();
+    } finally {
+      __test.activeConversation.value = prev;
+    }
+  });
+
   it('面板打开即自动选中首条 → watchingTaskId 置首条 taskId（M1 watching 激活）', async () => {
     const { el } = await mountPage();
     el.querySelector('button[data-testid="chat-subagent-entry"]').click();

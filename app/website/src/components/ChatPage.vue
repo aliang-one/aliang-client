@@ -92,9 +92,11 @@
       />
 
       <!-- 子agent状态入口条（Task 7）：消息区底部常驻，点击置面板打开标志
-           （面板本体 Task 8 接线）。 -->
+           （面板本体 Task 8 接线）。SUB-01(网页):不再按内核门控——只要有子 agent
+           帧(agentcore 桥 / claude Task 生命周期帧)就显示;单停 / 追加指令等控制
+           入口仍按内核能力矩阵单独门控(subagentsControllable)。 -->
       <SubagentStatusBar
-        v-if="activeIsAgentcore && activeSubagents.length > 0"
+        v-if="activeSubagents.length > 0"
         :subagents="activeSubagents"
         :stopping="activeStopRequested"
         @open="openSubagentPanel"
