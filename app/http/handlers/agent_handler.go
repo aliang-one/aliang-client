@@ -893,7 +893,7 @@ func (h *AgentHandler) HandleAgentCapabilities(w http.ResponseWriter, r *http.Re
 	if provider := strings.TrimSpace(r.URL.Query().Get("provider")); provider != "" {
 		pc, ok := h.service.AgentProviderCapabilities(provider)
 		if !ok {
-			common.Error(w, http.StatusBadRequest, "unsupported AI provider", map[string]interface{}{"provider": provider})
+			common.Error(w, common.CodeBadRequest, "unsupported AI provider", map[string]interface{}{"provider": provider})
 			return
 		}
 		common.Success(w, pc)
