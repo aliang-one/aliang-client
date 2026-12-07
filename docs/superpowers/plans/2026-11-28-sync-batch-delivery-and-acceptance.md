@@ -2103,8 +2103,8 @@ P1,S。alianggate `f1216ce4`,222.1 **v1.1.238-local**。
   docker 下轮换失败(两轮各不同),与本批无关;审批 / 子 agent / 快照相关组全绿。
 
 **RUN 板块状态**:RUN-01 ✓、RUN-02 ✓、RUN-07 ✓(单测三侧;Codex MCP 能力差异已
-记录)。余:RUN-03/04/05/06/08/10/11/12(RUN-08 能力矩阵 7.5 人日;RUN-10 排队依赖
-RUN-08)。
+记录)。余项以 §9.50 终态为准(RUN-06/11 早在 §9.37 已 ✓;RUN-03 见 §9.49;
+RUN-04/05/09 见 §9.50)。
 
 ### 9.49 RUN-03——agent 退出后不留下仍会改文件的旧回合进程（2026-12-06）
 
@@ -2138,6 +2138,42 @@ P0,S。alianggate `715b6e1e`,222.1 **v1.1.239-local**。
 - 未覆盖:MCP server 子进程的 env 不经上述两处(走 mcp 客户端库的 transport),
   崩溃后可能遗留;MCP server 不直接改用户文件,先记为已知缺口。
 
-**RUN 板块状态**:RUN-01 ✓、RUN-02 ✓、RUN-03 ✓、RUN-07 ✓。余:RUN-04/05/06/08/
-10/11/12(RUN-08 能力矩阵 7.5 人日;RUN-10 排队依赖 RUN-08;RUN-11/12 Windows
-真机观察)。
+**RUN 板块状态**(更正:RUN-06/RUN-11 早在 §9.37 已 ✓,此前余项多列):RUN-01 ✓、
+RUN-02 ✓、RUN-03 ✓、RUN-06 ✓、RUN-07 ✓、RUN-11 ✓。余:RUN-04/05/08/09/10/12
+(见 §9.50:RUN-04/05/09 本日收口)。
+
+### 9.50 RUN-04 / RUN-05 / RUN-09——中断记录、一键续跑与连续中断熔断（2026-12-07）
+
+P0/P1,S–M。alianggate `c6695874…f59a5587`(6 提交),222.1 **v1.1.244-local**。
+
+- **链计数(RUN-04)**:`interruptedMarker` 加 `Count`——中断上报成功时 +1;新回合
+  起跑只停用说明(`deactivate`,Reason 清空、计数保留);只有回合**正常完成**
+  (`clearRunning` 且 activity 无 killReason)才 `resetInterruptedChain` 清零;被杀
+  (看门狗 / 判死 / 优雅退出 agent_shutdown)的回合不算成功。原因文案 ≥2 次带
+  「(N consecutive interruptions)」;上报帧带 `interrupt_count`。
+- **记录保留(RUN-09)**:中断说明作为 `role=system` 的 msg 行落 journal(message_id
+  与详情注入行同式,带 interrupt_count);展示读侧(详情 inventory / 快照)只放行
+  这一种 system 行且不计消息数,模型上下文读侧不喂;`summarizeVibeTranscriptForDisplay`
+  此前丢弃全部 system 行(续跑后记录整体消失)→ 放行 `interrupted-` 前缀行。
+- **一键续跑(RUN-05/09)**:说明行三条来源(详情 / 快照 / 终态帧 agent_restart)同口径
+  识别为 `run_interrupted`(终态帧为 run_terminal+resume),气泡渲染「继续」(同一
+  会话发续跑文案:先核对已完成动作、不重复执行)与「重新开始」(重发上一条提问 +
+  核对提示,经 confirm);`resumeInterrupted` 以最新说明为准,连续 ≥3 次拒绝。
+- **对账判据两处修**:① `untilInterrupted` 对账绕过 5 分钟 TTL(同一会话连续中断
+  时上一次对账刚盖的戳把后面几次全挡住,第 2/3 次说明进不来);② 「说明已到位」
+  以详情顶层 `interrupted_active` 为准(说明行持久化后,只看转录会被旧说明满足,
+  在上报前提前 apply 把在跑气泡顶掉)。
+- **真机(v1.1.244,222.1,`sleep 600` 回合三连 kill)**:第 1 次中断 → 说明带
+  「继续 / 重新开始」;一键继续 → 模型先核对第一步(文件存在、不重复创建)再接着
+  执行;第 2 次 → 说明「(2 consecutive interruptions)」,两条说明按序都在(journal
+  2 行);第 3 次 → 「(3 consecutive interruptions)」+「已连续中断 3 次,请先人工
+  处理」,无按钮;点旧说明的「继续」被拒绝、不起回合、输入框未锁。优雅退出
+  (换装)杀掉在跑回合不清链计数(242 真机抓到并修)。
+- 测试:Go 链计数 / 持久化读回 / 详情 active 标记 / clearRunning 仅成功清零;
+  前端说明行类型与计数 / 气泡三态 / 续跑文案 / 重新开始确认 / 熔断拒绝 / TTL
+  绕过 / active 判据;142 文件 1707 绿。
+- 未覆盖:PhoneServer / 手机端尚未消费 `interrupt_count`(手机侧只看 collapse
+  文案),熔断提示与一键续跑目前只在网页;PhoneServer 锚点未变(v1.0.117)。
+
+**RUN 板块终态**:RUN-01/02/03/04/05/06/07/09/11 ✓。余:RUN-08(能力矩阵 7.5 人日)、
+RUN-10(P2,依赖 RUN-08)、RUN-12(Windows 7 天真机观察)。
