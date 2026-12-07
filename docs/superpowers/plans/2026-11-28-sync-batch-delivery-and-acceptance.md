@@ -2289,3 +2289,18 @@ P2,S。alianggate `516d663c`,222.1 **v1.1.250-local**。
 已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。余:SUB-01/05/08/09/10/11/17/18
 (主体 PhoneServer 帧型 / RN,或需产品决策:SUB-08 工作区隔离、SUB-09/10 跨内核
 /跨设备委派、SUB-11 多 agent 编排)。
+
+### 9.55 SUB-01(网页)——子 agent 入口条不再按内核门控（2026-12-08）
+
+P1,XS。alianggate `ac86896e`,222.1 **v1.1.251-local**。
+
+- 入口条此前 `v-if="activeIsAgentcore && activeSubagents.length"`,电脑发起的 Claude
+  会话在网页看不到子 agent 入口。改为只看是否有子 agent 帧(agentcore 桥 / claude
+  Task 生命周期帧);单停 / 追加指令等控制入口仍按能力矩阵单独门控。
+- 测试:claudecode 会话入口条显示用例;144 文件 1721 绿。
+- 真机:未单独跑——需 222.1 上有带 Task 的 Claude 会话样本(生命周期帧覆盖按
+  规格书「Codex 先采集真实事件样本后确定」口径待验);agentcore 路径不受影响。
+
+**SUB 板块状态**:SUB-01(网页)✓、SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-06 ✓、
+SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。余:SUB-05/08/09/
+10/11/17/18(主体 PhoneServer 帧型 / RN,或需产品决策)。
