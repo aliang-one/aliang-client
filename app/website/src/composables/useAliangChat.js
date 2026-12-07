@@ -1199,6 +1199,14 @@ export function subagentDetailToReducerEntry(detail) {
     startedAt: detail.started_at || null,
     endedAt: detail.ended_at || null,
     tools,
+    // SUB-19:逐回合输出(只读查看入口,详情 API 专供;帧态条目无此字段)。
+    turns: Array.isArray(detail.turns) ? detail.turns.map(t => ({
+      turn: Number(t?.turn) || 0,
+      text: typeof t?.text === 'string' ? t.text : '',
+      thinking: typeof t?.thinking === 'string' ? t.thinking : '',
+      tokens: Number(t?.tokens) || 0,
+      ts: typeof t?.ts === 'string' ? t.ts : '',
+    })).filter(t => t.text || t.thinking) : [],
   };
 }
 
@@ -1243,6 +1251,8 @@ export function ingestDetailSubagents(store, sessionId, detail) {
         lastTool: entry.lastTool ?? prev.lastTool ?? null,
         toolUses: Math.max(Number(entry.toolUses) || 0, Number(prev.toolUses) || 0),
         statusDetail: entry.statusDetail ?? prev.statusDetail ?? null,
+        // SUB-02:运行中条目的实时文本尾部以帧态为准(详情无此字段)。
+        text: prev.text ?? entry.text ?? null,
         startedAt: entry.startedAt ?? prev.startedAt ?? null,
       };
     });

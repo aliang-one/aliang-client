@@ -24,6 +24,8 @@ const blankEntry = taskId => ({
   statusDetail: null,
   // SUB-02:运行中的实时输出尾部(仅 progress 帧;终态清空,报告以 result/summary 承载)。
   text: null,
+  // SUB-19:逐回合输出(详情 API 专供,只读查看入口;帧态条目为空数组)。
+  turns: [],
   // SUB-20:派发这批子 agent 的父 assistant 消息 id(帧 message_id),聚合条按它归并。
   messageId: null,
   // SUB-15:运行中已用时的起点。详情路径给 ISO 字符串(started_at),实时帧路径

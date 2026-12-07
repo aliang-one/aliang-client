@@ -87,6 +87,33 @@
       <p v-else class="mt-1 text-xs text-slate-400 dark:text-slate-500">{{ t('chat_subagentNoTools') }}</p>
     </div>
 
+    <!-- SUB-19:逐回合内容(详情 API 专供,journal kind=subagent_turn 行;按回合序,
+         只读;每回合正文经 markdown 渲染,思考过程可展开) -->
+    <details
+      v-if="turns.length"
+      data-testid="chat-subagent-detail-turns"
+      class="shrink-0 border-b border-slate-200 px-4 py-2 dark:border-slate-700"
+    >
+      <summary class="cursor-pointer text-xs font-semibold text-slate-400 uppercase tracking-wider dark:text-slate-500">
+        {{ t('chat_subagentTurns') }}（{{ turns.length }}）
+      </summary>
+      <ol class="mt-2 max-h-64 space-y-2 overflow-y-auto">
+        <li
+          v-for="turn in turns"
+          :key="turn.turn"
+          data-testid="chat-subagent-detail-turn"
+          class="text-xs leading-relaxed text-slate-700 dark:text-slate-300"
+        >
+          <p class="font-medium text-slate-500 dark:text-slate-400">{{ t('chat_subagentTurnLabel', { n: turn.turn }) }}<span v-if="turn.tokens" class="ml-2 font-normal opacity-70">{{ formatSubagentTokens(turn.tokens) }}</span></p>
+          <details v-if="turn.thinking" class="mt-0.5">
+            <summary class="cursor-pointer text-[11px] text-slate-400 dark:text-slate-500">{{ t('chat_subagentTurnThinking') }}</summary>
+            <p class="mt-0.5 whitespace-pre-wrap break-words text-[11px] text-slate-500 dark:text-slate-400">{{ turn.thinking }}</p>
+          </details>
+          <div class="chat-subagent-turn-text break-words"><ChatMarkdown :content="turn.text" /></div>
+        </li>
+      </ol>
+    </details>
+
     <!-- SUB-02:运行中的实时输出(agentcore 子 run text_delta ≤1s 一帧,尾部预览);
          终态清空,下方报告块以 result/summary 接管 -->
     <div
@@ -255,6 +282,8 @@ const elapsedText = computed(() => {
 });
 const tokensText = computed(() => formatSubagentTokens(props.subagent?.totalTokens));
 const tools = computed(() => (Array.isArray(props.subagent?.tools) ? props.subagent.tools : []));
+// SUB-19:逐回合输出(只读);详情条目才有,帧态条目为空。
+const turns = computed(() => (Array.isArray(props.subagent?.turns) ? props.subagent.turns : []));
 // SUB-16:终态带简短原因(agent status_detail:用户停 / 看门狗 / 回合结束;
 // 服务端收口补的 Agent restarted 等)。只有终态行显示,运行中的 current_step
 // 已由上方「当前步骤」承载。

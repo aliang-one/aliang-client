@@ -15,6 +15,15 @@ import (
 	"aliang.one/nursorgate/common/logger"
 )
 
+// SUB-19 子 run 逐回合输出的读侧上限(只读查看入口,详情 API 专供):每回合正文 /
+// 思考封顶 rune、每任务最多回合数。写侧 appendSubagentTurn 本就按回合截断
+// (agentCoreSubagentTurnTextCap),读侧再封一次防超长子 run 撑爆详情。
+const (
+	agentVibeSubagentTurnTextRunes     = 4000
+	agentVibeSubagentTurnThinkingRunes = 1000
+	agentVibeSubagentTurnCap           = 60
+)
+
 // collectAgentCoreVibeSessions 返回 agentcore 会话摘要（新→旧），复用全局
 // recency-cap walker 与 (size,mtime) 解析缓存。
 func collectAgentCoreVibeSessions(scanDirs []string) []models.AgentVibeSession {
@@ -177,6 +186,8 @@ func readAgentCoreSessionMetaWithOptions(path string, options agentVibeSessionRe
 			Seq int64 `json:"seq"`
 			// InterruptCount RUN-09:agent 持久化的中断说明行携带的链计数。
 			InterruptCount int `json:"interrupt_count"`
+			// Tokens SUB-19:subagent_turn 行的本回合用量。
+			Tokens int `json:"tokens"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
 			return true // 半行容忍：跳过损坏行
@@ -345,6 +356,30 @@ func readAgentCoreSessionMetaWithOptions(path string, options agentVibeSessionRe
 				Index:     transcriptRow - 1,
 				Seq:       row.Seq,
 			})
+		// SUB-19:子 run 逐回合输出行(kind=subagent_turn,带 task_id)归组进对应
+		// entry.Turns(只读查看入口);entry 不存在(start 行缺失的边缘形态)跳过,
+		// 不进主转录、不计数。每回合正文封顶 agentVibeSubagentTurnTextRunes、
+		// 回合数封顶 agentVibeSubagentTurnCap——读侧有界,防超长子 run 撑爆详情。
+		case "subagent_turn":
+			if session.ID == "" {
+				return true
+			}
+			taskID := strings.TrimSpace(row.TaskID)
+			if taskID == "" {
+				return true
+			}
+			entry, ok := subagentEntries[taskID]
+			if !ok || len(entry.Turns) >= agentVibeSubagentTurnCap {
+				return true
+			}
+			entry.Turns = append(entry.Turns, models.AgentVibeSubagentTurn{
+				Turn:     row.Turn,
+				Text:     truncateAgentText(row.Text, agentVibeSubagentTurnTextRunes),
+				Thinking: truncateAgentText(row.Thinking, agentVibeSubagentTurnThinkingRunes),
+				Tokens:   row.Tokens,
+				Ts:       normalizeAgentTime(row.Ts),
+			})
+			return true
 		case "subagent":
 			// 子agent行（start/finish）：组装成 Subagents[],不进主转录、不计
 			// MessageCount/displayCount/transcriptRow（同 tool 行的轨迹语义,

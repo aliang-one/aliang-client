@@ -482,6 +482,9 @@ export default {
   chat_subagentStopTask: 'Stop this task',
   chat_subagentStopping: 'Stopping…',
   chat_subagentSteerQueued: 'Queued — the subagent will read it on its next turn',
+  chat_subagentTurns: 'Turn-by-turn output',
+  chat_subagentTurnLabel: 'Turn {n}',
+  chat_subagentTurnThinking: 'Thinking',
   chat_subagentCopyReport: 'Copy report',
   chat_subagentCopied: 'Copied',
   // Chat info drawer (spec 2026-11-26-chat-info-drawer-design): right

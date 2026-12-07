@@ -69,6 +69,27 @@ describe('SubagentDetail', () => {
     expect(none.el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
   });
 
+  // SUB-19:条目带 turns(详情 API 专供)时渲染可展开的「逐回合内容」,按回合序;
+  // 无 turns 不渲染该区。
+  it('逐回合内容:有 turns 渲染 N 条(含思考过程折叠);无 turns 不渲染', () => {
+    const m = mount(entry({
+      phase: 'completed',
+      summary: '结论',
+      turns: [
+        { turn: 1, text: '第一回合正文', thinking: '先想一下', tokens: 120, ts: '' },
+        { turn: 2, text: '第二回合正文', thinking: '', tokens: 0, ts: '' },
+      ],
+    }));
+    const section = m.el.querySelector('[data-testid="chat-subagent-detail-turns"]');
+    expect(section).not.toBeNull();
+    expect(section.querySelectorAll('[data-testid="chat-subagent-detail-turn"]')).toHaveLength(2);
+    expect(section.textContent).toContain('第一回合正文');
+    expect(section.textContent).toContain('第二回合正文');
+    expect(section.textContent).toContain(t('chat_subagentTurnThinking'));
+    const none = mount(entry({ phase: 'completed', summary: 'x' }));
+    expect(none.el.querySelector('[data-testid="chat-subagent-detail-turns"]')).toBeNull();
+  });
+
   // 快赢 #9 / SUB-03:运行中且可控制时渲染「停止此任务」与追加指令;终态不渲染。
   it('子 agent 单停 / 追加指令:运行中渲染并调用 controlSubagent;终态不渲染', async () => {
     const calls = [];

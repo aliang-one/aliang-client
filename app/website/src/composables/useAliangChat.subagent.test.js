@@ -222,6 +222,7 @@ describe('subagentDetailToReducerEntry（详情 API 蛇形→reducer 驼峰：st
         { tool: 'Bash', summary: 'npm test', isError: false, ts: '2026-11-07T01:00:01Z' },
         { tool: 'Edit', summary: '改文件失败', isError: true, ts: '2026-11-07T01:00:02Z' },
       ],
+      turns: [],
     });
   });
 
@@ -310,6 +311,7 @@ describe('refreshSubagentsFromDetail（M1 静默重拉：只消费 subagents[]�
       startedAt: null,
       endedAt: null,
       tools: [{ tool: 'Bash', summary: 'npm test', isError: false, ts: '' }],
+      turns: [],
     }]);
   });
 
@@ -372,6 +374,26 @@ describe('ingestDetailSubagents（历史装配内核：openDeviceSession 与重�
     ingestDetailSubagents(store, '', { subagents: [] });
     ingestDetailSubagents(store, 's1', { transcript: [] });
     expect(store.s1).toBe(existing);
+  });
+
+  // SUB-19:详情 subagents[].turns(逐回合输出)归一进条目;缺键为空数组;坏行过滤。
+  it('turns 映射:回合序号/正文/思考/用量/timestamps 归一,缺键为空数组', () => {
+    const store = {};
+    ingestDetailSubagents(store, 's1', {
+      subagents: [
+        { task_id: 't1', name: 'researcher', status: 'completed', turns: [
+          { turn: 1, text: '第一回合', thinking: '想一想', tokens: 120, ts: '2026-12-08T00:00:00Z' },
+          { turn: 2, text: '', thinking: '' },
+          { turn: 'x', text: '坏回合号' },
+        ] },
+        { task_id: 't2', name: 'r2', status: 'completed' },
+      ],
+    });
+    expect(store.s1[0].turns).toEqual([
+      { turn: 1, text: '第一回合', thinking: '想一想', tokens: 120, ts: '2026-12-08T00:00:00Z' },
+      { turn: 0, text: '坏回合号', thinking: '', tokens: 0, ts: '' },
+    ]);
+    expect(store.s1[1].turns).toEqual([]);
   });
 
   it('SUB-14:重拉同 task 时详情缺实时字段则沿用本地帧态值,tool_uses 取大者,phase 以详情为准', () => {
