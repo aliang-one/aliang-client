@@ -102,6 +102,17 @@ describe('consumeSubagentFrame（handleAIEvent 消费链：归属守卫+聚合+M
   });
 
   // --- reducer 集成（经消费链全链） ---
+  // SUB-02:实时文本经消费链落到条目 text(245 真机面板未渲染,定位用)。
+  it('started → progress(text) 全链:条目带实时文本尾部', () => {
+    const store = {};
+    const sid = 'sess-live';
+    consumeSubagentFrame(store, wireFrame(sid, 't1', 'started', { subagent_type: 'researcher' }), sid, hooks);
+    consumeSubagentFrame(store, wireFrame(sid, 't1', 'progress', { text: '正在写第一段' }), sid, hooks);
+    expect(store[sid][0]).toMatchObject({ taskId: 't1', phase: 'progress', text: '正在写第一段' });
+    consumeSubagentFrame(store, wireFrame(sid, 't1', 'progress', { text: '正在写第一段,继续' }), sid, hooks);
+    expect(store[sid][0].text).toBe('正在写第一段,继续');
+  });
+
   it('started 建 → progress 更新 → completed 定稿（多帧同 task 全链）', () => {
     const store = {};
     const sid = 'sess-1';

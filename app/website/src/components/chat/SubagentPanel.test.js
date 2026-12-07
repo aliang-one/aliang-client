@@ -3,9 +3,10 @@
 // 手法；文案期望值经 useI18n().t 动态取，不依赖测试环境 locale。条目形状 =
 // utils/subagentPanel.js reducer 输出（详情来源条目额外带 result/tools）。
 import { describe, it, expect } from 'vitest';
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import SubagentPanel from './SubagentPanel.vue';
 import { useI18n } from '../../i18n';
+import { applySubagentEvent } from '../../utils/subagentPanel';
 
 const { t } = useI18n();
 
@@ -142,5 +143,30 @@ describe('SubagentPanel', () => {
     const m = await mount([sub({ phase: 'completed', result: '**结论**', summary: '摘要' })]);
     expect(m.el.textContent).toContain(t('chat_subagentStatusCompleted'));
     expect(m.el.querySelector('[data-testid="chat-subagent-detail-report"] strong')).toBeTruthy();
+  });
+
+  // SUB-02:reducer 更新(新数组、新对象)后面板详情随 props.subagents 重算,实时文本块
+  // 出现;终态清空后消失。
+  it('props.subagents 以新数组更新时,详情面板实时渲染「正在写」尾部并在终态消失', async () => {
+    const list = ref(applySubagentEvent([], {
+      type: 'ai.subagent', taskId: 'ta_1', phase: 'started', subagentType: 'researcher', description: '调研',
+    }));
+    const el = document.createElement('div');
+    const app = createApp({
+      render: () => h(SubagentPanel, { open: true, subagents: list.value, onClose: () => {}, onSelect: () => {} }),
+    });
+    app.mount(el);
+    await nextTick();
+    expect(el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
+
+    list.value = applySubagentEvent(list.value, { type: 'ai.subagent', taskId: 'ta_1', phase: 'progress', text: '正在写第一段结论' });
+    await nextTick();
+    const live = el.querySelector('[data-testid="chat-subagent-detail-live"]');
+    expect(live?.textContent).toContain('正在写第一段结论');
+
+    list.value = applySubagentEvent(list.value, { type: 'ai.subagent', taskId: 'ta_1', phase: 'completed', summary: '结论' });
+    await nextTick();
+    expect(el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
+    app.unmount();
   });
 });
