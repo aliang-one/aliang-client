@@ -11,8 +11,8 @@ import (
 // 后台 shell / agentcore 无 goal)逐条断言——新增内核或能力时此表强制过审。
 func TestAgentCapabilitiesMatrixTruthTable(t *testing.T) {
 	report := (&AgentService{}).AgentCapabilities()
-	if len(report.Providers) != 3 {
-		t.Fatalf("应给出 3 个内核, got %d", len(report.Providers))
+	if len(report.Providers) != len(agentMatrixProviderOrder) {
+		t.Fatalf("应给出 %d 个内核, got %d", len(agentMatrixProviderOrder), len(report.Providers))
 	}
 	for _, pc := range report.Providers {
 		if len(pc.Capabilities) != len(agentAllCapabilities) {
@@ -51,6 +51,35 @@ func TestAgentCapabilitiesMatrixTruthTable(t *testing.T) {
 	if byID["agentcore"].DisplayName != "AliangCode" || !byID["agentcore"].Available {
 		t.Fatalf("agentcore 显示名/可用性 = %q/%v", byID["agentcore"].DisplayName, byID["agentcore"].Available)
 	}
+	// DEBT-11:仅检测上报 / 远程执行被拒的内核必须诚实声明——整体不可用、全部
+	// 能力 ✗、原因点名「不支持发起对话」;装没装 CLI 不改变这个结论。
+	for _, id := range []string{"opencode", "gemini", "pi"} {
+		pc, ok := byID[id]
+		if !ok {
+			t.Fatalf("%s 应登记在矩阵中", id)
+		}
+		if pc.Available {
+			t.Fatalf("%s 不应可用(检测到也不能发起对话)", id)
+		}
+		if !strings.Contains(pc.UnavailableReason, "发起对话") || !strings.Contains(pc.UnavailableReason, "仅检测上报") {
+			t.Fatalf("%s 不可用原因应说明仅检测上报 / 不能发起对话, got %q", id, pc.UnavailableReason)
+		}
+		if pc.DisplayName == "" || pc.DisplayName == "AI" {
+			t.Fatalf("%s 显示名不应回落 AI, got %q", id, pc.DisplayName)
+		}
+		for key, cap := range pc.Capabilities {
+			if cap.Supported {
+				t.Fatalf("%s/%s 不应登记为支持(内核整体不可发起)", id, key)
+			}
+			if !strings.Contains(cap.Reason, "发起对话") {
+				t.Fatalf("%s/%s 原因应与内核不可用原因同源, got %q", id, key, cap.Reason)
+			}
+		}
+	}
+	// 可发起对话的内核可用性不受「仅检测上报」表影响。
+	if !byID["claudecode"].Available && !strings.Contains(byID["claudecode"].UnavailableReason, "claude") {
+		t.Fatalf("claudecode 不可用原因应点名 CLI, got %q", byID["claudecode"].UnavailableReason)
+	}
 	// JSON 形状:supported 恒下发,reason 仅不支持时(omitempty)。
 	raw, _ := json.Marshal(byID["agentcore"].Capabilities[AgentCapGoal])
 	if !strings.Contains(string(raw), `"supported":false`) || !strings.Contains(string(raw), `"reason"`) {
@@ -70,11 +99,20 @@ func TestAgentProviderCapabilitiesLookup(t *testing.T) {
 	if pc, ok := svc.AgentProviderCapabilities("Agent-Core"); !ok || pc.Provider != "agentcore" {
 		t.Fatalf("别名 Agent-Core 应归一到 agentcore, got %+v ok=%v", pc, ok)
 	}
-	if _, ok := svc.AgentProviderCapabilities("opencode"); ok {
-		t.Fatal("opencode 未登记在矩阵中,应返回 false")
+	if pc, ok := svc.AgentProviderCapabilities("Open-Code"); !ok || pc.Provider != "opencode" || pc.Available {
+		t.Fatalf("别名 Open-Code 应归一到 opencode 且不可用, got %+v ok=%v", pc, ok)
+	}
+	if pc, ok := svc.AgentProviderCapabilities("gemini-cli"); !ok || pc.Provider != "gemini" || pc.Available {
+		t.Fatalf("别名 gemini-cli 应归一到 gemini 且不可用, got %+v ok=%v", pc, ok)
+	}
+	if pc, ok := svc.AgentProviderCapabilities("pi"); !ok || pc.Provider != "pi" || pc.Available {
+		t.Fatalf("pi 应登记且不可用, got %+v ok=%v", pc, ok)
 	}
 	if _, ok := svc.AgentProviderCapabilities(""); ok {
 		t.Fatal("空 provider 不应命中")
+	}
+	if _, ok := svc.AgentProviderCapabilities("cursor"); ok {
+		t.Fatal("未登记 provider 不应命中")
 	}
 	// 外部 CLI 内核不可用时给安装提示原因。
 	pc, _ := svc.AgentProviderCapabilities("codex")

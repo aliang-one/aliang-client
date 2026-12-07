@@ -63,4 +63,28 @@ describe('useProviderCapabilities', () => {
     expect(loaded.value).toBe(false);
     expect(capability('agentcore', 'image_input').supported).toBe(true);
   });
+
+  it('DEBT-11:仅检测上报的内核——providerInfo 判不可发起并带原因,单项能力 ✗,别名归一,未登记内核按可用', async () => {
+    const reason = 'OpenCode 没有 Aliang 审批桥，不支持从手机 / 网页发起对话（仅检测上报）';
+    getAgentCapabilities.mockResolvedValue({
+      providers: [{
+        provider: 'opencode',
+        display_name: 'OpenCode',
+        available: false,
+        unavailable_reason: reason,
+        capabilities: { effort: { supported: false, reason } },
+      }],
+    });
+    const { useProviderCapabilities } = await fresh();
+    const { capability, providerInfo, loadProviderCapabilities } = useProviderCapabilities();
+    // 未加载:按可用,不锁 UI。
+    expect(providerInfo('opencode')).toEqual({ known: false, available: true, unavailableReason: '', displayName: '' });
+    await loadProviderCapabilities();
+    expect(providerInfo('opencode')).toEqual({ known: true, available: false, unavailableReason: reason, displayName: 'OpenCode' });
+    // 别名归一后命中同一条。
+    expect(providerInfo('Open-Code').available).toBe(false);
+    expect(capability('opencode', 'effort')).toMatchObject({ supported: false, known: true, available: false, reason });
+    // 未登记内核不受影响。
+    expect(providerInfo('claudecode')).toMatchObject({ known: false, available: true, unavailableReason: '' });
+  });
 });

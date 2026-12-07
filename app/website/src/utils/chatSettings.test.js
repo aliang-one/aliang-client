@@ -280,6 +280,17 @@ describe('normalizeDeviceProvider', () => {
     expect(normalizeDeviceProvider(undefined)).toBe('claudecode');
     expect(normalizeDeviceProvider('  Codex ')).toBe('codex');
   });
+
+  it('仅检测上报的内核保留自身 id（DEBT-11）：opencode / gemini / pi 不被归成 claudecode', () => {
+    expect(normalizeDeviceProvider('opencode')).toBe('opencode');
+    expect(normalizeDeviceProvider('Open-Code')).toBe('opencode');
+    expect(normalizeDeviceProvider('open_code')).toBe('opencode');
+    expect(normalizeDeviceProvider('gemini')).toBe('gemini');
+    expect(normalizeDeviceProvider('Gemini-CLI')).toBe('gemini');
+    expect(normalizeDeviceProvider('gemini cli')).toBe('gemini');
+    expect(normalizeDeviceProvider('pi')).toBe('pi');
+    expect(normalizeDeviceProvider('Pi')).toBe('pi');
+  });
 });
 
 describe('deviceSessionToConversation', () => {

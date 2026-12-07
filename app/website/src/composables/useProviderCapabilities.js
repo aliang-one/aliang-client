@@ -49,5 +49,20 @@ export function useProviderCapabilities() {
       unavailableReason: typeof pc.unavailable_reason === 'string' ? pc.unavailable_reason : '',
     };
   }
-  return { providers, loaded, loadProviderCapabilities, capability };
+  // providerInfo(provider):整内核可用性(DEBT-11)。矩阵登记过且 available=false
+  // (OpenCode / Gemini / Pi 仅检测上报)→ known + 原因;未登记 / 未加载按可用,
+  // 与 capability 同一「缺席不锁 UI」口径。
+  function providerInfo(provider) {
+    const pc = providers.value[normalizeDeviceProvider(provider)];
+    if (!pc || typeof pc !== 'object') {
+      return { known: false, available: true, unavailableReason: '', displayName: '' };
+    }
+    return {
+      known: true,
+      available: pc.available !== false,
+      unavailableReason: typeof pc.unavailable_reason === 'string' ? pc.unavailable_reason : '',
+      displayName: typeof pc.display_name === 'string' ? pc.display_name : '',
+    };
+  }
+  return { providers, loaded, loadProviderCapabilities, capability, providerInfo };
 }

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"strings"
 	"time"
 )
 
@@ -71,6 +72,28 @@ var (
 	agentCapReasonNoGoalAgentcore  = "内置内核不支持目标模式（注入不了目标报告环境）"
 )
 
+// agentProviderRemoteUnsupported 「检测到也不能发起对话」的内核 → 用户可读原因。
+// 这些内核在能力矩阵里整体不可用:Available=false、全部能力 ✗、原因同一句。
+// 真值依据:opencode 被 resolveAgentAITool→validateApprovalCapableProvider 无条件
+// 拒绝(没有 Aliang 审批桥);gemini / pi 不在 normalizeAgentAIProvider 词表里,
+// run 路径直接 "unsupported AI provider"。detectAgentTools 仍检测并上报它们
+// (设备画像),矩阵负责把「能检测到」与「能发起对话」分开说(DEBT-11)。
+var agentProviderRemoteUnsupported = map[string]string{
+	"opencode": "OpenCode 没有 Aliang 审批桥，不支持从手机 / 网页发起对话（仅检测上报）",
+	"gemini":   "Gemini CLI 仅检测上报，不支持发起对话",
+	"pi":       "Pi 仅检测上报，不支持发起对话",
+}
+
+// agentCapAllUnsupported 整个内核不可用:全部能力键登记为 ✗ 且同一原因
+// (矩阵要求每内核每能力都登记,不能留「未登记」)。
+func agentCapAllUnsupported(reason string) map[string]AgentCapability {
+	out := make(map[string]AgentCapability, len(agentAllCapabilities))
+	for _, key := range agentAllCapabilities {
+		out[key] = AgentCapability{Reason: reason}
+	}
+	return out
+}
+
 // agentProviderCapabilityTable 内核语义真值表。每条 ✗ 都有代码依据(见各行注释),
 // 不得凭印象登记。
 var agentProviderCapabilityTable = map[string]map[string]AgentCapability{
@@ -116,7 +139,14 @@ var agentProviderCapabilityTable = map[string]map[string]AgentCapability{
 		AgentCapPeerTools:       agentCapOK,
 		AgentCapGoal:            agentCapOK,
 	},
+	"opencode": agentCapAllUnsupported(agentProviderRemoteUnsupported["opencode"]),
+	"gemini":   agentCapAllUnsupported(agentProviderRemoteUnsupported["gemini"]),
+	"pi":       agentCapAllUnsupported(agentProviderRemoteUnsupported["pi"]),
 }
+
+// agentMatrixProviderOrder 矩阵输出顺序(稳定):可发起对话的内核在前,仅检测
+// 上报的在后。
+var agentMatrixProviderOrder = []string{"agentcore", "claudecode", "codex", "opencode", "gemini", "pi"}
 
 // AgentProviderCapabilities 单内核矩阵(服务入口)。provider 归一(别名也认);
 // 未知 provider 返回 false。
@@ -127,7 +157,7 @@ func (s *AgentService) AgentProviderCapabilities(provider string) (AgentProvider
 // AgentCapabilities 全内核矩阵(服务入口,网页 / 手机同一份)。
 func (s *AgentService) AgentCapabilities() AgentCapabilitiesReport {
 	report := AgentCapabilitiesReport{GeneratedAt: time.Now().UTC().Format(time.RFC3339)}
-	for _, id := range []string{"agentcore", "claudecode", "codex"} {
+	for _, id := range agentMatrixProviderOrder {
 		if pc, ok := agentProviderCapabilitiesFor(id); ok {
 			report.Providers = append(report.Providers, pc)
 		}
@@ -152,6 +182,13 @@ func agentProviderCapabilitiesFor(provider string) (AgentProviderCapabilities, b
 			cap = AgentCapability{Reason: "该内核对此操作的能力未登记"}
 		}
 		out.Capabilities[key] = cap
+	}
+	// 「检测到也不能发起对话」的内核:整体不可用,原因优先于 PATH 探测
+	// (装了 OpenCode / Gemini / Pi 也不会因此就能远程发起)。
+	if reason, ok := agentProviderRemoteUnsupported[id]; ok {
+		out.Available = false
+		out.UnavailableReason = reason
+		return out, true
 	}
 	// 外部 CLI 内核:可用性看二进制是否在 PATH(agentcore 跑在进程内恒可用)。
 	if cli := agentExternalCLIName(id); cli != "" {
@@ -180,17 +217,23 @@ func agentExternalCLIName(provider string) string {
 
 // normalizeAgentAIProviderID 把 provider 别名归一到矩阵键。
 func normalizeAgentAIProviderID(provider string) string {
+	raw := strings.ToLower(strings.TrimSpace(provider))
+	// 仅检测上报的内核不在 run 路径词表(normalizeAgentAIProvider)里,矩阵单独认。
+	switch raw {
+	case "gemini", "gemini-cli", "gemini_cli", "gemini cli":
+		return "gemini"
+	case "pi":
+		return "pi"
+	}
 	id, err := normalizeAgentAIProvider(provider)
 	if err != nil {
 		return ""
 	}
 	switch id {
-	case "agentcore":
-		return "agentcore"
-	case "claude", "claudecode":
+	case "agentcore", "claudecode", "codex", "opencode":
+		return id
+	case "claude":
 		return "claudecode"
-	case "codex":
-		return "codex"
 	}
 	return ""
 }
@@ -199,8 +242,13 @@ func normalizeAgentAIProviderID(provider string) string {
 // AliangCode(agentAIProviderDisplayName 对它回落 "AI",那是本地命令回执的既有
 // 小缺口,矩阵不沿用)。
 func agentProviderDisplayNameForMatrix(provider string) string {
-	if provider == "agentcore" {
+	switch provider {
+	case "agentcore":
 		return "AliangCode"
+	case "gemini":
+		return "Gemini CLI"
+	case "pi":
+		return "Pi"
 	}
 	return agentAIProviderDisplayName(provider)
 }
