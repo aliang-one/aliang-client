@@ -94,10 +94,10 @@ var agentProviderCapabilityTable = map[string]map[string]AgentCapability{
 		AgentCapThinking:        agentCapOK,
 		AgentCapSteer:           agentCapOK,
 		AgentCapRecall:          AgentCapability{Reason: agentCapReasonNoRecallClaude}, // ai.run.start 锚点 provider!=agentcore 静默忽略
-		AgentCapSubagents:       agentCapOK, // Task 工具原生
-		AgentCapBackgroundShell: agentCapOK, // Bash run_in_background 原生
-		AgentCapMCP:             agentCapOK, // .claude.json / .mcp.json
-		AgentCapSlashCommands:   agentCapOK, // 自定义命令
+		AgentCapSubagents:       agentCapOK,                                            // Task 工具原生
+		AgentCapBackgroundShell: agentCapOK,                                            // Bash run_in_background 原生
+		AgentCapMCP:             agentCapOK,                                            // .claude.json / .mcp.json
+		AgentCapSlashCommands:   agentCapOK,                                            // 自定义命令
 		AgentCapPermissionModes: agentCapOK,
 		AgentCapPeerTools:       agentCapOK, // aliang-mcp-* 托管块
 		AgentCapGoal:            agentCapOK,

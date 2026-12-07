@@ -82,4 +82,3 @@ func TestAgentProviderCapabilitiesLookup(t *testing.T) {
 		t.Fatalf("不可用原因应点名 CLI, got %q", pc.UnavailableReason)
 	}
 }
-
