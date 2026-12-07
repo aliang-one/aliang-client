@@ -142,6 +142,7 @@
         :pending-attachments="pendingAttachments"
         :attachment-uploading="attachmentUploading"
         :add-attachment-files="addPendingAttachments"
+        :provider="activeConversation?.provider || 'agentcore'"
         @remove-attachment="removePendingAttachment"
         :slash-open="slashOpen"
         :slash-matches="slashMatches"
@@ -182,6 +183,10 @@ import ChatSidebar from './chat/ChatSidebar.vue';
 import ChatHeader from './chat/ChatHeader.vue';
 import ChatSettingsBar from './chat/ChatSettingsBar.vue';
 import ChatMessageList from './chat/ChatMessageList.vue';
+import { useProviderCapabilities } from '../composables/useProviderCapabilities';
+
+// RUN-08:内核能力矩阵进页拉一次(模块级缓存),composer 据此禁用不支持的控件。
+useProviderCapabilities().loadProviderCapabilities();
 import ChatComposer from './chat/ChatComposer.vue';
 import ChatComposerTools from './chat/ChatComposerTools.vue';
 import SubagentStatusBar from './chat/SubagentStatusBar.vue';

@@ -316,6 +316,7 @@ export default {
   chat_settingsModel: '模型',
   chat_settingsEffort: '推理力度',
   chat_effortPending: '下轮生效',
+  chat_capUnsupported: '不支持',
   chat_modelDefault: '默认',
   chat_modelUnset: '未选择',
   chat_modelRequired: '请先选择或填写模型再发送',

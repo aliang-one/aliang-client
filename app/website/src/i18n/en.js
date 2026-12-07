@@ -316,6 +316,7 @@ export default {
   chat_settingsModel: 'Model',
   chat_settingsEffort: 'Effort',
   chat_effortPending: 'Next turn',
+  chat_capUnsupported: 'Unsupported',
   chat_modelDefault: 'Default',
   chat_modelUnset: 'Not set',
   chat_modelRequired: 'Select or enter a model before sending',

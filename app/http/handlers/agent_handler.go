@@ -883,6 +883,25 @@ func (h *AgentHandler) HandleAgentIntegrations(w http.ResponseWriter, r *http.Re
 	common.Success(w, h.service.AgentIntegrations())
 }
 
+// HandleAgentCapabilities RUN-08:内核 × 操作的能力矩阵(网页 / 手机同一份)。内核
+// 语义是代码常量,外部 CLI 可用性看 PATH——本进程即可回答,不走数据面代理。
+func (h *AgentHandler) HandleAgentCapabilities(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		common.Error(w, http.StatusMethodNotAllowed, "Method not allowed", nil)
+		return
+	}
+	if provider := strings.TrimSpace(r.URL.Query().Get("provider")); provider != "" {
+		pc, ok := h.service.AgentProviderCapabilities(provider)
+		if !ok {
+			common.Error(w, http.StatusBadRequest, "unsupported AI provider", map[string]interface{}{"provider": provider})
+			return
+		}
+		common.Success(w, pc)
+		return
+	}
+	common.Success(w, h.service.AgentCapabilities())
+}
+
 // HandleVibeSessions returns local AI coding sessions as summaries. When this
 // process is not the user-agent runtime and the runtime is unreachable, an
 // empty list is returned so the page can show an empty state instead of an error.

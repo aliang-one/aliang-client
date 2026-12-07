@@ -95,9 +95,10 @@
             type="button"
             data-testid="chat-attach-button"
             :aria-label="t('chat_attachAdd')"
-            :title="t('chat_attachAdd')"
-            :disabled="disabled"
-            class="mb-0.5 flex h-10 shrink-0 items-center justify-center rounded-xl px-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-primary md:h-9 dark:hover:bg-slate-700"
+            :title="imageCap.supported ? t('chat_attachAdd') : imageCap.reason"
+            :disabled="disabled || !imageCap.supported"
+            :data-cap-unsupported="imageCap.supported ? undefined : 'true'"
+            class="mb-0.5 flex h-10 shrink-0 items-center justify-center rounded-xl px-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 md:h-9 dark:hover:bg-slate-700"
             @click="fileInputEl && fileInputEl.click()"
           >
             <span class="material-symbols-outlined text-[18px] leading-none">attach_file</span>
@@ -162,6 +163,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { useI18n } from '../../i18n';import { isComposingEvent } from '../../composables/useAliangChat';
+import { useProviderCapabilities } from '../../composables/useProviderCapabilities';
 import ChatRecallBanner from './ChatRecallBanner.vue';
 
 // 自增高上限：144px ≈ 6 行（行高 20px + 上下 padding）。
@@ -174,6 +176,8 @@ const HINT_BAR_CLASS = 'mb-2 rounded-lg border border-slate-200 bg-slate-100 px-
 const props = defineProps({
   modelValue: { type: String, default: '' },
   disabled: { type: Boolean, default: false },
+  // provider:当前会话内核(RUN-08 能力矩阵按内核禁用不支持的控件并给原因)。
+  provider: { type: String, default: 'agentcore' },
   label: { type: String, default: '' },
   placeholder: { type: String, default: '' },
   // running（会话级并集判定：本地流式气泡 OR 设备壳清单/快照 running）→
@@ -202,6 +206,9 @@ const props = defineProps({
   addAttachmentFiles: { type: Function, default: null },
   removePendingAttachment: { type: Function, default: null },
 });
+
+// RUN-08:图片附件按内核能力矩阵判定;不支持时按钮禁用、title 给原因。
+const imageCap = computed(() => useProviderCapabilities().capability(props.provider, 'image_input'));
 
 const emit = defineEmits([
   'update:modelValue',

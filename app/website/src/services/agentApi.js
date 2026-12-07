@@ -70,6 +70,12 @@ export async function getAgentRuntimeSessions() {
   return request('/api/agent/runtime-sessions', { method: 'GET' });
 }
 
+// RUN-08 内核能力矩阵:不传 provider 给全内核;传 provider(别名可)给单内核。
+export async function getAgentCapabilities(provider) {
+  const q = provider ? '?provider=' + encodeURIComponent(provider) : '';
+  return request('/api/agent/capabilities' + q, { method: 'GET' });
+}
+
 // MCP 与技能只读报告：设备侧 MCP server / skill 清单 + 每项对 AliangCode
 // 内核的生效状态（injected / skipped_headers / not_collected）。
 export async function getAgentIntegrations() {
