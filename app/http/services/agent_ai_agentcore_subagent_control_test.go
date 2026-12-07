@@ -429,7 +429,7 @@ func TestAgentCoreSubagentResumeBriefingInjected(t *testing.T) {
 	// 再以 resume_task_id 派发：首轮请求的 user 消息必须带上简报与本次任务。
 	j := newAgentCoreJournal(t.TempDir())
 	sid := "s-resume"
-	j.appendSubagentStart(sid, "agentcore-m1-researcher-1", "researcher", "调研", "查加密方案")
+	j.appendSubagentStart(sid, "agentcore-m1-researcher-1", "researcher", "调研", "查加密方案", "assistant_m1")
 	j.appendSubagentTurn(sid, "agentcore-m1-researcher-1", 1, "第一轮：我先看看目录", "", 100)
 	j.appendSubagentTurn(sid, "agentcore-m1-researcher-1", 2, "结论草稿：AES-GCM 更合适", "", 80)
 

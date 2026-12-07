@@ -592,7 +592,7 @@ func TestAppendSubagentLines(t *testing.T) {
 	j := newAgentCoreJournal(t.TempDir())
 	sid := "sess-sub"
 	taskID := "agentcore-msg7-researcher-1" // 含回合 messageID 消歧(spec H1)
-	j.appendSubagentStart(sid, taskID, "researcher", "加密调研", "调研 XXX 的加密方案")
+	j.appendSubagentStart(sid, taskID, "researcher", "加密调研", "调研 XXX 的加密方案", "assistant_msg7")
 	j.appendSubagentTool(sid, taskID, "Grep", "grep 摘要", false, "")
 	j.appendSubagentFinish(sid, taskID, "completed", "结论摘要",
 		"完整报告全文", 8123, 45230)
@@ -619,6 +619,10 @@ func TestAppendSubagentLines(t *testing.T) {
 	if start["task"] != "调研 XXX 的加密方案" {
 		t.Fatalf("start 行 task 字段缺失/错: %v", start["task"])
 	}
+	// SUB-05:父回合 message_id 显式落键(不靠拆 task_id)。
+	if start["message_id"] != "assistant_msg7" {
+		t.Fatalf("start 行应带父回合 message_id, got %v", start["message_id"])
+	}
 	if tool == nil || tool["tool"] != "Grep" || tool["is_error"] != false || tool["summary"] != "grep 摘要" {
 		t.Fatalf("tool 关联行缺失/字段错: %v", tool)
 	}
@@ -634,9 +638,9 @@ func TestJournalUnfinishedSubagents(t *testing.T) {
 	// 排除；行序=时间序。
 	j := newAgentCoreJournal(t.TempDir())
 	sid := "sess-unfinished"
-	j.appendSubagentStart(sid, "t-done", "researcher", "调研", "任务A")
+	j.appendSubagentStart(sid, "t-done", "researcher", "调研", "任务A", "assistant_m1")
 	j.appendSubagentFinish(sid, "t-done", "completed", "结论", "全文", 10, 5)
-	j.appendSubagentStart(sid, "t-dead", "reviewer", "评审", "任务B")
+	j.appendSubagentStart(sid, "t-dead", "reviewer", "评审", "任务B", "assistant_m1")
 	j.appendSubagentTool(sid, "t-dead", "Grep", "s1", false, "")
 	j.appendSubagentTool(sid, "t-dead", "Read", "s2", false, "")
 
@@ -694,7 +698,7 @@ func TestUnfinishedSubagentsReportsLastText(t *testing.T) {
 	// 主 LLM 重派时能接上下文，而不是只知道「跑了 3 个工具」。
 	j := newAgentCoreJournal(t.TempDir())
 	sid := "sess-last"
-	j.appendSubagentStart(sid, "t1", "researcher", "调研", "查加密方案")
+	j.appendSubagentStart(sid, "t1", "researcher", "调研", "查加密方案", "assistant_m1")
 	j.appendSubagentTurn(sid, "t1", 1, "先读配置文件", "", 50)
 	j.appendSubagentTurn(sid, "t1", 2, "结论草稿：AES-GCM 更合适", "", 80)
 
@@ -973,14 +977,14 @@ func TestJournalUnfinishedSubagentsIncremental(t *testing.T) {
 	j := newAgentCoreJournal(t.TempDir())
 	sid := "sess-incr"
 
-	j.appendSubagentStart(sid, "t1", "researcher", "调研", "任务A")
+	j.appendSubagentStart(sid, "t1", "researcher", "调研", "任务A", "assistant_m1")
 	if got := j.unfinishedSubagents(sid); len(got) != 1 || got[0].TaskID != "t1" {
 		t.Fatalf("首轮未终态 = %+v", got)
 	}
 
 	// 追加后第二轮：t1 已终态 + 新增 t2 → 只报新的。
 	j.appendSubagentFinish(sid, "t1", "completed", "结论", "全文", 10, 5)
-	j.appendSubagentStart(sid, "t2", "reviewer", "评审", "任务B")
+	j.appendSubagentStart(sid, "t2", "reviewer", "评审", "任务B", "assistant_m1")
 	if got := j.unfinishedSubagents(sid); len(got) != 1 || got[0].TaskID != "t2" {
 		t.Fatalf("增量轮未终态 = %+v", got)
 	}
@@ -1027,7 +1031,7 @@ func TestJournalUnfinishedSubagentsTruncateInvalidates(t *testing.T) {
 	sid := "sess-trunc"
 	j.appendMsg(sid, "user", "u1", "第一问", "2026-11-10T00:00:01Z")
 	j.appendMsg(sid, "user", "u2", "第二问", "2026-11-10T00:00:02Z")
-	j.appendSubagentStart(sid, "t1", "researcher", "调研", "任务A")
+	j.appendSubagentStart(sid, "t1", "researcher", "调研", "任务A", "assistant_m1")
 	if got := j.unfinishedSubagents(sid); len(got) != 1 || got[0].TaskID != "t1" {
 		t.Fatalf("截断前未终态 = %+v", got)
 	}
@@ -1042,7 +1046,7 @@ func TestJournalUnfinishedSubagentsTruncateInvalidates(t *testing.T) {
 		t.Fatalf("截断后应整份重扫返回空（不得残留旧游标鬼条目）: %+v", got)
 	}
 	// 失效后的新一轮游标继续增量：追加 t2 → 只报 t2。
-	j.appendSubagentStart(sid, "t2", "reviewer", "评审", "任务B")
+	j.appendSubagentStart(sid, "t2", "reviewer", "评审", "任务B", "assistant_m1")
 	if got := j.unfinishedSubagents(sid); len(got) != 1 || got[0].TaskID != "t2" {
 		t.Fatalf("截断后增量轮 = %+v", got)
 	}
@@ -1055,7 +1059,7 @@ func TestJournalHealInterruptedSubagents(t *testing.T) {
 	// （详情装配）显示 interrupted——面板不再永卡「运行中」。
 	j := newAgentCoreJournal(t.TempDir())
 	sid := "sess-heal"
-	j.appendSubagentStart(sid, "t-zombie", "researcher", "调研", "崩溃前派的活")
+	j.appendSubagentStart(sid, "t-zombie", "researcher", "调研", "崩溃前派的活", "assistant_m1")
 	j.appendEnd(sid, "success", "") // 老回合 end 行（收紧后不再误降级僵尸）
 
 	got := j.unfinishedSubagents(sid)

@@ -1244,9 +1244,15 @@ export function ingestDetailSubagents(store, sessionId, detail) {
     const liveById = new Map(live.filter(s => s && s.taskId).map(s => [s.taskId, s]));
     const merged = incoming.map(entry => {
       const prev = liveById.get(entry.taskId);
-      if (!prev || !['started', 'progress', 'queued'].includes(entry.phase)) return entry;
+      // SUB-05:父回合归属——同 task 的条目详情没带 message_id(旧 journal 行)时
+      // 沿用帧态,重拉不得把「同一次派发属于哪个父回合」洗成 null(洗掉后按父
+      // 回合归并就散了);终态条目同样保留。
+      const owned = (!entry.messageId && prev && prev.messageId)
+        ? { ...entry, messageId: prev.messageId }
+        : entry;
+      if (!prev || !['started', 'progress', 'queued'].includes(entry.phase)) return owned;
       return {
-        ...entry,
+        ...owned,
         currentStep: entry.currentStep ?? prev.currentStep ?? null,
         lastTool: entry.lastTool ?? prev.lastTool ?? null,
         toolUses: Math.max(Number(entry.toolUses) || 0, Number(prev.toolUses) || 0),

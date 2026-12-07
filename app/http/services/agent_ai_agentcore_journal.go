@@ -766,13 +766,17 @@ func (j *agentCoreJournal) appendTool(sessionID, tool, summary string, isError b
 // 自带回合 messageID 消歧。task=派发任务文本截断（调用方 rune 安全截断）——
 // 崩溃后主 LLM 仍知道当时在做什么（中断注入 feat/subagent-interrupted-injection）；
 // 旧行无此键，读侧容忍缺失。守卫与 appendTool 同款；写失败 Warn 吞掉。
-func (j *agentCoreJournal) appendSubagentStart(sessionID, taskID, name, description, task string) {
+// appendSubagentStart 落子 run 的 start 行。messageID 是派发它的父回合
+// assistant message id（SUB-05）：task_id 里虽然嵌着它，但客户端 id 可含
+// 「-」、桥名也可含「-」，读侧拆不可靠；显式落键，详情聚合才能把「同一次派发
+// 属于哪个父回合」原样给网页 / 手机。空值不落键（旧形状不变）。
+func (j *agentCoreJournal) appendSubagentStart(sessionID, taskID, name, description, task, messageID string) {
 	if j == nil || j.dir == "" || strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.appendLineLocked(sessionID, map[string]interface{}{
+	row := map[string]interface{}{
 		"kind":        "subagent",
 		"event":       "start",
 		"task_id":     taskID,
@@ -780,7 +784,11 @@ func (j *agentCoreJournal) appendSubagentStart(sessionID, taskID, name, descript
 		"description": description,
 		"task":        task,
 		"ts":          time.Now().UTC().Format(time.RFC3339),
-	})
+	}
+	if messageID = strings.TrimSpace(messageID); messageID != "" {
+		row["message_id"] = messageID
+	}
+	j.appendLineLocked(sessionID, row)
 }
 
 // agentCoreSubagentInterrupted 是一条未终态子 agent 的对账摘要（中断注入用）。

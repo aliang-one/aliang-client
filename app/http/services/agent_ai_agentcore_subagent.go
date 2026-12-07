@@ -314,7 +314,7 @@ func (m *agentCoreSubagentMirror) start(bridgeName, description, task string) (s
 		return taskID, false
 	}
 	if m.journal != nil {
-		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task)
+		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task, m.messageID)
 	}
 	m.activity.beginSubagent()
 	m.emitRecord(record)
@@ -353,7 +353,7 @@ func (m *agentCoreSubagentMirror) beginRun(taskID, bridgeName, description, task
 		return // 未 tracked / 已终态：静默（与 start 的 tracked 短路同口径）
 	}
 	if m.journal != nil {
-		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task)
+		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task, m.messageID)
 	}
 	m.activity.beginSubagent()
 	m.emitRecord(record)

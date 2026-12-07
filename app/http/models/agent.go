@@ -241,6 +241,10 @@ type AgentVibeSubagent struct {
 	TaskID      string `json:"task_id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// MessageID SUB-05:派发这个子 run 的父回合 assistant message id。与实时帧
+	// 的 message_id 同源,详情重拉后网页 / 手机仍能定位「同一次派发属于哪个父
+	// 回合」;旧 journal 行没有该键时省略(不靠拆 task_id 猜)。
+	MessageID string `json:"message_id,omitempty"`
 	// Status ∈ started|completed|failed（finish 行的 status 键透传）。
 	Status      string                  `json:"status"`
 	Summary     string                  `json:"summary,omitempty"`

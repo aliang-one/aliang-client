@@ -269,6 +269,11 @@ describe('subagentDetailToReducerEntry（详情 API 蛇形→reducer 驼峰：st
     expect(subagentDetailToReducerEntry({ name: 'no-id' })).toBeNull();
     expect(subagentDetailToReducerEntry('str')).toBeNull();
   });
+
+  it('SUB-05:详情带 message_id 时映射为父回合归属;旧行无键保持 null', () => {
+    expect(subagentDetailToReducerEntry({ task_id: 't1', status: 'started', message_id: 'assistant_m1' }).messageId).toBe('assistant_m1');
+    expect(subagentDetailToReducerEntry({ task_id: 't2', status: 'started' }).messageId).toBeNull();
+  });
 });
 
 describe('refreshSubagentsFromDetail（M1 静默重拉：只消费 subagents[]，入库前归一 status→phase）', () => {
@@ -456,5 +461,36 @@ describe('ingestDetailSubagents queued 保留（复核 2026-11-10 P1）', () => 
     });
     expect(store.s2).toHaveLength(1);
     expect(store.s2[0]).toMatchObject({ taskId: 't-x', phase: 'started' });
+  });
+});
+
+describe('ingestDetailSubagents 父回合归属保留（SUB-05）', () => {
+  it('同 task 的条目详情没带 message_id(旧 journal 行)时沿用帧态,运行中与终态都保留', () => {
+    const store = {};
+    const { applySubagentEvent } = require('../utils/subagentPanel');
+    store.s1 = applySubagentEvent(store.s1, { taskId: 't-run', phase: 'started', messageId: 'assistant_m1', name: 'r' });
+    store.s1 = applySubagentEvent(store.s1, { taskId: 't-done', phase: 'completed', messageId: 'assistant_m1', name: 'r' });
+    // 重拉:新写侧的行带 message_id,旧行不带——两种都不得把归属洗掉。
+    ingestDetailSubagents(store, 's1', {
+      subagents: [
+        { task_id: 't-run', name: 'r', status: 'started' },
+        { task_id: 't-done', name: 'r', status: 'completed', message_id: 'assistant_m1' },
+      ],
+    });
+    expect(store.s1.find(s => s.taskId === 't-run').messageId).toBe('assistant_m1');
+    expect(store.s1.find(s => s.taskId === 't-done').messageId).toBe('assistant_m1');
+  });
+
+  it('详情带出的 message_id 优先于帧态(服务端是真值);本地无帧态时按详情', () => {
+    const store = {};
+    ingestDetailSubagents(store, 's2', {
+      subagents: [{ task_id: 't-new', name: 'r', status: 'completed', message_id: 'assistant_m9' }],
+    });
+    expect(store.s2[0].messageId).toBe('assistant_m9');
+    store.s2 = [{ ...store.s2[0], messageId: 'assistant_stale' }];
+    ingestDetailSubagents(store, 's2', {
+      subagents: [{ task_id: 't-new', name: 'r', status: 'completed', message_id: 'assistant_m9' }],
+    });
+    expect(store.s2[0].messageId).toBe('assistant_m9');
   });
 });

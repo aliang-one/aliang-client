@@ -18,9 +18,9 @@ func writeSubagentRowsFixture(t *testing.T, sessionID string) string {
 	return writeCoreJournalRawFixture(t, sessionID,
 		`{"kind":"session","session_id":"`+sessionID+`","project_path":"/tmp/p","model":"m","created_at":"2026-11-07T01:00:00Z"}`,
 		`{"kind":"msg","role":"user","message_id":"m1","text":"探索一下","ts":"2026-11-07T01:00:04Z"}`,
-		`{"kind":"subagent","event":"start","task_id":"agentcore-m1-explorer-1","name":"explorer","description":"探索代码","ts":"2026-11-07T01:00:05Z"}`,
+		`{"kind":"subagent","event":"start","task_id":"agentcore-m1-explorer-1","name":"explorer","description":"探索代码","message_id":"assistant_m1","ts":"2026-11-07T01:00:05Z"}`,
 		`{"kind":"tool","subagent_task_id":"agentcore-m1-explorer-1","tool":"Read","summary":"main.go","is_error":false,"ts":"2026-11-07T01:00:06Z"}`,
-		`{"kind":"subagent","event":"start","task_id":"agentcore-m2-planner-1","name":"planner","description":"规划方案","ts":"2026-11-07T01:00:07Z"}`,
+		`{"kind":"subagent","event":"start","task_id":"agentcore-m2-planner-1","name":"planner","description":"规划方案","message_id":"assistant_m2","ts":"2026-11-07T01:00:07Z"}`,
 		`{"kind":"tool","subagent_task_id":"agentcore-m2-planner-1","tool":"Grep","summary":"pattern=foo","is_error":false,"ts":"2026-11-07T01:00:08Z"}`,
 		`{"kind":"tool","subagent_task_id":"agentcore-m1-explorer-1","tool":"Bash","summary":"ls","is_error":true,"ts":"2026-11-07T01:00:09Z"}`,
 		`{"kind":"subagent","event":"finish","task_id":"agentcore-m1-explorer-1","status":"completed","summary":"探索完成","result":"结论全文","total_tokens":123,"duration_ms":456,"ts":"2026-11-07T01:00:10Z"}`,
@@ -46,6 +46,13 @@ func TestReadAgentCoreSubagentRowsAssemble(t *testing.T) {
 	}
 	if a.Name != "explorer" || a.Description != "探索代码" {
 		t.Fatalf("A start 字段: %+v", a)
+	}
+	// SUB-05:父回合 message_id 透出到详情条目(与实时帧同源),JSON 带 message_id 键。
+	if a.MessageID != "assistant_m1" || b.MessageID != "assistant_m2" {
+		t.Fatalf("父回合归属错: %q / %q", a.MessageID, b.MessageID)
+	}
+	if raw, _ := json.Marshal(a); !strings.Contains(string(raw), `"message_id":"assistant_m1"`) {
+		t.Fatalf("详情条目 JSON 应带 message_id: %s", raw)
 	}
 	if a.Summary != "探索完成" || a.Result != "结论全文" || a.TotalTokens != 123 || a.DurationMs != 456 {
 		t.Fatalf("A finish 字段: %+v", a)
@@ -158,6 +165,13 @@ func TestReadAgentCoreSubagentSameNameCrossTurnsNoMerge(t *testing.T) {
 	}
 	if session.Subagents[0].Description != "回合1" || session.Subagents[1].Description != "回合2" {
 		t.Fatalf("跨回合实例串扰: %+v", session.Subagents)
+	}
+	// 旧 journal 行(无 message_id 键):条目省略该键,不拆 task_id 猜。
+	if session.Subagents[0].MessageID != "" {
+		t.Fatalf("旧行不应凭空补 message_id: %q", session.Subagents[0].MessageID)
+	}
+	if raw, _ := json.Marshal(session.Subagents[0]); strings.Contains(string(raw), "message_id") {
+		t.Fatalf("旧行 JSON 不应带 message_id: %s", raw)
 	}
 }
 

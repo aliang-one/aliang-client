@@ -411,6 +411,9 @@ func readAgentCoreSessionMetaWithOptions(path string, options agentVibeSessionRe
 				entry.Status = "started"
 				entry.Name = row.Name
 				entry.Description = row.Description
+				// SUB-05:父回合归属显式落键(写侧新行带 message_id;旧行无键
+				// 保持空,不拆 task_id 猜——客户端 id / 桥名都可含「-」)。
+				entry.MessageID = strings.TrimSpace(row.MessageID)
 				entry.StartedAt = normalizeAgentTime(row.Ts)
 				// 记 start 行号（重启形态覆盖旧值）：降级判定只看本行之后
 				// 的 end。
