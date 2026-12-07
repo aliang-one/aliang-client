@@ -272,6 +272,9 @@ func TestInterruptedNotePersistedToJournal(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("详情应恰 1 条中断说明行(持久化 + 注入去重), got %d", n)
 	}
+	if !detail.InterruptedActive || detail.InterruptedCount != 1 {
+		t.Fatalf("标记激活时详情应带 interrupted_active=true count=1, got %+v", detail)
+	}
 	deactivateInterruptedMarker("sess-k")
 	detail2, err := svc.VibeSessionDetail("sess-k", 24, "")
 	if err != nil {
@@ -285,6 +288,9 @@ func TestInterruptedNotePersistedToJournal(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("标记停用后详情应仍保留 1 条持久化中断说明行, got %d", n)
+	}
+	if detail2.InterruptedActive || detail2.InterruptedCount != 1 {
+		t.Fatalf("标记停用后应 interrupted_active=false 且保留链计数 1, got active=%v count=%d", detail2.InterruptedActive, detail2.InterruptedCount)
 	}
 }
 

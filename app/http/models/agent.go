@@ -210,6 +210,12 @@ type AgentVibeSession struct {
 	// omitempty 会把 '' 折叠成缺键，PhoneServer/手机端据契约保存旧值，桌面端
 	// 的重置会被手机下一回合洗回旧挡位。老 PhoneServer 对未知键剥离，无副作用。
 	ApprovalMode   string                   `json:"approval_mode"`
+	// InterruptedActive RUN-04/09:该会话「上一回合中断」说明当前是否激活(上报
+// 成功后 true,新回合起跑停用)。网页的中断对账据此判定「本次中断的说明已
+// 到位」——说明行持久化后,只看转录里有没有 interrupted- 行会被旧说明满足。
+	// InterruptedCount 为激活时的链计数。字段缺席(旧 agent)由网页退回转录判定。
+	InterruptedActive bool `json:"interrupted_active"`
+	InterruptedCount  int  `json:"interrupted_count,omitempty"`
 	Transcript     []AgentVibeMessage       `json:"transcript,omitempty"`
 	TranscriptPage *AgentVibeTranscriptPage `json:"transcript_page,omitempty"`
 	CreatedAt      string                   `json:"created_at,omitempty"`

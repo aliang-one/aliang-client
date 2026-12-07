@@ -462,6 +462,44 @@ describe('终态 ai.status 的人话原因在气泡已关后仍可见', () => {
     expect(last).toMatchObject({ kind: 'system', note: 'run_interrupted', interruptCount: 2, content: reason });
   });
 
+  it('转录里有上一轮的持久化说明但 interrupted_active=false(本次中断尚未上报)→ 不 apply;active 后才换上', async () => {
+    const { chat, conv } = await mountInterruptedSession();
+    useDeviceSessions().deviceSessions.value.push({ id: 'sess-z', provider: 'agentcore' });
+    conv.deviceLoadedAt = 0;
+    const oldNote = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    const newNote = oldNote + ' (2 consecutive interruptions)';
+    detailMock.mockReset();
+    // 第 1 次拉到:journal 已有第 1 次的持久化说明,但本次(第 2 次)中断尚未上报。
+    detailMock.mockResolvedValueOnce({
+      interrupted_active: false,
+      interrupted_count: 1,
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-old', role: 'system', content: oldNote, timestamp: '2026-12-06T03:14:54Z', interrupt_count: 1 },
+      ],
+    });
+    detailMock.mockResolvedValue({
+      interrupted_active: true,
+      interrupted_count: 2,
+      transcript: [
+        { id: 'm-u1', role: 'user', content: '问题', timestamp: '2026-12-06T03:14:13Z' },
+        { id: 'interrupted-old', role: 'system', content: oldNote, timestamp: '2026-12-06T03:14:54Z', interrupt_count: 1 },
+        { id: 'interrupted-new', role: 'system', content: newNote, timestamp: '2026-12-06T03:15:20Z', interrupt_count: 2 },
+      ],
+    });
+
+    chat.reconcileDraftWithJournalRetry(conv, 3, 20, { untilInterrupted: true });
+    await new Promise(r => setTimeout(r, 10));
+    expect(detailMock.mock.calls.length).toBe(1);
+    // 旧说明不得被当成本次到位:错误气泡保留、消息列表未被替换。
+    expect(conv.messages.at(-1).status).toBe('error');
+    expect(conv.messages.some(m => m.content === oldNote)).toBe(false);
+
+    await new Promise(r => setTimeout(r, 120));
+    expect(detailMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(conv.messages.at(-1)).toMatchObject({ kind: 'system', note: 'run_interrupted', interruptCount: 2, content: newNote });
+  });
+
   it('重连预算耗尽标中断的同一刻起对账重试:错误气泡被 journal 的中断说明换上', async () => {
     // 229 真机:错误态是预算耗尽那次 close 才打上的,两次 onopen 都在这之前
     // (气泡还是 running)——onopen 入口等不到错误态,重试必须从标中断这刻起。

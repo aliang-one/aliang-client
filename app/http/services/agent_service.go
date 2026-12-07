@@ -544,8 +544,12 @@ func (s *AgentService) VibeSessionDetail(sessionID string, limit int, beforeMess
 	// 原因——仪表盘重开只装 journal,且重启窗口里错过了终态帧(2026-12-06 真机:
 	// 没有这条,用户只看到「!」)。翻旧页(before 非空)不注入;同一说明已在尾部
 	// 时不重复。新回合起跑时标记清除(见 addInflightRun)。
-	if beforeMessageID == "" {
-		if marker, ok := InterruptedMarkerFor(sessionID); ok {
+	// RUN-04/09:顶层带「中断说明是否激活 + 链计数」——网页的中断对账据此判定本次
+	// 中断的说明已到位(说明行持久化后,只看转录会被旧说明满足,243 真机)。
+	if marker, ok := InterruptedMarkerFor(sessionID); ok {
+		session.InterruptedActive = true
+		session.InterruptedCount = marker.Count
+		if beforeMessageID == "" {
 			last := models.AgentVibeMessage{}
 			if n := len(session.Transcript); n > 0 {
 				last = session.Transcript[n-1]
@@ -560,6 +564,8 @@ func (s *AgentService) VibeSessionDetail(sessionID string, limit int, beforeMess
 				})
 			}
 		}
+	} else if c := InterruptedChainCount(sessionID); c > 0 {
+		session.InterruptedCount = c
 	}
 	return session, nil
 }

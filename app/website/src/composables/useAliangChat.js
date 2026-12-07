@@ -99,6 +99,15 @@ export function transcriptHasInterruptedNote(transcript) {
   return Array.isArray(transcript) && transcript.some(isInterruptedNoteRow);
 }
 
+// interruptedNoteReady RUN-04/09:中断对账「本次中断的说明已到位」判据。新 agent
+// 详情顶层带 interrupted_active(标记当前是否激活)——说明行持久化后,只看转录里
+// 有没有 interrupted- 行会被上一次的旧说明满足,在上报前就提前 apply 把在跑气泡
+// 顶掉(243 真机)。字段缺席(旧 agent)退回转录判定。
+export function interruptedNoteReady(lastDetail, transcript) {
+  if (lastDetail && typeof lastDetail.interrupted_active === 'boolean') return lastDetail.interrupted_active;
+  return transcriptHasInterruptedNote(transcript);
+}
+
 // 断线/中断占位气泡:错误态,或正文就是 markRunsInterrupted 写的那两句占位文案
 // ——它们绝不是模型回答;被旧版洗白律翻成 done 后仍留在屏上(2026-12-06 真机),
 // 都要当对账触发条件。文案由调用方按当前语言传入。
@@ -2377,10 +2386,10 @@ export function useAliangChat() {
     if (!draftNeedsJournalReconcile(conv, deviceSessions.value, { ignoreTtl: untilInterrupted })) {
       return conv && conv.running ? 'skip-running' : 'skip';
     }
-    const { transcript, pageError } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
+    const { transcript, lastDetail, pageError } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
     if (pageError) return 'error';
     if (!transcript.length) return 'skip';
-    if (untilInterrupted && !transcriptHasInterruptedNote(transcript)) return 'skip';
+    if (untilInterrupted && !interruptedNoteReady(lastDetail, transcript)) return 'skip';
     // apply 前复查（守卫的 TOCTOU 缝）：守卫判定与 fetch 完成之间用户可能
     // 已发出新消息并建了 running 气泡——此时替换仍会吞流，宁可放弃本次对账
     // （下次 TTL 外/终态后再对）。
