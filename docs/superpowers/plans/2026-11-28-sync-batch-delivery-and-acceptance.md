@@ -2237,3 +2237,29 @@ be0935c3,之后两提交仅格式)。
 
 **RUN 板块终态**:RUN-01/02/03/04/05/06/07/08/09/11 ✓。余:RUN-10(P2 排队,依赖
 RUN-08 已就位)、RUN-12(Windows 7 天真机观察)。
+
+### 9.53 快赢 #9 / SUB-03(网页)——子 agent 单停与追加指令（2026-12-08）
+
+P2,S。alianggate `bce9cbf8` + `285f5271`,222.1 **v1.1.249-local**。
+
+- agent 侧 `ai.subagent.control`(stop|steer)与 `control.ack` 回执早已有,网页没接。
+  composable `controlSubagent(taskId, action, content)`:下行控制帧、按 task_id 落定
+  等待中的 Promise(10s 超时)。ack 帧不带 session_id,必须在 handleAIEvent 顶部
+  「无目标会话」路由守卫之前消费——放 switch 里会被当无主帧丢弃(单测抓到)。
+- `SubagentDetail`:运行中且可控(agentcore 会话 + 能力矩阵 subagents ✓)时渲染
+  「停止此任务」与追加指令输入;回执落成面板内一行反馈(not_found 等取 agent 人话)。
+  入口门控经 ChatPage → SubagentPanel → SubagentDetail 下传 controllable +
+  controlSubagent(组件不自己实例化 composable)。
+- 被停止的子 agent 报告改按「已停止」口径(此前「执行失败: context canceled」);
+  isError 保持 true,phase 仍 interrupted;真失败仍是「执行失败: <err>」。
+- **真机(v1.1.249,222.1)**:派 researcher 写 3000 字长文 → 面板运行中出现控制区 →
+  追加指令回执「指令已排队,子 agent 下一轮会读到」→「停止此任务」→ 子 agent
+  「已中断」、控制区消失、父回合继续。
+- 测试:composable 控制帧 / 回执落定 / 他人回执不误落 / socket 未开 error;详情
+  面板运行中渲染并调用、终态与不可控不渲染;桥的停止口径;144 文件 1718 绿。
+- 未覆盖:手机端入口(RN);追加指令的「下一轮读到」目前只有回执,子 run 读完
+  没有可见确认(journal turn 行会体现)。
+
+**SUB 板块状态**:SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-06 ✓、SUB-07 现有实现
+已覆盖、SUB-12/13(网页)/14/15/16/20 ✓。余:SUB-01/05/08/09/10/11/17/18/19(主体
+PhoneServer 帧型 / RN,或需产品决策)。
