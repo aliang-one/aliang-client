@@ -2304,3 +2304,37 @@ P1,XS。alianggate `ac86896e`,222.1 **v1.1.251-local**。
 **SUB 板块状态**:SUB-01(网页)✓、SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-06 ✓、
 SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。余:SUB-05/08/09/
 10/11/17/18(主体 PhoneServer 帧型 / RN,或需产品决策)。
+
+### 9.56 DEBT-11——能力矩阵诚实声明「检测到 ≠ 能发起」:OpenCode / Gemini / Pi 整体不可用（2026-12-08）
+
+P2,S。alianggate `672e1493`,222.1 **v1.1.252-local**(二进制 sha `2f927d90`)。
+
+- **半死路径的真值**:`resolveAgentAITool` → `validateApprovalCapableProvider` 对
+  opencode 无条件拒(没有 Aliang 审批桥);gemini / pi 连 `normalizeAgentAIProvider`
+  词表都不在,run 路径直接 "unsupported AI provider"。但 `detectAgentTools` 仍检测
+  并上报三者——用户在设备画像里看得到,却发不起。矩阵此前只登记 3 内核,
+  `?provider=opencode` 返 400,等于把这个缺口藏起来。
+- **矩阵 3 → 6**:opencode / gemini / pi 整体 `available=false`、`unavailable_reason`
+  点名「仅检测上报,不支持发起对话」、12 项能力全 ✗ 且原因同源;可用性判定优先于
+  PATH 探测(装了 CLI 也不改结论)。别名 Open-Code / gemini-cli / pi 归一,显示名不
+  回落 "AI"。`?provider=opencode` 从 400 改 200。
+- **网页**:`normalizeDeviceProvider` 直通三内核——此前 opencode 会话被归成 claudecode,
+  续聊会拿 Claude Code 去跑一个 OpenCode 会话;`useProviderCapabilities.providerInfo`
+  暴露整内核可用性;composer 对不可发起的内核灰掉输入 / 发送 / 附件并常驻原因,
+  停止键保留(运行中自救出口);矩阵缺席仍按可用不锁 UI。
+- 真机(v1.1.252):全内核矩阵 6 条,三项不可用原因到位、能力全 ✗;`Open-Code` /
+  `gemini-cli` 200、`cursor` 400;聊天页进页消费矩阵 200,AliangCode 会话无门控、
+  发送可用、控制台无错误。composer 门控由单测钉死(三态:不可发起 / 可用 / 外部
+  disabled 同源)。
+- 测试:Go 真值表(6 内核全登记 / 三项整体 ✗ 原因同源 / 可用内核不受影响 + 别名
+  归一 + 未登记 400);前端 145 文件 1726 绿;`go build ./cmd/aliang ./app/http/...`
+  + vet 干净。
+- **未覆盖**:DEBT-11 后两子项——「TUI 注入不在守护范围内」「Windows 不支持 TUI
+  注入」——是 TUI 壳(`claude_` / `codex_` 设备会话)的平台面,矩阵按内核建模表达
+  不了;网页侧对无 steer 目标的壳已有 `steerBlocked` 常驻说明,Windows 侧随 RUN-12
+  的 7 天真机观察一并核对。
+
+**DEBT 板块状态**:DEBT-03 ✓、DEBT-07 ✓、DEBT-08 ✓(简单版)、DEBT-11 ✓(矩阵两条;
+TUI 壳两条见上)、DEBT-02 方案一 ✓(进一步收敛待定)、DEBT-09 内部集群口令轮换
+(用户指示先不管)。余:DEBT-01(已采纳乙′,随组网)、DEBT-04/05(随 SYNC-05/06/07)、
+DEBT-06(随关联需求拆)、DEBT-10(独立立项,排在组网前)、DEBT-12(随 SYNC-14 / NET-11)。
