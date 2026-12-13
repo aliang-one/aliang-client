@@ -2375,3 +2375,36 @@ P1,S。alianggate `6fd51626`…`b691183d`,222.1 **v1.1.254-local**(二进制 sha
 SUB-06 ✓、SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。
 余:SUB-08/09/10/11(需产品决策:工作区隔离 / 跨内核跨设备委派 / 多 agent 编排)、
 SUB-17/18(主体 PhoneServer 帧型 + RN)。
+
+### 9.58 SYNC-01——分段耗时可查:发起端 + 展示端两个视角补齐（2026-12-13）
+
+P1 前置,S(本轮补的是展示端视图)。PhoneServer `fc3c1c9` + `576f98f`,线上镜像
+`aliang-20261213-sync01-fc3c1c9` = **v1.0.118**。
+
+- **盘点结论(服务端与发起端视角早已在)**:`ai_turn_timings` 按 run 落 6 段(请求→
+  派发 / 派发→回执 / 请求→开跑事件 / 开跑→首段 / 设备开跑→首段 / 请求→回合结束),
+  admin `GET /api/admin/ai/turn-timings` 支持按 session / run 查最近 7 天,并按
+  `request_channel`(手机 WS / HTTP / 桌面仪表盘 / 服务端 / 未知)分组出 P50/P95/
+  样本数,`insufficient_samples`(<20)显式标记;admin 会话页「最近 7 天的回合耗时」
+  面板已可按回合 ID 查、按请求通道筛。
+- **缺的一半**:`ai_client_render_timings`(手机/网页 × 首段/后续的上屏延迟)只有
+  接口 `GET /api/admin/ai/client-render-timings`,没有任何界面——验收里「按手机 /
+  网页展示端分别查看 P50/P95 和样本数」看不到。
+- **补**:admin 回合耗时面板展开时并行拉取上屏延迟(与回合耗时分开请求、分开
+  报错),固定四行(手机/网页 × 首段/后续),没样本的组保留空行并标「样本不足」,
+  表头给 7 天窗口与总样本数。纯函数 `renderTimingRows` / `formatDurationMs` 抽出
+  加测。
+- 验证:tsc 干净;web 测试 4 文件 33 绿(新增 renderTimingRows 3 例);vite bundle
+  构建通过;镜像 digest `6cb30b4b…` 推 register.liang.home,k8s `nursor/aliang-
+  phone-agent-server` rollout 1/1;pod 内 health 200、admin 页 200 且入口 html 指向
+  新 bundle、`client-render-timings` 无鉴权 403 admin_only(路由挂上+闸生效);
+  重启后 3 台设备 7s 内重连,无 pool connect failed。
+- **未覆盖**:「逐帧从内容产出到客户端上屏的延迟」——写侧按设计每 run 只采首段
+  1 次 + 后续 5 次(避免长回答刷爆上报),是采样不是逐帧;要逐帧得改采样策略并评估
+  上报量。管理页里带数据的实际呈现需 admin 登录后目视(我没有 admin 口令)。
+
+**SYNC 板块状态(仅列本单有证据的)**:SYNC-01 ✓(发起端 + 展示端视图齐)、SYNC-03/04
+恢复 ✓(§9.11)、SYNC-06 断连收口 ✓(服务端片 `f68a8d1` 已随 v1.0.113 上线)、
+SYNC-07 幂等 ✓、SYNC-09 改名同步 ✓、SYNC-13 探活 ✓(快赢 #8)、SYNC-15/16 ✓。
+快赢 #1/#2/#3/#5/#7(TUI 注入回显 / 回前台探测 / 活跃回合续订 / 快照读取并行 /
+重复快照合并)未在本文档单独立项记录,需对照 SYNC 过审决定逐条核,本轮不冒认。
