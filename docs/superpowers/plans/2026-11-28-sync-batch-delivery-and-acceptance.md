@@ -2338,3 +2338,40 @@ P2,S。alianggate `672e1493`,222.1 **v1.1.252-local**(二进制 sha `2f927d90`)�
 TUI 壳两条见上)、DEBT-02 方案一 ✓(进一步收敛待定)、DEBT-09 内部集群口令轮换
 (用户指示先不管)。余:DEBT-01(已采纳乙′,随组网)、DEBT-04/05(随 SYNC-05/06/07)、
 DEBT-06(随关联需求拆)、DEBT-10(独立立项,排在组网前)、DEBT-12(随 SYNC-14 / NET-11)。
+
+### 9.57 SUB-05——子 agent 稳定身份:父回合归属显式落键,重开草稿可定位（2026-12-08）
+
+P1,S。alianggate `6fd51626`…`b691183d`,222.1 **v1.1.254-local**(二进制 sha `e3a526f6`)。
+
+- **核对结论(身份本身已稳)**:task_id = `agentcore-<父回合 messageID>-<桥名>-<序号>`,
+  由(父消息,桥,派发顺序)确定性生成——同一父回合重复投递落同一 id,reducer 按
+  taskId 去重只剩一项;两次独立派发按序号可区分;跨回合同名子 agent 因父消息 id
+  不同绝不串条(`TestReadAgentCoreSubagentSameNameCrossTurnsNoMerge` 钉死)。帧带
+  `message_id`,网页按它做父回合归并(SUB-20)。
+- **真正的缺口**:journal `subagent start` 行不写 `message_id`,详情条目
+  (`AgentVibeSubagent`)也没有这个字段——详情重拉把条目的父回合归属洗成 null,按父
+  回合归并散掉;task_id 里虽嵌着,但客户端 id / 桥名都可含「-」,读侧拆不可靠。网页
+  重开的本地草稿子 agent 面板是瞬态(不落 localStorage),终态会话永远等不到帧 →
+  入口条出不来。
+- **修**:写侧 `appendSubagentStart` 增 messageID(start / queued→started 两处都传
+  mirror 的父回合 id,空值不落键保持旧形状);读侧 `AgentVibeSubagent.MessageID`
+  透出 `message_id`(旧行不拆 task_id 猜);网页 `ingestDetailSubagents` 详情无
+  message_id 时沿用同 task 帧态(运行中与终态都保留);`reconcileDraftWithJournal`
+  对账顺手装配子 agent;`reconcileRestoredActiveDraft` 非中断形态的重开草稿主动拉
+  一次详情装配(无 aiSessionId 不发请求)。
+- 真机(v1.1.253 / 254,222.1):journal start 行带 `"message_id":"mxdn64qinvc02i"`,
+  与 task_id 前缀一致;详情接口 `subagents[0].message_id` 到位;刷新重开后入口条自动
+  出现「子agent 1 已完成 查看详情」,会话信息抽屉 researcher 条目 2m3s / 4,693 tokens。
+- 测试:Go 写侧契约(start 行带 message_id)+ 读侧(message_id 透出 / 旧行省略)+
+  6 个夹具调用点;前端 145 文件 1731 绿(详情装配父回合保留两态 / 重开草稿装配 /
+  无 aiSessionId 不发请求)。
+- **真机暴露的旁支(不在本条范围,未动代码)**:「任务活动」抽屉里同一条子 agent
+  永远显示「运行中 · 排队等待并发槽」——数据源是云端操作流(PhoneServer 投影、agent
+  镜像),子 agent 操作停在 revision 2;PhoneServer 日志在回合收尾时成批
+  `pool connect failed`(池上限 10 / 连接超时 5s),`publishNativeOperation` 的 catch
+  把失败的终态投影吞掉。属 PhoneServer 侧(投影重试 + 池容量),单列待定。
+
+**SUB 板块状态**:SUB-01(网页)✓、SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-05 ✓、
+SUB-06 ✓、SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。
+余:SUB-08/09/10/11(需产品决策:工作区隔离 / 跨内核跨设备委派 / 多 agent 编排)、
+SUB-17/18(主体 PhoneServer 帧型 + RN)。
