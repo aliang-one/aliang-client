@@ -582,7 +582,7 @@ func TestRunUserMessageFallsBackToSpawnWithoutTUI(t *testing.T) {
 }
 
 // TestRunTUITurnStopSignalsTUIOnce 锁死停止语义：ai.stop 取消 ctx 时必须
-// ① 对 TUI pid 恰好发一次 SIGINT（=一次 Esc，TUI 保持打开）
+// ① 对 TUI pid 恰好送一次 Esc 键（TUI 保持打开）
 // ② 发出**终态** ai.status(stopped)——非终态的 stopping 会让服务端把 run 挂到
 // 10 分钟 stale sweeper 才收尾，卡片被标成失败（2026-10-20 事故）
 // ③ 清理 session 占用，后续回合可跑。
@@ -633,9 +633,9 @@ func TestRunTUITurnStopSignalsTUIOnce(t *testing.T) {
 	cancel()
 	<-done
 
-	// 恰好一次 SIGINT，且打在我们记录的 TUI pid 上
+	// 恰好一次 Esc 投递，且打在我们记录的 TUI pid 上
 	if got := lastStubbedPid(lastPid); got != pid {
-		t.Fatalf("SIGINT pid = %d, want %d（恰好一次，且是 TUI 的 pid）", got, pid)
+		t.Fatalf("Esc 投递 pid = %d, want %d（恰好一次，且是 TUI 的 pid）", got, pid)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -643,6 +643,10 @@ func TestRunTUITurnStopSignalsTUIOnce(t *testing.T) {
 	for _, e := range events {
 		if e["type"] == "ai.status" && e["status"] == "stopped" {
 			sawStopped = true
+			// Esc 已送达终端：终态不得带「未能远程中断」的原因。
+			if e["error_code"] == tuiStopUnsupportedErrCode {
+				t.Fatal("Esc 已送达,终态不应标 tui_stop_unsupported")
+			}
 		}
 	}
 	if !sawStopped {

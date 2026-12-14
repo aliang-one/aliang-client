@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"aliang.one/nursorgate/app/http/models"
@@ -493,13 +494,35 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	// running 上，直到 10 分钟 stale sweeper 打翻成 timed_out/error——手机上一张
 	// 已经停下的卡片被标成失败（2026-10-20 事故）。状态名与 spawn 路径同源
 	// （agentAIRunStoppedStatus），看门狗 kill 的原因才能如实上报。
+	//
+	// 停止投递只做一次（emitStopStatus 的多个调用点 + 尾部 defer 共用 once）：
+	// 返回 "" = Esc 已送达终端；非空 = 没送达的原因——agent 侧的 run 收口了，但
+	// 终端里的回合仍在跑，必须说出来，否则手机/网页显示「已停止」而终端还在跑
+	// （2026-12-14 真机：TUI 不在 tmux 里时送不进 Esc）。
+	var stopDeliveryOnce sync.Once
+	stopDeliveryReason := ""
+	stopDelivery := func() string {
+		stopDeliveryOnce.Do(func() {
+			if _, ok := interruptExternalClaudeTurn(plan.Home, plan.NativeSessionID); !ok {
+				stopDeliveryReason = agentTUIStopUnsupportedError{}.Error()
+			}
+		})
+		return stopDeliveryReason
+	}
 	emitStopStatus := func() {
 		status, errMsg := agentAIRunStoppedStatus(activity, nil)
 		finalizeSubs()
 		payload := map[string]any{
 			"type": models.AgentEventAIStatus, "session_id": session.id, "status": status,
 		}
-		if errMsg != "" {
+		if reason := stopDelivery(); reason != "" {
+			msg := reason
+			if errMsg != "" {
+				msg = errMsg + "；" + reason
+			}
+			payload["error"] = msg
+			payload["error_code"] = tuiStopUnsupportedErrCode
+		} else if errMsg != "" {
 			payload["error"] = errMsg
 		}
 		_ = write(payload)
@@ -523,11 +546,12 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	// 订阅名单——不订回来，started 帧蒸发，云端 run_state 永卡上一轮终态。
 	m.ensureRemoteAISessionSubscribed(session.id)
 	defer m.clearTUITurnSessionState(session)
-	// 停止语义：ctx 取消时给 TUI 送一次 Esc（注入 tty；不可用才回落 SIGINT——
-	// CC 2.1.286 真机上 SIGINT 会让 TUI 直接退出），TUI 保持打开。
+	// 停止语义：ctx 取消时给 TUI 送一次 Esc，TUI 保持打开。尾部兜底：个别收口
+	// 路径不经 emitStopStatus；与它共用 stopDelivery（once），不会送第二次
+	// （double-Esc 会退出整个 TUI）。
 	defer func() {
 		if runCtx.Err() != nil {
-			interruptExternalClaudeTurn(plan.Home, plan.NativeSessionID)
+			stopDelivery()
 		}
 	}()
 

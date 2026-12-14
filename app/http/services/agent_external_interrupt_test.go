@@ -31,20 +31,17 @@ func externalInterruptFixture(t *testing.T, sid string, pidRecord string) string
 	return home
 }
 
-// stubExternalInterrupt swaps the injectable signal sender for a capturing
-// stub, forces the pid-identity check permissive, and resets the debounce
-// map — all restored on cleanup. Returns a pointer to the last pid the stub
-// saw (0 = never called); the stub responds with respondErr.
+// stubExternalInterrupt swaps the injectable Esc sender for a capturing stub,
+// forces the pid-identity check permissive, and resets the debounce map — all
+// restored on cleanup. Returns a pointer to the last pid the stub saw (0 =
+// never called); the stub responds with respondErr. 名字沿用（调用点多）：投递的
+// 是一次 Esc 键，没有信号回落。
 func stubExternalInterrupt(t *testing.T, respondErr error) *atomic.Int64 {
 	t.Helper()
 	var lastPid atomic.Int64
-	previousSignal := externalInterruptFunc
-	previousMatch := externalInterruptTargetMatches
 	previousEscape := externalEscapeFunc
-	// Esc 注入桩：默认强制失败 → 既有用例全部走 SIGINT 回落路径，且绝不碰测试
-	// 进程所在的真实终端（开发机交互式 go test 时 stdin 可能就是 tty）。
-	externalEscapeFunc = func(pid int) error { return errors.New("esc injection stubbed to fail") }
-	externalInterruptFunc = func(pid int) error {
+	previousMatch := externalInterruptTargetMatches
+	externalEscapeFunc = func(pid int) error {
 		lastPid.Store(int64(pid))
 		return respondErr
 	}
@@ -53,9 +50,8 @@ func stubExternalInterrupt(t *testing.T, respondErr error) *atomic.Int64 {
 	externalInterruptRecent = map[string]time.Time{}
 	externalInterruptMu.Unlock()
 	t.Cleanup(func() {
-		externalInterruptFunc = previousSignal
-		externalInterruptTargetMatches = previousMatch
 		externalEscapeFunc = previousEscape
+		externalInterruptTargetMatches = previousMatch
 	})
 	return &lastPid
 }
@@ -74,10 +70,10 @@ func statusReplies(t *testing.T, mu *sync.Mutex, events *[]map[string]interface{
 	return findAIEvents(mu, events, "ai.status")
 }
 
-// TestInterruptExternalClaudeTurnSignalsLivePid is the C2 anchor: ai.stop for
+// TestInterruptExternalClaudeTurnEscapesLivePid is the C2 anchor: ai.stop for
 // a session this agent never spawned, carrying source_session_id of a live TUI
-// process, delivers SIGINT (one Esc press — never SIGKILL) to that pid.
-func TestInterruptExternalClaudeTurnSignalsLivePid(t *testing.T) {
+// process, injects one Esc keypress into that TUI's terminal.
+func TestInterruptExternalClaudeTurnEscapesLivePid(t *testing.T) {
 	const sid = "interrupt-live-pid"
 	home := externalInterruptFixture(t, sid, livePidRecord(t, sid, `"status":"busy","entrypoint":"cli"`))
 	lastPid := stubExternalInterrupt(t, nil)
@@ -89,40 +85,32 @@ func TestInterruptExternalClaudeTurnSignalsLivePid(t *testing.T) {
 	assert.Equal(t, os.Getpid(), pid)
 }
 
-// 首选注入真正的 Esc 键：成功时不得再发 SIGINT（2026-12-14 真机 A/B：CC 2.1.286
-// 上 SIGINT 会让 TUI 直接退出，Esc 只中断回合）。
-func TestInterruptExternalClaudeTurnPrefersEscInjection(t *testing.T) {
-	const sid = "interrupt-esc-first"
+// Esc 送不进去（终端不在 tmux 里 / 平台不支持 / 投递出错）→ ok=false：调用方必须
+// 如实说「终端里的回合还在跑」。绝不回落 SIGINT——CC 2.1.286 真机上它会直接退出
+// TUI（2026-12-14 对照实验）。
+func TestInterruptExternalClaudeTurnEscapeFailureIsNotDelivered(t *testing.T) {
+	const sid = "interrupt-esc-not-delivered"
 	home := externalInterruptFixture(t, sid, livePidRecord(t, sid, `"status":"busy","entrypoint":"cli"`))
-	lastSigint := stubExternalInterrupt(t, nil) // 同时把 Esc 桩设成失败
-	var escPid atomic.Int64
-	previousEscape := externalEscapeFunc
-	externalEscapeFunc = func(pid int) error {
-		escPid.Store(int64(pid))
-		return nil
-	}
-	t.Cleanup(func() { externalEscapeFunc = previousEscape })
+	stubExternalInterrupt(t, errors.New("no tmux pane owns tty /dev/pts/2"))
 
 	pid, ok := interruptExternalClaudeTurn(home, sid)
 
-	require.True(t, ok)
-	assert.Equal(t, os.Getpid(), int(escPid.Load()))
-	assert.Equal(t, os.Getpid(), pid)
-	assert.Zero(t, lastStubbedPid(lastSigint), "Esc 注入成功后不应再发 SIGINT")
+	require.False(t, ok)
+	assert.Zero(t, pid)
 }
 
-// Esc 注入不可用/失败（非 Linux、TIOCSTI 被内核收紧、stdin 非 tty）→ 回落 SIGINT
-// （旧行为），停不下回合比退出 TUI 更糟，所以回落必须仍然发生。
-func TestInterruptExternalClaudeTurnFallsBackToSIGINTWhenEscFails(t *testing.T) {
-	const sid = "interrupt-esc-fails"
-	home := externalInterruptFixture(t, sid, livePidRecord(t, sid, `"status":"busy","entrypoint":"cli"`))
-	lastSigint := stubExternalInterrupt(t, nil) // Esc 桩默认失败
+// externalStopReply：Esc 送达 → stopping（终端回合将自行中止）；没送达 → 带
+// error_code 的 ai.error（到终端按 Esc），而不是旧的「stopped」谎报。
+func TestExternalStopReplyHonestWhenNotDelivered(t *testing.T) {
+	delivered := externalStopReply("sess-1", true)
+	assert.Equal(t, "ai.status", delivered["type"])
+	assert.Equal(t, "stopping", delivered["status"])
 
-	pid, ok := interruptExternalClaudeTurn(home, sid)
-
-	require.True(t, ok)
-	assert.Equal(t, os.Getpid(), lastStubbedPid(lastSigint))
-	assert.Equal(t, os.Getpid(), pid)
+	notDelivered := externalStopReply("sess-1", false)
+	assert.Equal(t, "ai.error", notDelivered["type"])
+	assert.Equal(t, tuiStopUnsupportedErrCode, notDelivered["error_code"])
+	assert.Contains(t, notDelivered["error"], "终端")
+	assert.Nil(t, notDelivered["status"], "未送达不得带 stopped/stopping 状态")
 }
 
 // TestInterruptExternalClaudeTurnMissingSourceSessionID: an empty native id
@@ -356,9 +344,10 @@ func TestStopUnregisteredSessionInterruptsExternalTUI(t *testing.T) {
 	assert.Equal(t, "cloud-session-not-spawned-here", statuses[0]["session_id"])
 }
 
-// TestStopUnregisteredSessionInterruptFailsReportsStopped: unknown / dead pid
-// all degrade to the legacy "stopped" reply.
-func TestStopUnregisteredSessionInterruptFailsReportsStopped(t *testing.T) {
+// TestStopUnregisteredSessionInterruptFailsReportsNotDelivered: Esc 送不进去
+// （TUI 已不在 / 没带原生会话 id 无从投递）时，终端里的回合还在跑——必须回带
+// error_code 的 ai.error，而不是旧的「stopped」谎报（2026-12-14 真机）。
+func TestStopUnregisteredSessionInterruptFailsReportsNotDelivered(t *testing.T) {
 	t.Run("dead pid", func(t *testing.T) {
 		const sid = "stop-external-dead"
 		_ = externalInterruptFixture(t, sid, deadPidRecord(t, sid))
@@ -373,11 +362,13 @@ func TestStopUnregisteredSessionInterruptFailsReportsStopped(t *testing.T) {
 		}, writeJSON)
 
 		assert.Zero(t, lastStubbedPid(lastPid))
-		statuses := statusReplies(t, mu, events)
-		require.Len(t, statuses, 1)
-		assert.Equal(t, "stopped", statuses[0]["status"])
+		assert.Empty(t, statusReplies(t, mu, events), "未送达不得回 stopped/stopping")
+		errs := findAIEvents(mu, events, "ai.error")
+		require.Len(t, errs, 1)
+		assert.Equal(t, "cloud-session", errs[0]["session_id"])
+		assert.Equal(t, tuiStopUnsupportedErrCode, errs[0]["error_code"])
 	})
-	t.Run("no source_session_id keeps legacy reply", func(t *testing.T) {
+	t.Run("no source_session_id cannot deliver", func(t *testing.T) {
 		const sid = "stop-external-nosource"
 		_ = externalInterruptFixture(t, sid, livePidRecord(t, sid, `"status":"busy"`))
 		lastPid := stubExternalInterrupt(t, nil)
@@ -388,9 +379,10 @@ func TestStopUnregisteredSessionInterruptFailsReportsStopped(t *testing.T) {
 		m.stop(map[string]interface{}{"session_id": "cloud-session"}, writeJSON)
 
 		assert.Zero(t, lastStubbedPid(lastPid))
-		statuses := statusReplies(t, mu, events)
-		require.Len(t, statuses, 1)
-		assert.Equal(t, "stopped", statuses[0]["status"])
+		assert.Empty(t, statusReplies(t, mu, events))
+		errs := findAIEvents(mu, events, "ai.error")
+		require.Len(t, errs, 1)
+		assert.Equal(t, tuiStopUnsupportedErrCode, errs[0]["error_code"])
 	})
 }
 
@@ -418,6 +410,31 @@ func TestStopRegisteredIdleSessionAttemptsExternalInterrupt(t *testing.T) {
 	statuses := statusReplies(t, mu, events)
 	require.Len(t, statuses, 1)
 	assert.Equal(t, "stopping", statuses[0]["status"])
+}
+
+// 已登记但空闲的会话：Esc 没送进去（终端不在 tmux 里）→ 不得回「stopping」——
+// 终端里的回合还在跑，回 stopping 就是对用户撒谎。
+func TestStopRegisteredIdleSessionEscapeNotDeliveredReportsNotDelivered(t *testing.T) {
+	const sid = "stop-registered-idle-nodeliver"
+	_ = externalInterruptFixture(t, sid, livePidRecord(t, sid, `"status":"busy","entrypoint":"cli"`))
+	stubExternalInterrupt(t, errors.New("no tmux pane owns tty /dev/pts/2"))
+
+	m := newAgentAIManager()
+	m.mu.Lock()
+	m.sessions["reg-session"] = &agentAISession{id: "reg-session", resumeSessionID: sid}
+	m.mu.Unlock()
+	mu, events, writeJSON := captureAIWriter(t)
+
+	m.stop(map[string]interface{}{
+		"session_id":        "reg-session",
+		"source_session_id": sid,
+	}, writeJSON)
+
+	assert.Empty(t, statusReplies(t, mu, events), "未送达不得回 stopping")
+	errs := findAIEvents(mu, events, "ai.error")
+	require.Len(t, errs, 1)
+	assert.Equal(t, "reg-session", errs[0]["session_id"])
+	assert.Equal(t, tuiStopUnsupportedErrCode, errs[0]["error_code"])
 }
 
 // TestStopRegisteredRunningSessionKeepsLocalCancel: an agent-spawned active
