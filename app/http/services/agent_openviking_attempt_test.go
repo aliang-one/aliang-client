@@ -217,6 +217,9 @@ func TestOpenVikingAttemptSupersededWhenOpenVikingConfigChanged(t *testing.T) {
 		setOpenVikingGlobal(t, &config.OpenVikingConfig{Enabled: boolPtr(true), Mode: "byo", APIKey: "x", Endpoint: "https://changed.example/mcp"})
 	}
 	out := openVikingAttempt(home, h.deps, false)
+	if h.fetchCount() != 1 {
+		t.Fatalf("第一段必须进入 fetchCredential: %d", h.fetchCount())
+	}
 	if !out.Superseded {
 		t.Fatalf("配置段已变必须判被取代: %+v", out)
 	}
@@ -230,8 +233,10 @@ func TestOpenVikingAttemptSupersededWhenOpenVikingConfigChanged(t *testing.T) {
 		t.Fatalf("被取代的尝试不打日志: %v %v", h.infos, h.warns)
 	}
 
-	// 无关段变化:同一段 OpenViking 配置换了个 Config 指针 + 记忆开关翻转
+	// 无关段变化:先切回托管态保证走 fetchCredential,在准备期间换 Config 指针 + 翻转记忆开关
+	setOpenVikingManaged(t)
 	h2 := newOpenVikingHarness(home)
+	swapped := false
 	h2.onFetch = func() {
 		old := config.GetGlobalConfig()
 		next := *old
@@ -240,11 +245,76 @@ func TestOpenVikingAttemptSupersededWhenOpenVikingConfigChanged(t *testing.T) {
 			AgentCore:  &config.AgentCoreTuningConfig{MemoryEnabled: boolPtr(false)},
 		}
 		config.SetGlobalConfig(&next)
+		swapped = true
 	}
 	out = openVikingAttempt(home, h2.deps, false)
+	if h2.fetchCount() != 1 || !swapped {
+		t.Fatalf("第二段必须真实触发 fetchCredential 与无关段换指针: fetches=%d swapped=%v", h2.fetchCount(), swapped)
+	}
 	if out.Superseded || out.Result != openVikingResultOK {
 		t.Fatalf("无关配置段的变化不算被取代: %+v", out)
 	}
+}
+
+// 慢网回归:fetchCredential 阻塞期间用户切换配置(关闭或改 BYO)并 apply 成功,
+// 随后旧尝试 fetchErr 非空返回 → 必须判 Superseded,不得覆写已有记录或递增序号。
+func TestOpenVikingAttemptPrepareErrorSupersededDoesNotPolluteRecord(t *testing.T) {
+	t.Run("切为关闭并完成清理后过期失败不污染已关闭记录", func(t *testing.T) {
+		openVikingIsolated(t)
+		home := t.TempDir()
+		setOpenVikingManaged(t)
+		h := newOpenVikingHarness(home)
+		h.fetchErr = errors.New("credential timeout")
+		h.onFetch = func() {
+			setOpenVikingGlobal(t, &config.OpenVikingConfig{Enabled: boolPtr(false)})
+			offOut := openVikingAttempt(home, openVikingDefaultDeps(), false)
+			if offOut.Result != openVikingResultOff {
+				t.Fatalf("前置:切换关闭并清理必须 off: %+v", offOut)
+			}
+		}
+		out := openVikingAttempt(home, h.deps, false)
+		if !out.Superseded {
+			t.Fatalf("准备期间配置已变且 fetchErr 非空必须判被取代: %+v", out)
+		}
+		if openVikingAttemptSeq.Load() != 1 {
+			t.Fatalf("被取代的准备失败不得递增序号: got %d", openVikingAttemptSeq.Load())
+		}
+		rec := openVikingRecordLoad()
+		if rec.result != openVikingResultOff || rec.lastError != "" || rec.byoSurface != "" {
+			t.Fatalf("被取代的准备失败不得污染已关闭记录: %+v", rec)
+		}
+		st := openVikingBuildStatus(home)
+		if st.Enabled || st.LastError != "" || st.WiringState != openVikingWiringOff {
+			t.Fatalf("已关闭卡片不得被过期错误染红: %+v", st)
+		}
+	})
+
+	t.Run("切为卡片自带并完成接线后过期失败不清空 byo_surface", func(t *testing.T) {
+		openVikingIsolated(t)
+		home := t.TempDir()
+		writeOpenVikingClaudeRaw(t, home, `{"mcpServers":{"openviking":{"type":"http","url":"https://mine.example/mcp","headers":{"Authorization":"Bearer mine"}}}}`)
+		setOpenVikingManaged(t)
+		h := newOpenVikingHarness(home)
+		h.fetchErr = errors.New("credential timeout")
+		h.onFetch = func() {
+			setOpenVikingCard(t, "https://card.example/mcp", "ck")
+			byoOut := openVikingAttempt(home, openVikingDefaultDeps(), false)
+			if byoOut.Result != openVikingResultOK || byoOut.ByoSurface != openVikingBYOClaude {
+				t.Fatalf("前置:卡片自带接线必须 ok 且带 claude 提示: %+v", byoOut)
+			}
+		}
+		out := openVikingAttempt(home, h.deps, false)
+		if !out.Superseded {
+			t.Fatalf("准备期间配置已变且 fetchErr 非空必须判被取代: %+v", out)
+		}
+		if openVikingAttemptSeq.Load() != 1 {
+			t.Fatalf("被取代的准备失败不得递增序号: got %d", openVikingAttemptSeq.Load())
+		}
+		rec := openVikingRecordLoad()
+		if rec.result != openVikingResultOK || rec.byoSurface != openVikingBYOClaude || rec.lastError != "" {
+			t.Fatalf("被取代的准备失败不得覆写卡片自带态记录: %+v", rec)
+		}
+	})
 }
 
 // 两个凭据来源都为空时不发请求直接失败;agent 家目录不可得同样记失败。
@@ -481,6 +551,18 @@ func TestOpenVikingFingerprintFirstCreateAndRotation(t *testing.T) {
 	}
 	if reg.ClaudeKeySha256 != openVikingSHA256Hex("Bearer k2") {
 		t.Fatalf("claude 写成功后指纹必须推进: %s", reg.ClaudeKeySha256)
+	}
+	// 稳态幂等:指纹已等于期望值时不再触发第二次 advanceFingerprint 读写
+	advanceCalls := 0
+	h.deps.advanceFingerprintFn = func(regPath, fp string) error {
+		advanceCalls++
+		return openVikingAdvanceFingerprint(regPath, fp)
+	}
+	if out := openVikingAttempt(home, h.deps, false); out.Result != openVikingResultOK {
+		t.Fatalf("稳态重试必须 ok: %+v", out)
+	}
+	if advanceCalls != 0 {
+		t.Fatalf("稳态指纹已对齐时不得重复调用 advanceFingerprint: %d", advanceCalls)
 	}
 }
 
@@ -795,6 +877,81 @@ func TestOpenVikingRestoresDisabledRegistryEntryWithWarn(t *testing.T) {
 	}
 }
 
+// spec §5.5 两台手工接线 Windows 设备形态:注册表无归属标记但指向平台入口,
+// 且与 ~/.claude.json 持有同一把手工 key → 三处改写为平台托管 key、推进指纹并打
+// 「已接管手工条目」Info。
+func TestOpenVikingManagedAdoptsLegacySharedManualKeyWithInfo(t *testing.T) {
+	openVikingIsolated(t)
+	home := t.TempDir()
+	writeOpenVikingClaudeRaw(t, home, `{"mcpServers":{"openviking":{"type":"http","url":"https://minted.example/mcp","headers":{"Authorization":"Bearer manual-shared"}}}}`)
+	if err := upsertAliangMCPServerForTest(home, openVikingManagedServerName, aliangMCPServerEntry{
+		Type: "http", URL: "https://minted.example/mcp",
+		Headers: map[string]string{"Authorization": "Bearer manual-shared"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setOpenVikingManaged(t)
+	h := newOpenVikingHarness(home)
+	out := openVikingAttempt(home, h.deps, false)
+	if out.Result != openVikingResultOK || out.ByoSurface != "" {
+		t.Fatalf("手工同 key 存量设备应 ok 且无 BYO 提示: %+v", out)
+	}
+	reg := openVikingRegEntry(t, home)
+	if reg == nil || reg.ManagedBy != openVikingManagedBy || openVikingRegBearer(reg) != "Bearer k1" {
+		t.Fatalf("注册表必须改写为托管 key 并补归属标记: %+v", reg)
+	}
+	if got := openVikingClaudeBearerOf(t, home); got != "Bearer k1" {
+		t.Fatalf("claude 条目必须一并改写为托管 key: %q", got)
+	}
+	if reg.ClaudeKeySha256 != openVikingSHA256Hex("Bearer k1") {
+		t.Fatalf("改写后指纹必须推进: %s", reg.ClaudeKeySha256)
+	}
+	if !h.infoContaining("已接管手工条目") {
+		t.Fatalf("接管手工同 key 条目必须打 Info 留痕: %v", h.infos)
+	}
+}
+
+// 凭据端点返回的 api_key / endpoint 带首尾空白时须统一 TrimSpace,确保注册表、
+// claude.json 与指纹 ② 哈希完全一致(跨 key 轮换 + claude 写失败仍能认出)。
+func TestOpenVikingManagedTrimsCredentialWhitespace(t *testing.T) {
+	openVikingIsolated(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"endpoint":"  https://ov-trimmed.example/mcp \n","api_key":"  sk-trimmed \n"}`))
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	setOpenVikingManagedWithAgentServer(t, srv.URL)
+	h := newOpenVikingHarness(home)
+	h.deps.fetchCredential = fetchOpenVikingCredential
+	if out := openVikingAttempt(home, h.deps, false); out.Result != openVikingResultOK {
+		t.Fatalf("首次接线必须 ok: %+v", out)
+	}
+	reg := openVikingRegEntry(t, home)
+	if reg == nil || reg.URL != "https://ov-trimmed.example/mcp" || openVikingRegBearer(reg) != "Bearer sk-trimmed" {
+		t.Fatalf("endpoint 与 api_key 必须已 trim: %+v", reg)
+	}
+	if reg.ClaudeKeySha256 != openVikingSHA256Hex("Bearer sk-trimmed") {
+		t.Fatalf("指纹必须与 trim 后的 Bearer 哈希一致: %s", reg.ClaudeKeySha256)
+	}
+	// 随后换新 key 且 claude 写失败一次,再恢复:② 路指纹必须仍能认出 claude 条目
+	h2 := newOpenVikingHarness(home)
+	h2.endpoint = "  https://ov-trimmed.example/mcp  "
+	h2.key = "  sk-next  "
+	h2.deps.writeClaudeEntryFn = func(string, map[string]interface{}) error { return errors.New("disk full") }
+	if out := openVikingAttempt(home, h2.deps, false); out.Result != openVikingResultPartial {
+		t.Fatalf("claude 写失败必须 partial: %+v", out)
+	}
+	h2.deps.writeClaudeEntryFn = nil
+	if out := openVikingAttempt(home, h2.deps, false); out.Result != openVikingResultOK {
+		t.Fatalf("恢复后 ② 路指纹必须认出并改写 claude: %+v", out)
+	}
+	if got := openVikingClaudeBearerOf(t, home); got != "Bearer sk-next" {
+		t.Fatalf("claude 必须改写为 trim 后的新 key: %q", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 所有权(卡片自带态)
 // ---------------------------------------------------------------------------
@@ -1070,5 +1227,51 @@ func TestOpenVikingCleanupClearsBYOAndReportsErrors(t *testing.T) {
 	rec = openVikingRecordLoad()
 	if rec.lastError != "" || rec.byoSurface != "" || rec.result != openVikingResultOff {
 		t.Fatalf("清理成功后 last_error 与 byo_surface 必须清空: %+v", rec)
+	}
+}
+
+// 损坏的 mcp.json 触发关闭清理:必须返回失败,且不得调用 codex 同步误删
+// ~/.codex/config.toml 中用户其它 [mcp_servers.aliang-mcp-*] 托管块;同时 claude
+// 保留日志须如实说明注册表不可读,不误报「非本平台写入」。
+func TestOpenVikingCleanupCorruptRegistryKeepsOtherCodexBlocks(t *testing.T) {
+	openVikingIsolated(t)
+	home := t.TempDir()
+	codexBefore := strings.Join([]string{
+		"[mcp_servers.user_own]",
+		`command = "npx"`,
+		"",
+		"[mcp_servers.aliang-mcp-other]",
+		`command = "my-mcp"`,
+		"",
+		"[mcp_servers.aliang-mcp-openviking]",
+		`url = "https://minted.example/mcp"`,
+		"",
+	}, "\n")
+	writeCodexConfigRaw(t, home, codexBefore)
+	claudeBefore := `{"mcpServers":{"openviking":{"type":"http","url":"https://minted.example/mcp","headers":{"Authorization":"Bearer k1"}}}}`
+	writeOpenVikingClaudeRaw(t, home, claudeBefore)
+	writeRegistryFile(t, home, `{"version":1,"servers":{broken`)
+
+	setOpenVikingGlobal(t, &config.OpenVikingConfig{Enabled: boolPtr(false)})
+	h := newOpenVikingHarness(home)
+	out := openVikingAttempt(home, h.deps, false)
+	if out.Result != openVikingResultFailed || !strings.Contains(out.Err, "清理未完成") || !strings.Contains(out.Err, "读取 MCP 注册表失败") {
+		t.Fatalf("损坏 mcp.json 清理必须 failed 并报读注册表失败: %+v", out)
+	}
+	codexAfter, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(codexAfter) != codexBefore {
+		t.Fatalf("注册表不可读时不得同步并误删其它 codex 托管块:\nwant=%s\ngot=%s", codexBefore, string(codexAfter))
+	}
+	if got := readOpenVikingClaudeRaw(t, home); got != claudeBefore {
+		t.Fatalf("注册表不可读时 claude 条目必须原样保留:\nwant=%s\ngot=%s", claudeBefore, got)
+	}
+	if !h.warnContaining("注册表不可读") {
+		t.Fatalf("注册表不可读时 claude 保留日志须如实说明原因: %v", h.warns)
+	}
+	if h.warnContaining("非本平台写入") {
+		t.Fatalf("注册表不可读时不得误报非本平台写入: %v", h.warns)
 	}
 }

@@ -104,7 +104,7 @@ func TestOpenVikingExplicitlyDisabledCreatesNothing(t *testing.T) {
 	}
 }
 
-// 显式关 + 外来 claude 条目(不带 Authorization 头)→ 保留不劫持。
+// 显式关 + 外来 claude 条目 → 保留不劫持。
 func TestOpenVikingDisabledKeepsForeignClaudeEntry(t *testing.T) {
 	openVikingIsolated(t)
 	home := t.TempDir()
@@ -316,8 +316,10 @@ func TestOpenVikingManagedSkipsWhenEndpointUnset(t *testing.T) {
 func TestOpenVikingManagedMintsViaCredentialEndpoint(t *testing.T) {
 	openVikingIsolated(t)
 	var gotAuth atomic.Value
+	var gotDeviceID atomic.Value
 	credSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth.Store(r.Header.Get("Authorization"))
+		gotDeviceID.Store(r.Header.Get("X-Aliang-Device-ID"))
 		if r.Method != http.MethodPost || r.URL.Path != "/api/agent/openviking/credential" {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -348,9 +350,12 @@ func TestOpenVikingManagedMintsViaCredentialEndpoint(t *testing.T) {
 	if !strings.Contains(string(raw), "sk-ov-minted") {
 		t.Fatalf("注册表应持有签发 key: %s", raw)
 	}
-	// 设备 JWT 附带契约:注入的哑凭据原样成为 Bearer
+	// 设备 JWT 与设备 ID 附带契约:注入的哑凭据原样成为头值
 	if s, _ := gotAuth.Load().(string); s != "Bearer dummy-token" {
 		t.Fatalf("认证头必须来自注入的凭据来源: %q", s)
+	}
+	if s, _ := gotDeviceID.Load().(string); s != "dev-test" {
+		t.Fatalf("设备身份头必须来自注入的 deviceID 来源: %q", s)
 	}
 }
 

@@ -161,17 +161,19 @@ type openVikingPrepared struct {
 // apply 入口可带(boot、登录路径永不带)。
 func openVikingAttempt(home string, d openVikingWiringDeps, takeOver bool) openVikingAttemptOutcome {
 	p, err := openVikingPrepare(home, d)
-	if err != nil {
-		out := openVikingAttemptOutcome{Result: openVikingResultFailed, Err: err.Error()}
-		openVikingRecordAttempt(openVikingResultFailed, "", out.Err, d.now())
-		return out
-	}
 	// 注册表写 API 同款互斥:落盘段是注册表的第三个写入口(HTTP PUT/DELETE/本
 	// 接线),读-改-写重叠会丢更新(原子写只防撕裂不防丢失)。credential 调用已在锁外。
+	// 准备失败也在持锁后复核配置快照:慢网下 fetchCredential 超时期间用户若已切
+	// 换配置(如关闭或改 BYO)并 apply 成功,过期的准备失败属于被取代,不得覆写新记录。
 	aliangMCPRegistryMu.Lock()
 	defer aliangMCPRegistryMu.Unlock()
 	if !openVikingConfigUnchanged(p.snapshot) {
 		return openVikingAttemptOutcome{Superseded: true}
+	}
+	if err != nil {
+		out := openVikingAttemptOutcome{Result: openVikingResultFailed, Err: err.Error()}
+		openVikingRecordAttempt(openVikingResultFailed, "", out.Err, d.now())
+		return out
 	}
 	if p.enabled {
 		// 目标端点=最近一次成功拿到的端点(spec §3):wiring_state 的对齐判定要用。
@@ -217,8 +219,14 @@ func openVikingPrepare(home string, d openVikingWiringDeps) (openVikingPrepared,
 		if err != nil {
 			return p, fmt.Errorf("managed 铸 key 未就绪:%w", err)
 		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return p, errors.New("managed 铸 key 未就绪:credential endpoint returned empty api_key")
+		}
 		p.apiKey = key
-		p.endpoint = endpoint
+		if ep := strings.TrimSpace(endpoint); ep != "" {
+			p.endpoint = ep
+		}
 	}
 	return p, nil
 }
@@ -256,7 +264,7 @@ func openVikingConfigEqual(a, b *config.OpenVikingConfig) bool {
 		if ov == nil {
 			return config.OpenVikingConfig{}
 		}
-		return *deepCopyOpenVikingConfig(ov)
+		return *ov
 	}
 	x, y := norm(a), norm(b)
 	x.Enabled, y.Enabled = nil, nil
@@ -297,7 +305,10 @@ func openVikingCommit(home string, d openVikingWiringDeps, p openVikingPrepared,
 		claude: claude, claudeReadErr: claudeErr, desired: desired,
 	})
 	if plan.failed != "" {
-		return failed(plan.failed + ": " + claudeErr.Error())
+		if claudeErr != nil {
+			return failed(plan.failed + ": " + claudeErr.Error())
+		}
+		return failed(plan.failed)
 	}
 	if plan.byoSurface == openVikingBYORegistry {
 		d.info(fmt.Sprintf("openviking: 检测到注册表自带条目(url=%s),平台未接管;可在 OpenViking 卡接管", strings.TrimSpace(reg.URL)))
@@ -331,9 +342,11 @@ func openVikingCommit(home string, d openVikingWiringDeps, p openVikingPrepared,
 	} else if plan.writeClaude {
 		if err := d.writeClaude(claudePath, desired); err != nil {
 			partial = append(partial, "claude 条目写入失败("+err.Error()+")")
-		} else if err := d.advanceFingerprint(regPath, openVikingSHA256Hex("Bearer "+p.apiKey)); err != nil {
-			// 指纹未推进:不回滚 claude,codex 照常同步;下一次尝试 ① 成立时补正后转 ok。
-			partial = append(partial, "注册表指纹推进失败("+err.Error()+")")
+		} else if desiredFP := openVikingSHA256Hex("Bearer " + p.apiKey); entry.ClaudeKeySha256 != desiredFP {
+			if err := d.advanceFingerprint(regPath, desiredFP); err != nil {
+				// 指纹未推进:不回滚 claude,codex 照常同步;下一次尝试 ① 成立时补正后转 ok。
+				partial = append(partial, "注册表指纹推进失败("+err.Error()+")")
+			}
 		}
 	}
 	if err := applyAliangMCPCodexSyncForTest(home); err != nil {
@@ -396,6 +409,12 @@ func openVikingAdvanceFingerprint(regPath, fingerprint string) error {
 // openVikingCleanup 未启用时的清理(spec §5.5 伪码)。先 claude 后注册表——判断
 // claude 归属时指纹还在;只删本平台的。任何一步出错都不中断后续步骤:已完成的
 // 清理步骤不回滚,重试按幂等清理补齐;返回第一个错误。
+// 已知边界:若 claude 条目读/删临时失败(例如文件锁),本函数仍继续删除本平台的
+// 注册表条目与 codex 托管块以优先解除工具面接线;此时注册表上的归属证据
+// (bearer/指纹)随之移除,后续重试会保守保留 claude 条目并 Warn(同 spec §5.5
+// 「注册表缺失」局限)。
+// 例外:注册表读取或删除失败时跳过 codex 块同步,以免 aliangMCPEnabledEntries 退回
+// 空集误删 ~/.codex/config.toml 里用户其它的 aliang-mcp-* 托管块。
 func openVikingCleanup(home string, d openVikingWiringDeps) error {
 	regPath := d.registryPath(home)
 	claudePath := d.claudePath(home)
@@ -406,15 +425,17 @@ func openVikingCleanup(home string, d openVikingWiringDeps) error {
 		}
 	}
 
-	reg, _, err := aliangMCPRawEntryAt(regPath, openVikingManagedServerName)
-	if err != nil {
-		note(fmt.Errorf("读取 MCP 注册表失败: %w", err))
+	reg, _, regErr := aliangMCPRawEntryAt(regPath, openVikingManagedServerName)
+	if regErr != nil {
+		note(fmt.Errorf("读取 MCP 注册表失败: %w", regErr))
 	}
 	target := openVikingTargetEndpoint(config.GetGlobalConfig(), openVikingRecordLoad().lastEndpoint)
 	claude, claudeErr := readOpenVikingClaudeEntryAt(claudePath)
 	switch {
 	case claudeErr != nil:
 		note(fmt.Errorf("读取 claude 条目失败,已保留: %w", claudeErr))
+	case claude != nil && regErr != nil:
+		d.warn("openviking: 注册表不可读,无法判定 ~/.claude.json 的 openviking 条目归属,已保留")
 	case claude != nil:
 		if openVikingClaudeOwnedForCleanup(claude, reg, target) {
 			if _, err := removeOpenVikingClaudeEntryAt(claudePath); err != nil {
@@ -428,9 +449,11 @@ func openVikingCleanup(home string, d openVikingWiringDeps) error {
 			d.warn("openviking: ~/.claude.json 的 openviking 条目非本平台写入,已保留")
 		}
 	}
+	var regDelErr error
 	if reg != nil {
 		if openVikingRegistryEntryOurs(reg, target) {
 			if _, err := deleteAliangMCPServerAt(regPath, openVikingManagedServerName); err != nil {
+				regDelErr = err
 				note(fmt.Errorf("移除注册表条目失败: %w", err))
 			} else {
 				d.info("openviking: 已移除本平台接线的注册表条目(未启用)")
@@ -439,9 +462,12 @@ func openVikingCleanup(home string, d openVikingWiringDeps) error {
 			d.warn("openviking: 注册表中的 openviking 条目非平台接线,已保留")
 		}
 	}
-	// codex 块重算(幂等)
-	if err := applyAliangMCPCodexSyncForTest(home); err != nil {
-		note(fmt.Errorf("codex 块同步失败: %w", err))
+	// codex 块重算(幂等):仅在注册表可读且删除未出错时同步;mcp.json 不存在时
+	// regErr == nil,仍照常摘除遗留的托管块。
+	if regErr == nil && regDelErr == nil {
+		if err := applyAliangMCPCodexSyncForTest(home); err != nil {
+			note(fmt.Errorf("codex 块同步失败: %w", err))
+		}
 	}
 	return firstErr
 }
@@ -652,10 +678,11 @@ func fetchOpenVikingCredential(cfg *config.Config, authHeader, deviceID string) 
 		Endpoint string `json:"endpoint"`
 		APIKey   string `json:"api_key"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body); err != nil {
 		return "", "", fmt.Errorf("decode credential response: %w", err)
 	}
-	if strings.TrimSpace(body.APIKey) == "" {
+	apiKey = strings.TrimSpace(body.APIKey)
+	if apiKey == "" {
 		return "", "", fmt.Errorf("credential endpoint returned empty api_key")
 	}
 	if ep := strings.TrimSpace(body.Endpoint); ep != "" {
@@ -663,7 +690,7 @@ func fetchOpenVikingCredential(cfg *config.Config, authHeader, deviceID string) 
 	} else {
 		endpoint = cfg.EffectiveOpenVikingEndpoint()
 	}
-	return body.APIKey, endpoint, nil
+	return apiKey, endpoint, nil
 }
 
 // ---------------------------------------------------------------------------
