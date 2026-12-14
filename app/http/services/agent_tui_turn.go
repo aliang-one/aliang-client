@@ -686,6 +686,7 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	// 看着像命令已在跑），没有任何「卡在终端等你」的信号。边沿触发：进入 waiting
 	// 发一次 notice；离开（已处理）复位，同一回合的第二次等待再发一次。
 	waitingAnnounced := false
+	waitingSeq := 0
 	waitingCheckAt := time.Time{} // 零值：首轮立即读一次
 	offset := echoEnd
 	ceiling := time.After(tuiTurnCeiling)
@@ -789,15 +790,25 @@ tail:
 		if time.Since(waitingCheckAt) >= tuiWaitingCheckInterval {
 			waitingCheckAt = time.Now()
 			rec, live := liveClaudeTUIRecord(plan.Home, plan.NativeSessionID)
-			waiting := live && strings.EqualFold(strings.TrimSpace(rec.Status), "waiting")
-			if waiting && !waitingAnnounced {
-				waitingAnnounced = true
-				_ = write(map[string]any{
-					"type": models.AgentEventAIRunNotice, "session_id": session.id,
-					"message_id": assistantMsgID, "code": tuiWaitingInTerminalNoticeCode,
-				})
-			} else if !waiting {
-				waitingAnnounced = false
+			// 读不出来（记录正被 CC 重写 / 进程已不在）= 这一轮没有新事实，保持
+			// 上一轮的等待状态：当作「没在等」会在下一次读到 waiting 时重复发
+			// notice（用户看到两条一样的提示）。
+			if live {
+				waiting := strings.EqualFold(strings.TrimSpace(rec.Status), "waiting")
+				if waiting && !waitingAnnounced {
+					waitingAnnounced = true
+					// 幂等键用「回合 id + 等待序号」而不是回合 message_id：发起端按
+					// (会话, code, message_id) 去重——带回合 id 的话同一回合的第二次
+					// 等待会被第一条吞掉。同一次等待的重放（断线补投）仍同键去重。
+					waitingSeq++
+					_ = write(map[string]any{
+						"type": models.AgentEventAIRunNotice, "session_id": session.id,
+						"message_id": fmt.Sprintf("%s#waiting-%d", assistantMsgID, waitingSeq),
+						"code":       tuiWaitingInTerminalNoticeCode,
+					})
+				} else if !waiting {
+					waitingAnnounced = false
+				}
 			}
 		}
 		// 回合进行中轮询 pid 记录，捕捉 busy→idle 转变（②的信号源）。busy 一旦
@@ -822,7 +833,13 @@ tail:
 		if quiet >= tuiTurnQuietRounds {
 			rec, live := liveClaudeTUIRecord(plan.Home, plan.NativeSessionID)
 			if !live {
-				if sawUserEcho {
+				// 「记录读不到」≠「TUI 没了」。pid 记录是 CC 反复重写的 JSON，
+				// 读侧对半截 / 解析失败的行按「不存在」处理——恰好打在写入中间态
+				// 时 live=false，旧逻辑直接当 TUI 消失、凭「见过回显」判回合结束并
+				// 发 ai.done，而终端里的回合还在跑（2026-12-14 压测 7.5% 复现）。
+				// 进程还活着 = 只是这一轮没读出来，保持现状下一轮重读；进程确实
+				// 没了才算 TUI 消失。
+				if sawUserEcho && !isPidAlive(plan.PID) {
 					break tail
 				}
 			} else if strings.EqualFold(strings.TrimSpace(rec.Status), "idle") {
