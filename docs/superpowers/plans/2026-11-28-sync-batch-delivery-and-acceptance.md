@@ -2528,3 +2528,45 @@ S–M。alianggate `2efa6101` / `f16878a7` / `67eb0ad6` / `7f69a5be` / `e08aacff
 **SYNC-12 状态**:回显延迟 ✓(≤1.0s,n=4 样本不足);停止 ✓(tmux 内 1 秒内终态、
 TUI 保持打开、终态与实际一致);终端等待提示 ✓(`tui_waiting_in_terminal`,plan
 确认框场景验过);裸终端远程中断 ✗(如实上报,不支持)。**快赢 #1 ✓**。
+
+### 9.61 SYNC-02 上屏时序——`ai_client_render_timings` 自上线起 0 行:六处断链逐段查清（2026-12-15）
+
+P1,S–M。alianggate `80854b7d` / `33c44086` / `7ba25a37`,222.1 **v1.1.267-local**;
+PhoneServer `da44d63` + `ede4a45`,线上镜像 `aliang-20261214-timing-da44d63` = **v1.0.119**。
+
+§9.6 的验收表里那行「`ai_client_render_timings` **0 行**——上报没触发或写入失败,
+**要查**」从 12-03 挂到现在。SYNC-02 的验收(手机/网页分别统计首段、后续文字从产出
+到可见的 P95 ≤ 500ms)因此**从来没有数据可统计**,§9.58 做的展示端视图在网页那栏
+也永远是「样本不足」。本次逐段实测查清:**六处断链,全部是静默失败**。
+
+| # | 断点 | 现象 | 修 |
+|---|---|---|---|
+| 1 | 网页 DOM 侧的门漏改 | 收帧侧早已「默认开启、显式 false 才关」,`ChatMarkdown.enhance()` 仍是 `=== true` 才开 | 与收帧侧同口径(`80854b7d`) |
+| 2 | 首段样本登记后永不被消费 | **对象身份不匹配**:登记侧是 `conv.messages` 里的原对象,确认侧 `props.timingMessage` 是 `ChatMessageList` 时间线归并 spread 出来的**副本**(`mergeTimeline` 的 `{ ...m }` 连套三层)——`WeakMap` 永远取不到 | 改全局单槽:同一时刻只有一个活跃回合,不需要按对象索引(`7ba25a37`) |
+| 3 | 时钟偏差致样本被丢 | 222.1 系统时钟比访问它的 Mac 慢约 71ms,「浏览器墙钟 − agent 墙钟」= **−71ms**,被 `latency<0` 整条丢弃 | 延迟口径改为「收到帧 → DOM 可见」,两端都取 `performance.now()`,与跨设备时钟无关(`7ba25a37`) |
+| 4 | agent 对 `client.timing` 零处理 | 网页聊天 socket 只连本机 agent,帧走到 `DispatchLocalAI` 的 `default` 被当不支持类型丢弃 | `forwardClientTiming` 透传:白名单字段 + 限长 160,遥测 best-effort(`33c44086`) |
+| 5 | 云端只在 mobile role 认这一帧 | agent role 直接当未知类型,还会落到尾部 `session_id` 通用转发被扇给手机(手机收到自己发出的帧类型的回声) | 提出共享 `recordClientRenderTimingFrame`,两个 handler 同一口径;agent role 在 session 路由与通用转发**之前**拦截,`client='web'`(`da44d63`) |
+| 6 | 外键要求会话行已落库 | `session_id REFERENCES ai_sessions(id)`,而打点在回合**进行中**到达、会话还在内存尚未被周期 flush——实测 `insert-threw=FOREIGN KEY constraint failed`,被 `try/catch` 吞掉。**手机端直连路径同样会撞上,这才是「连手机也是 0 行」的原因** | 写打点前先 `ensureAiSessionRow`:`INSERT…ON CONFLICT DO NOTHING`,只写 `ai_sessions` 上无列默认值的 5 个 NOT NULL 列(id/user_id/device_id/created_at/last_active_at,两侧 schema 逐列核对),绝不覆盖已有行;补父行单独兜错,失败降级为直接写(`da44d63`) |
+
+**排查方法(值得留档)**:第 2、3 处是靠「给 `chatTiming.js` 加临时探针 → 出包装机 →
+浏览器里开 `__CHAT_TIMING_DEBUG__` 抓日志」定位的。探针数据直接给出结论:
+`register isProxy=true / commit isProxy=false / hit=false`(33 条 `dom-commit` 全部
+`hasSample=false`),以及 `report { latency: -71 }`。中途有一次探针没插进源码(脚本
+被 `rm -f` 拦截、文件没落盘),差点据「`first-text-enter` 0 次」得出错误结论——
+**每次加探针后必须 grep 确认它真的进了 dist**。
+
+**真机验证(222.1 v1.1.267 + 云端 v1.0.119)**:浏览器探针抓到出站
+`client.timing` 两条/回合(首段 + 后续文字),`latency_ms` 2/1;库里两轮对话 4 行,
+`client=web`、`first_text` 与 `subsequent_text` 各 2 条,P50=1ms/P95=2ms(n=2,
+`insufficient_samples=true` 标记正确);admin 接口无凭据 403 admin_only(路由挂上
++闸生效)。**手机端 0 条**——RN 侧还没在新版 App 上测过,属未验证。
+
+**SYNC-02 状态**:数据链路 ✓(网页);P95 验收**仍无法判定**——n=2 远低于 20 的
+最小样本量,且手机端无数据。要出结论需真实使用累积(网页)或手机端出包实测。
+
+**未做**:§9.59 盘点时发现的渲染性能缺口(300K 字符单次渲染 854ms,其中 DOMPurify
+占 92%;叠加 800ms 分档间隔,「有新文字待显示 → 可见」最坏约 1.65s,超验收的 1 秒)。
+试过增量渲染,用 66 组合 + 2000 次随机模糊证伪了两版切分方案(列表合并/有序续编号/
+链接引用定义都会让分段结果 ≠ 整体渲染),**增量渲染的正确性依赖「markdown 无跨块
+向前引用」,这个前提不成立**;削弱消毒是安全红线。如实记为已知缺口,不带未证明
+等价的优化上线。
