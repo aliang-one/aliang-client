@@ -59,6 +59,14 @@ type aliangMCPServerEntry struct {
 	// IncludeTools/ExcludeTools 消费侧(agentcore)过滤名单;claude 载荷剥除。
 	IncludeTools []string `json:"include_tools,omitempty"`
 	ExcludeTools []string `json:"exclude_tools,omitempty"`
+	// ManagedBy 归属标记(OpenViking 批次 1 spec §5.5):本平台接线写入的条目带
+	// "openviking"。HTTP PUT 一律清零——用户经注册表页编辑即视为接管了该条目;
+	// 唯一设置入口是 OpenViking 接线。claude 载荷剥除(与 include/exclude 同处)。
+	ManagedBy string `json:"managed_by,omitempty"`
+	// ClaudeKeySha256 记录「本平台写进 ~/.claude.json 条目的 Authorization 头值」
+	// 的 SHA-256——跨重启成立的归属证据。HTTP PUT 忽略请求体里的值、保留既有
+	// 条目上的现值(用户改注册表条目不改变「本平台写过 claude 条目」这一事实)。
+	ClaudeKeySha256 string `json:"claude_key_sha256,omitempty"`
 }
 
 func (e aliangMCPServerEntry) enabled() bool { return e.Enabled == nil || *e.Enabled }
@@ -71,7 +79,12 @@ func aliangMCPRegistryPath(home string) string {
 // loadAliangMCPRegistryRoot 读注册表整文件为通用 map(UseNumber 保数字字面量,
 // 未知顶层键/未知 server 字段全量保留供往返)。文件缺失返回 existed=false。
 func loadAliangMCPRegistryRoot(home string) (root map[string]interface{}, existed bool, err error) {
-	path := aliangMCPRegistryPath(home)
+	return loadAliangMCPRegistryRootAt(aliangMCPRegistryPath(home))
+}
+
+// loadAliangMCPRegistryRootAt 路径直取形态:OpenViking 接线经注入的路径读写注册表
+// (spec §5.1「注册表与 claude 路径都做成可替换的注入点」),语义与 home 形态相同。
+func loadAliangMCPRegistryRootAt(path string) (root map[string]interface{}, existed bool, err error) {
 	raw, readErr := os.ReadFile(path)
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
@@ -245,6 +258,13 @@ func aliangMCPEntryToMap(e aliangMCPServerEntry) map[string]interface{} {
 	if norm := normalizeAgentCoreMCPToolList(e.ExcludeTools); len(norm) > 0 {
 		out["exclude_tools"] = norm
 	}
+	// 归属标记与指纹随条目往返(读侧靠它判 oursReg;PUT 路径已在入口定值)。
+	if e.ManagedBy != "" {
+		out["managed_by"] = e.ManagedBy
+	}
+	if e.ClaudeKeySha256 != "" {
+		out["claude_key_sha256"] = e.ClaudeKeySha256
+	}
 	if e.Enabled != nil {
 		out["enabled"] = *e.Enabled
 	}
@@ -254,7 +274,11 @@ func aliangMCPEntryToMap(e aliangMCPServerEntry) map[string]interface{} {
 // saveAliangMCPRegistryRoot 全量往返落盘:SetEscapeHTML(false)+缩进 2 +
 // tmp+rename 原子写 + 内容未变幂等跳写。目录不存在自动创建。
 func saveAliangMCPRegistryRoot(home string, root map[string]interface{}) error {
-	path := aliangMCPRegistryPath(home)
+	return saveAliangMCPRegistryRootAt(aliangMCPRegistryPath(home), root)
+}
+
+// saveAliangMCPRegistryRootAt 路径直取形态(同 loadAliangMCPRegistryRootAt)。
+func saveAliangMCPRegistryRootAt(path string, root map[string]interface{}) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -274,10 +298,15 @@ func saveAliangMCPRegistryRoot(home string, root map[string]interface{}) error {
 // upsertAliangMCPServerForTest 校验→全量往返→原子写(home 注入,测试与
 // service 层共用本体)。version 键缺失时补 1,已有值(含更高版本)原样保留。
 func upsertAliangMCPServerForTest(home, name string, entry aliangMCPServerEntry) error {
+	return upsertAliangMCPServerAt(aliangMCPRegistryPath(home), name, entry)
+}
+
+// upsertAliangMCPServerAt 路径直取形态(同 loadAliangMCPRegistryRootAt)。
+func upsertAliangMCPServerAt(path, name string, entry aliangMCPServerEntry) error {
 	if err := validateAliangMCPEntry(name, entry); err != nil {
 		return err
 	}
-	root, existed, err := loadAliangMCPRegistryRoot(home)
+	root, existed, err := loadAliangMCPRegistryRootAt(path)
 	if err != nil {
 		return err // 坏文件不静默覆盖,让用户先修
 	}
@@ -303,12 +332,17 @@ func upsertAliangMCPServerForTest(home, name string, entry aliangMCPServerEntry)
 		}
 	}
 	servers[name] = aliangMCPEntryToMap(entry)
-	return saveAliangMCPRegistryRoot(home, root)
+	return saveAliangMCPRegistryRootAt(path, root)
 }
 
 // deleteAliangMCPServerForTest 删条目;返回是否存在。
 func deleteAliangMCPServerForTest(home, name string) (bool, error) {
-	root, existed, err := loadAliangMCPRegistryRoot(home)
+	return deleteAliangMCPServerAt(aliangMCPRegistryPath(home), name)
+}
+
+// deleteAliangMCPServerAt 路径直取形态(同 loadAliangMCPRegistryRootAt)。
+func deleteAliangMCPServerAt(path, name string) (bool, error) {
+	root, existed, err := loadAliangMCPRegistryRootAt(path)
 	if err != nil || !existed {
 		return false, err
 	}
@@ -317,7 +351,33 @@ func deleteAliangMCPServerForTest(home, name string) (bool, error) {
 		return false, nil
 	}
 	delete(servers, name)
-	return true, saveAliangMCPRegistryRoot(home, root)
+	return true, saveAliangMCPRegistryRootAt(path, root)
+}
+
+// aliangMCPRawEntryAt 读一条原始注册表条目(含已停用的;不经只回启用条目的
+// aliangMCPEnabledEntries)。existed=false 表示条目不存在;文件缺失按不存在处理。
+// 类型不符的字段留零值、其余照收(json.Unmarshal 的 best-effort 语义)——归属判定
+// 只依赖 managed_by / url / headers / enabled,畸形字段不该让整条读不出。
+func aliangMCPRawEntryAt(path, name string) (entry *aliangMCPServerEntry, existed bool, err error) {
+	root, existed, err := loadAliangMCPRegistryRootAt(path)
+	if err != nil || !existed {
+		return nil, false, err
+	}
+	servers, _ := root["servers"].(map[string]interface{})
+	raw, ok := servers[name]
+	if !ok {
+		return nil, false, nil
+	}
+	if raw == nil {
+		return &aliangMCPServerEntry{}, true, nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("serialize entry %s: %w", name, err)
+	}
+	var e aliangMCPServerEntry
+	_ = json.Unmarshal(b, &e)
+	return &e, true, nil
 }
 
 // aliangMCPEnabledEntries 读通道强类型视图:启用且形态合法的条目
@@ -594,6 +654,10 @@ type AliangMCPServerRequest struct {
 	// 与 aliangMCPServerEntry 同名同型同序(结构体转换护栏见下)。
 	IncludeTools []string `json:"include_tools"`
 	ExcludeTools []string `json:"exclude_tools"`
+	// ManagedBy/ClaudeKeySha256 仅为结构体转换而存在(spec §5.5):PUT 入口不信任
+	// 客户端传来的值——前者清零、后者换成既有条目上的现值(UpsertAliangMCPServer)。
+	ManagedBy       string `json:"managed_by"`
+	ClaudeKeySha256 string `json:"claude_key_sha256"`
 }
 
 // entry 字段必须与 aliangMCPServerEntry 逐一同名同型同序,结构体转换才是合法
@@ -634,7 +698,11 @@ func (s *AgentService) AliangMCPRegistry() (map[string]interface{}, error) {
 	return root, nil
 }
 
-// UpsertAliangMCPServer PUT 语义:新增或整体替换。
+// UpsertAliangMCPServer PUT 语义:新增或整体替换。归属字段不信任客户端
+// (OpenViking 批次 1 spec §5.5):managed_by 一律清零——用户经注册表页编辑即
+// 视为接管了该条目(注册表页的编辑与启停都会把原始条目回传,不能靠表单丢
+// 字段);claude_key_sha256 保留既有条目上的现值——它记录的是「本平台写进
+// ~/.claude.json 的那把 key」这一事实,用户改注册表条目不改变这个事实。
 func (s *AgentService) UpsertAliangMCPServer(name string, req AliangMCPServerRequest) AliangMCPSyncResult {
 	aliangMCPRegistryMu.Lock()
 	defer aliangMCPRegistryMu.Unlock()
@@ -644,7 +712,17 @@ func (s *AgentService) UpsertAliangMCPServer(name string, req AliangMCPServerReq
 		res.RegistryErr = "agent home unavailable"
 		return res
 	}
-	if err := upsertAliangMCPServerForTest(home, name, req.entry()); err != nil {
+	entry := req.entry()
+	entry.ManagedBy = ""
+	if existing, ok, err := aliangMCPRawEntryAt(aliangMCPRegistryPath(home), name); err != nil {
+		res.RegistryErr = err.Error()
+		return res
+	} else if ok {
+		entry.ClaudeKeySha256 = existing.ClaudeKeySha256
+	} else {
+		entry.ClaudeKeySha256 = ""
+	}
+	if err := upsertAliangMCPServerForTest(home, name, entry); err != nil {
 		res.RegistryErr = err.Error()
 		return res
 	}

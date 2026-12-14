@@ -232,6 +232,10 @@ func claudeTierMCPArgs(policy agentAIClaudeRemotePolicy, projectPath string) ([]
 		}
 		delete(entry, "include_tools")
 		delete(entry, "exclude_tools")
+		// 归属标记与指纹是注册表的内部记账(OpenViking 批次 1 spec §5.5),同样
+		// 不进 claude 载荷——claude CLI 不认这两个键,带出去只是噪声。
+		delete(entry, "managed_by")
+		delete(entry, "claude_key_sha256")
 	}
 	payload, err := json.Marshal(map[string]interface{}{"mcpServers": merged})
 	if err != nil {
