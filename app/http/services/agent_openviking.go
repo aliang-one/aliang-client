@@ -328,35 +328,7 @@ func openVikingLooksOurs(cur interface{}) bool {
 	return url == config.OpenVikingDefaultEndpoint || url == ""
 }
 
-// OpenVikingStatus 仪表盘卡读点(spec §7.7):配置态+注册态+拨测态一次取齐。
-type OpenVikingStatus struct {
-	Enabled      bool   `json:"enabled"`
-	Mode         string `json:"mode"`
-	Endpoint     string `json:"endpoint"`
-	Registered   bool   `json:"registered"`
-	ProbeHealthy bool   `json:"probe_healthy"`
-	ProbeFails   int32  `json:"probe_fails"`
-	ByoDetected  bool   `json:"byo_detected"`
-}
-
-// OpenVikingStatus 组装卡读点(只读,不加锁;注册表读与写路径的容差同 peer 家族)。
-func (s *AgentService) OpenVikingStatus() OpenVikingStatus {
-	cfg := config.GetGlobalConfig()
-	st := OpenVikingStatus{
-		Enabled:      cfg.EffectiveOpenVikingEnabled(),
-		Mode:         cfg.EffectiveOpenVikingMode(),
-		Endpoint:     cfg.EffectiveOpenVikingEndpoint(),
-		ProbeHealthy: OpenVikingProbeHealthy(),
-		ProbeFails:   OpenVikingProbeConsecutiveFails(),
-		ByoDetected:  openVikingByoDetected.Load(),
-	}
-	for name, e := range aliangMCPEnabledEntries(mcpRegistryHome()) {
-		if name == openVikingManagedServerName && e.enabled() {
-			st.Registered = true
-		}
-	}
-	return st
-}
+// OpenVikingStatus 类型与组装本体见 agent_openviking_wiring_state.go(批次 1 spec §5.2)。
 
 // ApplyOpenVikingNow 显式 apply(spec §6 双通道之「显式 apply 端点」):开关切换
 // 后不必等下个 boot,保存即对齐三处。失败原因原样上抛(HTTP 层转 500 透出)。
