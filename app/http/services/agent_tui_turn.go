@@ -180,6 +180,7 @@ func classifyTranscriptLine(line []byte) transcriptLineKind {
 		UUID        string `json:"uuid"`
 		IsSidechain bool   `json:"isSidechain"`
 		IsMeta      bool   `json:"isMeta"`
+		TurnOrigin  string `json:"turnOrigin"`
 		Message     struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
@@ -190,7 +191,15 @@ func classifyTranscriptLine(line []byte) transcriptLineKind {
 	}
 	switch row.Type {
 	case "user":
-		if row.IsMeta || row.IsSidechain {
+		if row.IsSidechain {
+			return transcriptIgnore
+		}
+		// peer 注入的消息行：CC 2.1.286 把它标成 isMeta + turnOrigin=peer
+		// （2026-12-14 真机 transcript 实测）——只是不进 TUI 可见转录，不是本地
+		// 命令噪声，它就是本回合的回显。按 isMeta 一律忽略的后果：held 观测的
+		// 提前放行与起跑确认都认不出自己的回合——注入后固定等满 3s 窗口才放行
+		// （SYNC-12 点名的缺陷，真机 3.318s 才见首个输出），回显帧也发不出。
+		if row.IsMeta && !strings.EqualFold(strings.TrimSpace(row.TurnOrigin), "peer") {
 			return transcriptIgnore
 		}
 		// content 为字符串：按前缀过滤本地命令回显，其余算真实用户消息。
