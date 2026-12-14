@@ -197,6 +197,7 @@
 import { useI18n } from '../../i18n';
 import { showErrorDialog } from '../../composables/useErrorDialog';
 import { assistPrefix } from '../../services/assistPrefix';
+import { applyAgentMemorySettings } from '../../services/agentApi';
 
 // 与后端 agentCoreMemoryContentCap（services/agent_ai_agentcore_memory.go）
 // 同源：500 字符（Go 按 rune 计，前端 String.length 按 UTF-16 码元计，CJK
@@ -268,10 +269,11 @@ export default {
     error: { type: String, default: '' },
     successMessage: { type: String, default: '' },
   },
-  emits: ['save'],
+  emits: ['save', 'applied'],
   data() {
     return {
       memoryChoice: memoryChoiceFromConfig(this.config?.agentcore?.memory_enabled),
+      memoryApplying: false,
       projects: [],
       selectedProject: '',
       memories: [],
@@ -365,14 +367,36 @@ export default {
     },
     onSwitchChange() {
       const nextAgentcore = { ...(this.config?.agentcore || {}) };
+      // null = 「跟随默认」:不调 apply(持久层清不掉已落盘的显式值,此时改内存
+      // 会出现「本次运行开、重启后又关」的漂移)。
+      let memoryEnabled = null;
       if (this.memoryChoice === 'follow') {
         // 缺键不进 patch（归一层三态契约）；后端 deep-merge 对 null 跳过，
         // 已落盘显式值经 UI 无法清除——开关 hint 文案已如实声明。
         delete nextAgentcore.memory_enabled;
       } else {
-        nextAgentcore.memory_enabled = this.memoryChoice === 'on';
+        memoryEnabled = this.memoryChoice === 'on';
+        nextAgentcore.memory_enabled = memoryEnabled;
       }
       this.$emit('save', { ...(this.config || {}), agentcore: nextAgentcore });
+      if (memoryEnabled === null) return;
+      this.applyMemorySwitch(memoryEnabled);
+    },
+    // 「记忆」总开关的运行期 apply(OpenViking 批次 1 spec §5.3(b)):customer 配置
+    // 保存后只在 core 进程更新内存,而 OpenViking capture 在 runtime 进程——不把
+    // 开关同步过去,关「记忆」拦不住上传,要等 agent 重启才生效。端点经 core 代理
+    // 落到 runtime。失败走全局报错弹窗,不回滚已保存的配置;旧 runtime 返回 404
+    // 时同样只报错不阻断。成功后 emit applied,父页据此刷新 OpenViking 卡。
+    async applyMemorySwitch(memoryEnabled) {
+      this.memoryApplying = true;
+      try {
+        const data = await applyAgentMemorySettings({ memory_enabled: memoryEnabled });
+        this.$emit('applied', { memory_enabled_effective: !!(data && data.memory_enabled_effective) });
+      } catch (err) {
+        showErrorDialog(this.t('agent_memory_apply_failed', { error: (err instanceof Error && err.message) || String(err || '') }));
+      } finally {
+        this.memoryApplying = false;
+      }
     },
     openCreate() {
       this.form = { content: '' };

@@ -141,8 +141,39 @@ export async function getOpenVikingStatus() {
   return request('/api/agent/openviking/status', { method: 'GET' });
 }
 
-export async function applyOpenVikingNow() {
-  return request('/api/agent/openviking/apply', { method: 'POST' });
+// 显式 apply(批次 1 spec §5.3),payload 可选:
+//   - 不传:不带请求体,runtime 读自己的内存配置(「重试」;旧前端/混版兼容);
+//   - { openviking: {...} }:载荷即真相,runtime 同步进内存后接线(保存);
+//   - { take_over: true }:跳过 BYO 判定,按已保存配置对齐三处(接管自带配置),
+//     可与 openviking 段同时出现。
+// 空段不发送:{"openviking": {}} 在 Go 侧等价于不带载荷,留着只会误导读代码的人。
+// failed → HTTP 500(抛错,状态已记录,调用方照常刷新把原因渲染出来);partial /
+// byo → 200,卡片用琥珀色呈现。
+export async function applyOpenVikingNow(payload) {
+  const section = payload && typeof payload.openviking === 'object' && payload.openviking !== null
+    ? payload.openviking
+    : null;
+  const hasSection = !!section && Object.keys(section).length > 0;
+  const hasTakeOver = !!payload && payload.take_over === true;
+  if (!hasSection && !hasTakeOver) {
+    return request('/api/agent/openviking/apply', { method: 'POST' });
+  }
+  const body = {};
+  if (hasSection) body.openviking = section;
+  if (hasTakeOver) body.take_over = true;
+  return request('/api/agent/openviking/apply', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+// 「记忆」总开关 apply(批次 1 spec §5.3(b)):经 core 代理到 runtime 同步内存
+// (capture 在 runtime)。只有选「开启」或「关闭」时才调;null / 缺省不改内存值。
+export async function applyAgentMemorySettings({ memory_enabled: memoryEnabled } = {}) {
+  return request('/api/agent/memory/apply', {
+    method: 'POST',
+    body: JSON.stringify({ memory_enabled: memoryEnabled }),
+  });
 }
 
 // OpenViking 云端记忆全量删除(spec 2026-11-27 §6.3):400/502/504 由后端映射。

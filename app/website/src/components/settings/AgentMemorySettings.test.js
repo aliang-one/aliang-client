@@ -18,6 +18,12 @@ vi.mock('../../composables/useErrorDialog', () => ({
   showErrorDialog: vi.fn(),
 }));
 
+// 「记忆」总开关的运行期 apply(OpenViking 批次 1 spec §5.3(b)):组件经 agentApi
+// 调 /api/agent/memory/apply,必须 mock(记忆 CRUD 本卡仍走裸 fetch)。
+vi.mock('../../services/agentApi', () => ({
+  applyAgentMemorySettings: vi.fn(),
+}));
+
 import { createApp, h } from 'vue';
 import AgentMemorySettings, {
   MEMORY_CONTENT_CAP,
@@ -26,6 +32,7 @@ import AgentMemorySettings, {
   memoryChoiceFromConfig,
 } from './AgentMemorySettings.vue';
 import { showErrorDialog } from '../../composables/useErrorDialog';
+import { applyAgentMemorySettings } from '../../services/agentApi';
 
 const projectsData = () => [{ project: 'alpha', count: 2 }];
 const memoriesData = () => [
@@ -61,11 +68,12 @@ async function flush(rounds = 12) {
 function mountComp(config = {}) {
   const el = document.createElement('div');
   const onSave = vi.fn();
+  const onApplied = vi.fn();
   const app = createApp({
-    render: () => h(AgentMemorySettings, { config, onSave }),
+    render: () => h(AgentMemorySettings, { config, onSave, onApplied }),
   });
   app.mount(el);
-  return { el, onSave };
+  return { el, onSave, onApplied };
 }
 
 // 各按钮文案键互不为子串（同族 registry 卡先例），归一空白后按包含匹配。
@@ -90,6 +98,8 @@ describe('AgentMemorySettings 记忆管理卡', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(showErrorDialog).mockClear();
+    vi.mocked(applyAgentMemorySettings).mockReset();
+    vi.mocked(applyAgentMemorySettings).mockResolvedValue({ memory_enabled_effective: true });
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     mockMemoryEndpoints();
@@ -145,6 +155,48 @@ describe('AgentMemorySettings 记忆管理卡', () => {
     setSelect(nil.el, 'memory-switch', 'off');
     await flush();
     expect(nil.onSave.mock.calls.at(-1)[0].agentcore.memory_enabled).toBe(false);
+  });
+
+  it('开关 apply：选开启/关闭时调 apply 并 emit applied，选跟随默认不调（spec §5.3(b)）', async () => {
+    // 选「关闭」:先 emit save,再 apply({memory_enabled:false}),成功后 emit applied
+    const off = mountComp({ agentcore: { memory_enabled: true } });
+    await flush();
+    setSelect(off.el, 'memory-switch', 'off');
+    await flush();
+    expect(off.onSave.mock.calls.at(-1)[0].agentcore.memory_enabled).toBe(false);
+    expect(applyAgentMemorySettings).toHaveBeenCalledWith({ memory_enabled: false });
+    expect(off.onApplied).toHaveBeenCalledWith({ memory_enabled_effective: true });
+    expect(showErrorDialog).not.toHaveBeenCalled();
+
+    // 选「开启」
+    const on = mountComp({ agentcore: { memory_enabled: false } });
+    await flush();
+    setSelect(on.el, 'memory-switch', 'on');
+    await flush();
+    expect(applyAgentMemorySettings).toHaveBeenLastCalledWith({ memory_enabled: true });
+    expect(on.onApplied).toHaveBeenCalledTimes(1);
+
+    // 选「跟随默认」:只 emit save,不调 apply(null 不改内存值,避免运行期与重启后漂移)
+    const follow = mountComp({ agentcore: { memory_enabled: false } });
+    await flush();
+    const callsBefore = applyAgentMemorySettings.mock.calls.length;
+    setSelect(follow.el, 'memory-switch', 'follow');
+    await flush();
+    expect(follow.onSave).toHaveBeenCalledTimes(1);
+    expect(applyAgentMemorySettings.mock.calls.length).toBe(callsBefore);
+    expect(follow.onApplied).not.toHaveBeenCalled();
+  });
+
+  it('开关 apply 失败走全局报错弹窗,不回滚已保存的配置(旧 runtime 404 同样只报错)', async () => {
+    applyAgentMemorySettings.mockRejectedValue(new Error('Request failed with HTTP 404'));
+    const comp = mountComp({ agentcore: { memory_enabled: true } });
+    await flush();
+    setSelect(comp.el, 'memory-switch', 'off');
+    await flush();
+    expect(comp.onSave).toHaveBeenCalledTimes(1); // 配置已保存,不回滚
+    expect(showErrorDialog).toHaveBeenCalledWith('agent_memory_apply_failed Request failed with HTTP 404');
+    expect(comp.onApplied).not.toHaveBeenCalled();
+    expect(comp.el.querySelector('[data-testid="memory-switch"]').value).toBe('off');
   });
 
   it('删除走确认：拒绝不发请求，确认后 DELETE 单条并刷新', async () => {
