@@ -2446,8 +2446,8 @@ S。alianggate `6ae004d8`,222.1 **v1.1.255-local**(二进制 sha `46c26bea`)。
 
 ### 9.60 快赢 #1 / SYNC-12——TUI 注入实测:回显、停止,与三个被实测揪出的缺陷（2026-12-14）
 
-S–M。alianggate `2efa6101` / `f16878a7` / `67eb0ad6`,222.1 **v1.1.259-local**
-(二进制 sha `561c9fd5`)。环境:Claude Code 2.1.286 + tmux,自建 TUI 壳
+S–M。alianggate `2efa6101` / `f16878a7` / `67eb0ad6` / `7f69a5be`,222.1
+**v1.1.260-local**(二进制 sha `6d6e4c4f`)。环境:Claude Code 2.1.286 + tmux,自建 TUI 壳
 (`~/tui-probe-1214`,测完已清),**未触碰用户自己的两个 TUI 工作会话**。
 
 - **测法**:网页侧栏按 10-30 拍板只展示 AliangCode 会话,`claude_*` 壳在网页没有
@@ -2498,10 +2498,18 @@ S–M。alianggate `2efa6101` / `f16878a7` / `67eb0ad6`,222.1 **v1.1.259-local**
   没有安全的按键注入通道——222.1 上用户自己那两个长跑会话就不在 tmux 里,对它们
   点停止会得到「请到终端按 Esc」。要覆盖裸终端,需要带 CAP_SYS_ADMIN 的注入助手或
   换一种终端复用方式,属产品 / 部署决策,未做。macOS、Windows 同样不支持。
-- 「等终端审批时,发起端显示应到终端处理」未单独实测(自建壳在 auto mode 下没
-  触发审批弹窗)。
+- **「等终端审批时,发起端显示应到终端处理」(`7f69a5be`,v1.1.260)**:此前 TUI 弹
+  审批 / 提问 / 确认框时,transcript 只落 tool_use 行(发起端看着像命令已在跑),
+  pid 记录的 `waiting` 没有任何消费方——用户对着「运行中」的回合干等。补:tail 桥
+  按 1s 节流读 pid 记录,`waiting` 上升沿发一次 `ai.run.notice`
+  (`code=tui_waiting_in_terminal`),离开复位、同一回合第二次等待再发一次;网页按
+  code 出系统条「终端会话正在等你处理(审批或提问),请到该终端继续」。真机:plan
+  mode 下让模型 `ExitPlanMode`,终端弹「Exit plan mode?」确认框、status 翻 waiting,
+  发起端 **10.05s 收到且只收到一条** notice(等待约 38s 无重复);终端里选 No 后回合
+  正常 `ai.done`(48.5s)。注:这台机器 manual mode 下 Bash 也直接放行(账号/网关
+  策略),工具审批弹窗触发不了,故用 plan 确认框作等价场景。
 - 网页无法发起 TUI 注入是既定产品口径(侧栏只展示 AliangCode 会话),本轮未改。
 
 **SYNC-12 状态**:回显延迟 ✓(≤1.0s,n=4 样本不足);停止 ✓(tmux 内 1 秒内终态、
-TUI 保持打开、终态与实际一致);裸终端远程中断 ✗(如实上报,不支持);审批位置
-提示未验。**快赢 #1 ✓**。
+TUI 保持打开、终态与实际一致);终端等待提示 ✓(`tui_waiting_in_terminal`,plan
+确认框场景验过);裸终端远程中断 ✗(如实上报,不支持)。**快赢 #1 ✓**。
