@@ -131,7 +131,7 @@ func collectAgentIntegrations(home string) AgentIntegrationsReport {
 // 检测时返回 nil(报告中省略该节)。
 func openVikingIntegrationsView() *AgentIntegrationOpenViking {
 	cfg := config.GetGlobalConfig()
-	byo := openVikingByoDetected.Load()
+	byo := openVikingRecordLoad().byoSurface != ""
 	registered := false
 	for name, e := range aliangMCPEnabledEntries(mcpRegistryHome()) {
 		if name == openVikingManagedServerName && e.enabled() {

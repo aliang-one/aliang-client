@@ -325,7 +325,7 @@ func openVikingBuildStatus(home string) OpenVikingStatus {
 		Registered:            snap.regExists && snap.regEnabled,
 		ProbeHealthy:          OpenVikingProbeHealthy(),
 		ProbeFails:            OpenVikingProbeConsecutiveFails(),
-		ByoDetected:           openVikingByoDetected.Load(),
+		ByoDetected:           snap.byoSurface != "",
 		WiringState:           deriveOpenVikingWiringState(snap),
 		ByoSurface:            snap.byoSurface,
 		LastAttemptAt:         snap.lastAttemptAt,

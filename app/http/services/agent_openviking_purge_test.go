@@ -123,12 +123,13 @@ func TestOpenVikingPurgeGateManagedPasses(t *testing.T) {
 	}
 }
 
-// spec §10.3:byo_detected(managed 配置但注册表留有用户自有条目)不设闸——
+// spec §10.3:byo_surface 非空(managed 配置但某处留有用户自有条目)不设闸——
 // purge 只清平台托管数据,与用户自有部署无关。
 func TestOpenVikingPurgeGateByoDetectedDoesNotBlock(t *testing.T) {
 	setOpenVikingGlobal(t, &config.OpenVikingConfig{Enabled: boolPtr(true), Mode: "managed"})
-	openVikingByoDetected.Store(true)
-	t.Cleanup(func() { openVikingByoDetected.Store(false) })
+	openVikingResetWiringStateForTest()
+	t.Cleanup(openVikingResetWiringStateForTest)
+	openVikingRecordAttempt(openVikingResultBYO, openVikingBYORegistry, "", time.Now())
 	old := openvikingPurgeRemoteImpl
 	called := false
 	openvikingPurgeRemoteImpl = func() error { called = true; return nil }
