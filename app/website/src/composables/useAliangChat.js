@@ -1570,6 +1570,24 @@ export function wireChatSocketRecovery(doc, win, recover) {
   };
 }
 
+// ai.run.notice code → 文案键（Task 5）；未知 code 返回空（调用方忽略——协议
+// 向后兼容，服务端新增 code 不炸旧前端）。模块级导出供单测；composable 内只做
+// t() 查表。tui_waiting_in_terminal（SYNC-12）：TUI 在终端里等人处理审批 / 提问。
+export function agentRunNoticeKey(code) {
+  switch (code) {
+    case 'resume_missing':
+      return 'chat_noticeResumeMissing';
+    case 'history_restore_failed':
+      return 'chat_noticeHistoryRestoreFailed';
+    case 'tool_timeout':
+      return 'chat_noticeToolTimeout';
+    case 'tui_waiting_in_terminal':
+      return 'chat_noticeTuiWaitingInTerminal';
+    default:
+      return '';
+  }
+}
+
 export function useAliangChat() {
   const { t } = useI18n();
   const { showDashboard, chatProviderPreset } = useNavigation();
@@ -3732,16 +3750,8 @@ export function useAliangChat() {
 
   // ai.run.notice code → 用户文案（Task 5）；未知 code 返回空（调用方忽略）。
   function agentRunNoticeText(code) {
-    switch (code) {
-      case 'resume_missing':
-        return t('chat_noticeResumeMissing');
-      case 'history_restore_failed':
-        return t('chat_noticeHistoryRestoreFailed');
-      case 'tool_timeout':
-        return t('chat_noticeToolTimeout');
-      default:
-        return '';
-    }
+    const key = agentRunNoticeKey(code);
+    return key ? t(key) : '';
   }
 
   // --- 图片附件（spec 2026-11-05-chat-image-pipeline §3.6） ---

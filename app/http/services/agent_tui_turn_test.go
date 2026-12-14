@@ -1723,3 +1723,95 @@ func TestReadTranscriptFromWaitsForTheRestOfAPartialLine(t *testing.T) {
 		t.Fatalf("completed record not recovered: %v %d %v", lines, offset, err)
 	}
 }
+
+// SYNC-12「等终端审批时，发起端显示应到终端处理」：TUI 弹审批 / 提问时 CC 把
+// pid 记录翻成 waiting——tail 桥据此发一次 ai.run.notice(tui_waiting_in_terminal)；
+// 离开 waiting（已处理）复位，同一回合再次等待再发一次。
+func TestRunTUITurnAnnouncesWaitingInTerminal(t *testing.T) {
+	_ = stubExternalInterrupt(t, nil)
+	pid := os.Getpid()
+	origPoll := tuiTurnPollInterval
+	tuiTurnPollInterval = 20 * time.Millisecond
+	defer func() { tuiTurnPollInterval = origPoll }()
+	origWaiting := tuiWaitingCheckInterval
+	tuiWaitingCheckInterval = 40 * time.Millisecond
+	defer func() { tuiWaitingCheckInterval = origWaiting }()
+	origCeiling := tuiTurnCeiling
+	tuiTurnCeiling = 8 * time.Second
+	defer func() { tuiTurnCeiling = origCeiling }()
+
+	home := t.TempDir()
+	sock := ccPeerShortSocketPath(t)
+	writeClaudePidRecord(t, home, "sess-1", pid, "busy", sock)
+	// fake TUI：写回显 + tool_use 行（发起端看着像命令已开跑），然后把 pid 记录
+	// 翻成 waiting 模拟审批弹窗；处理完翻回 busy，再弹第二次，最后回合结束。
+	frames := make(chan string, 8)
+	startFakeTUI(t, sock, frames, func(content string) {
+		path := transcriptFixturePath(home, "sess-1")
+		appendTranscriptLine(t, path, `{"type":"user","uuid":"echo","isMeta":false,"message":{"role":"user","content":`+jsonString(content)+`}}`)
+		appendTranscriptLine(t, path, `{"type":"assistant","uuid":"a-tool","apiBlockIndex":0,"message":{"content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}]}}`)
+		writeClaudePidRecord(t, home, "sess-1", pid, "waiting", sock)
+		time.Sleep(350 * time.Millisecond)
+		writeClaudePidRecord(t, home, "sess-1", pid, "busy", sock)
+		time.Sleep(350 * time.Millisecond)
+		writeClaudePidRecord(t, home, "sess-1", pid, "waiting", sock)
+		time.Sleep(350 * time.Millisecond)
+		writeClaudePidRecord(t, home, "sess-1", pid, "busy", sock)
+		appendTranscriptLine(t, path, `{"type":"assistant","uuid":"a2","apiBlockIndex":1,"message":{"content":[{"type":"text","text":"完成"}]}}`)
+		appendTranscriptLine(t, path, `{"type":"system","subtype":"stop_hook_summary","uuid":"t-1","isSidechain":false,"timestamp":"2026-10-24T00:30:11.919Z"}`)
+		appendTranscriptLine(t, path, `{"type":"system","subtype":"turn_duration","uuid":"t-2","isSidechain":false,"isMeta":false,"durationMs":1200,"timestamp":"2026-10-24T00:30:11.922Z"}`)
+	})
+	jsonl := writeTranscriptFixture(t, home, "sess-1")
+
+	m := newAgentAIManager()
+	var mu sync.Mutex
+	var events []map[string]any
+	write := func(v any) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if p, ok := v.(map[string]any); ok {
+			events = append(events, p)
+		}
+		return nil
+	}
+	session := &agentAISession{id: "sess-1", projectPath: t.TempDir(), provider: "claude", resumeSessionID: "sess-1"}
+	m.registerAISessionLocked(session)
+	emitter := m.runEmitter(agentAIRun{runID: "run-1", sessionID: "sess-1", messageID: "m-1"}, write)
+
+	m.runTUITurn(context.Background(), session, agentAIRun{
+		runID: "run-1", sessionID: "sess-1", messageID: "m-1",
+		projectPath: session.projectPath, provider: "claude",
+		resumeSessionID: "sess-1",
+	}, "手机消息", &tuiTurnPlan{
+		Home: home, NativeSessionID: "sess-1", SocketPath: sock, PID: pid,
+		JSONLPath: jsonl, JSONLOffset: mustSize(t, jsonl),
+	}, emitter)
+
+	mu.Lock()
+	defer mu.Unlock()
+	notices := 0
+	sawDone := false
+	for _, e := range events {
+		if e["type"] != models.AgentEventAIRunNotice {
+			continue
+		}
+		if e["code"] != tuiWaitingInTerminalNoticeCode {
+			t.Fatalf("unexpected notice code %v", e["code"])
+		}
+		notices++
+		if e["session_id"] != "sess-1" {
+			t.Fatalf("notice session = %v", e["session_id"])
+		}
+	}
+	for _, e := range events {
+		if e["type"] == models.AgentEventAIDone {
+			sawDone = true
+		}
+	}
+	if notices != 2 {
+		t.Fatalf("waiting notice 次数 = %d, want 2（两次等待各一次,持续等待不重复）", notices)
+	}
+	if !sawDone {
+		t.Fatal("回合应正常走到 ai.done")
+	}
+}

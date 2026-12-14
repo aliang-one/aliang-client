@@ -391,6 +391,8 @@ export default {
   // 重试——旧文案「已终止」+「扫到受保护目录」让用户把继续运行的回合误读为
   // 失败（截图红泡误读的直接诱因之一），且目录归因是无因果依据的猜测。
   chat_noticeToolTimeout: '工具执行超时（该命令已中止），AI 将自行重试；若反复超时，可让它缩小范围',
+  // SYNC-12：TUI 在终端里等人（审批 / 提问 / 确认框），发起端提示到该终端处理。
+  chat_noticeTuiWaitingInTerminal: '终端会话正在等你处理（审批或提问），请到该终端继续',
   chat_sessionClosed: '会话已在另一端关闭',
   chat_approvalCancelled: '审批已被取消',
   chat_approvalCancelledReason: '审批已被取消（{reason}）',

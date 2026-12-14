@@ -389,6 +389,7 @@ export default {
   chat_noticeResumeMissing: 'Native session not found — continuing as a new conversation',
   chat_noticeHistoryRestoreFailed: 'History restore failed — continuing with empty context',
   chat_noticeToolTimeout: 'A tool timed out and was stopped. The AI will retry on its own; if it keeps timing out, ask it to narrow the scope.',
+  chat_noticeTuiWaitingInTerminal: 'The terminal session is waiting for you (an approval or a question). Handle it in that terminal to continue.',
   chat_sessionClosed: 'Session was closed from another client',
   chat_approvalCancelled: 'Approval was cancelled',
   chat_approvalCancelledReason: 'Approval was cancelled ({reason})',

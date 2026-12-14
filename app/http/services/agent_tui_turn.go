@@ -406,6 +406,16 @@ func toolUseTouchedPaths(blocks []transcriptBlock) []string {
 // tuiTurnPollInterval 是 tail 桥的轮询间隔。可经测试覆写。
 var tuiTurnPollInterval = 200 * time.Millisecond
 
+// tuiWaitingCheckInterval 是「TUI 是否在等人」的 pid 记录读取节流：审批可能一
+// 回合出现多次，检测必须贯穿整个回合，读文件的频率单独限住（与 tail 桥 200ms
+// 的转录轮询解耦）。可经测试覆写。
+var tuiWaitingCheckInterval = time.Second
+
+// tuiWaitingInTerminalNoticeCode：TUI 在终端里等人（审批 / 提问 / 确认框）时发给
+// 起始端的 ai.run.notice code。发起端据此提示「到该终端处理」，而不是让用户对着
+// 一个看着像在跑命令的回合干等（SYNC-12）。
+const tuiWaitingInTerminalNoticeCode = "tui_waiting_in_terminal"
+
 // tuiTurnQuietRounds 是判定「回合已安静结束」所需的连续无新 assistant 行的
 // 轮询次数。CC 写完最后一个块到把 pid record 翻成 idle 之间有短暂窗口。
 var tuiTurnQuietRounds = 3
@@ -671,6 +681,12 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	sawTurnEnd := false        // CC 亲写的 turn_duration/stop_hook_summary 行
 	sawBusyTransition := false // pid 记录出现过 busy——回显分类失配时证明回合真实跑过
 	turnDurationMs := int64(0)
+	// SYNC-12「等终端审批时，发起端显示应到终端处理」：TUI 弹审批 / 提问 / 确认框
+	// 时 CC 把 pid 记录翻成 waiting。transcript 在此之前只落了 tool_use 行（发起端
+	// 看着像命令已在跑），没有任何「卡在终端等你」的信号。边沿触发：进入 waiting
+	// 发一次 notice；离开（已处理）复位，同一回合的第二次等待再发一次。
+	waitingAnnounced := false
+	waitingCheckAt := time.Time{} // 零值：首轮立即读一次
 	offset := echoEnd
 	ceiling := time.After(tuiTurnCeiling)
 tail:
@@ -770,6 +786,20 @@ tail:
 		}
 		// sidechain 目录 watch：新子 agent→started、增长→progress、静默→completed
 		subWatch.poll(run.subagents, activity, session.id, assistantMsgID, write)
+		if time.Since(waitingCheckAt) >= tuiWaitingCheckInterval {
+			waitingCheckAt = time.Now()
+			rec, live := liveClaudeTUIRecord(plan.Home, plan.NativeSessionID)
+			waiting := live && strings.EqualFold(strings.TrimSpace(rec.Status), "waiting")
+			if waiting && !waitingAnnounced {
+				waitingAnnounced = true
+				_ = write(map[string]any{
+					"type": models.AgentEventAIRunNotice, "session_id": session.id,
+					"message_id": assistantMsgID, "code": tuiWaitingInTerminalNoticeCode,
+				})
+			} else if !waiting {
+				waitingAnnounced = false
+			}
+		}
 		// 回合进行中轮询 pid 记录，捕捉 busy→idle 转变（②的信号源）。busy 一旦
 		// 见到就不再轮询，长回合不会为此持续读文件。
 		if !sawTurnEnd && !sawBusyTransition {
