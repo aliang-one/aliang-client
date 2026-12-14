@@ -23,14 +23,30 @@ func openVikingSHA256Hex(v string) string {
 }
 
 // openVikingBearerOfHeaders 从头表取 Authorization 头值:头名不区分大小写、去首尾
-// 空白;没有则空串。
+// 空白;没有则空串。存在大小写不同的重名键时优先精确键 "Authorization" 的非空值,
+// 其余按头名字典序取首个非空值,避免 Go map 遍历顺序导致结果不确定。
 func openVikingBearerOfHeaders(headers map[string]string) string {
-	for k, v := range headers {
-		if strings.EqualFold(strings.TrimSpace(k), "Authorization") {
-			return strings.TrimSpace(v)
+	if v, ok := headers["Authorization"]; ok {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
 		}
 	}
-	return ""
+	bestKey := ""
+	bestVal := ""
+	for k, v := range headers {
+		if !strings.EqualFold(strings.TrimSpace(k), "Authorization") {
+			continue
+		}
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if bestVal == "" || k < bestKey {
+			bestKey = k
+			bestVal = trimmed
+		}
+	}
+	return bestVal
 }
 
 // openVikingRegBearer bearer(reg)。
@@ -42,28 +58,52 @@ func openVikingRegBearer(reg *aliangMCPServerEntry) string {
 }
 
 // openVikingClaudeBearer bearer(claude):claude.json 条目的 headers.Authorization。
+// 非字符串头值按空处理;重名键消歧口径同 openVikingBearerOfHeaders。
 func openVikingClaudeBearer(claude map[string]interface{}) string {
 	if claude == nil {
 		return ""
 	}
 	headers, _ := claude["headers"].(map[string]interface{})
-	for k, v := range headers {
-		if strings.EqualFold(strings.TrimSpace(k), "Authorization") {
-			s, _ := v.(string)
-			return strings.TrimSpace(s)
+	if v, ok := headers["Authorization"]; ok {
+		if s, ok := v.(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
 		}
 	}
-	return ""
+	bestKey := ""
+	bestVal := ""
+	for k, v := range headers {
+		if !strings.EqualFold(strings.TrimSpace(k), "Authorization") {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		if bestVal == "" || k < bestKey {
+			bestKey = k
+			bestVal = trimmed
+		}
+	}
+	return bestVal
 }
 
 // openVikingClaudeOwnedStrict oursClaude 的 ①② 两路(spec §5.5):claude 条目存在、
 // bearer 非空,且
-//   - ① bearer(claude) == bearer(reg):注册表与 claude 都已写到同一把 key 的稳态;
+//   - ① regOurs && bearer(claude) == bearer(reg):注册表属于本平台且与 claude 同 key
+//     的稳态(含存量无标记但指向平台入口/目标端点的条目)。限定 regOurs 避免把「用户在
+//     注册表与 claude.json 手工配了同一套外来服务」误判为本平台写入;
 //   - ② sha256hex(bearer(claude)) == reg.claude_key_sha256:注册表已换新 key、
-//     claude 还停在旧 key 的窗口(跨重启成立)。
+//     claude 还停在旧 key 的窗口(跨重启成立;即使 PUT 清零了 managed_by 导致 !regOurs,
+//     指纹仍仅由本平台写入并被 PUT 保留,故 ② 路不要求 regOurs)。
 //
 // 与期望条目逐字节相同(sameClaude)不算在这里——它是「无冲突」,由调用方单独判。
-func openVikingClaudeOwnedStrict(claude map[string]interface{}, reg *aliangMCPServerEntry) bool {
+func openVikingClaudeOwnedStrict(claude map[string]interface{}, reg *aliangMCPServerEntry, regOurs bool) bool {
 	if claude == nil || reg == nil {
 		return false
 	}
@@ -71,8 +111,10 @@ func openVikingClaudeOwnedStrict(claude map[string]interface{}, reg *aliangMCPSe
 	if b == "" {
 		return false
 	}
-	if rb := openVikingRegBearer(reg); rb != "" && b == rb {
-		return true
+	if regOurs {
+		if rb := openVikingRegBearer(reg); rb != "" && b == rb {
+			return true
+		}
 	}
 	return reg.ClaudeKeySha256 != "" && openVikingSHA256Hex(b) == reg.ClaudeKeySha256
 }
@@ -84,14 +126,7 @@ func openVikingClaudeOwnedForCleanup(claude map[string]interface{}, reg *aliangM
 	if !openVikingRegistryEntryOurs(reg, targetEndpoint) {
 		return false
 	}
-	b := openVikingClaudeBearer(claude)
-	if b == "" {
-		return false
-	}
-	if rb := openVikingRegBearer(reg); rb != "" && b == rb {
-		return true
-	}
-	return reg.ClaudeKeySha256 != "" && openVikingSHA256Hex(b) == reg.ClaudeKeySha256
+	return openVikingClaudeOwnedStrict(claude, reg, true)
 }
 
 // openVikingRegistryAdoptLegacy 存量无标记条目是否按本平台处理(改写时打 Info):
@@ -148,7 +183,7 @@ func openVikingDecide(in openVikingDecideInput) openVikingWritePlan {
 	regOurs := openVikingRegistryEntryOurs(in.reg, in.targetEndpoint)
 	claudeReadable := in.claudeReadErr == nil
 	same := claudeReadable && in.claude != nil && claudeEntryEqual(in.claude, in.desired)
-	confirmed := same || (claudeReadable && openVikingClaudeOwnedStrict(in.claude, in.reg))
+	confirmed := same || (claudeReadable && openVikingClaudeOwnedStrict(in.claude, in.reg, regOurs))
 
 	// 接管:跳过全部 BYO 判定,三处按当前已保存的卡片配置写。
 	if in.takeOver {
@@ -168,7 +203,7 @@ func openVikingDecide(in openVikingDecideInput) openVikingWritePlan {
 			plan.claudeReadErr = in.claudeReadErr
 		case in.claude == nil || confirmed:
 			plan.writeClaude = true
-			plan.fingerprintConfirmed = true
+			plan.fingerprintConfirmed = confirmed
 		default:
 			plan.byoSurface = openVikingBYOClaude
 		}
@@ -192,7 +227,7 @@ func openVikingDecide(in openVikingDecideInput) openVikingWritePlan {
 	switch {
 	case in.claude == nil || confirmed:
 		plan.writeClaude = true
-		plan.fingerprintConfirmed = true
+		plan.fingerprintConfirmed = confirmed
 	case in.reg == nil:
 		// 托管 ②:只在 ~/.claude.json 自建、注册表无条目 → 注册表也不写(保住自建用户不被接管)。
 		return openVikingWritePlan{byoSurface: openVikingBYOClaude}
