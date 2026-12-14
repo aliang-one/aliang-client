@@ -671,7 +671,7 @@ plan §3 的真机步骤需要手机与 TUI 配合，这部分留给用户。能
 | SYNC-01 分段耗时 | `ai_turn_timings` 只有 4 行，全是 `http` 渠道；11-28 后手机发起的 3 个回合都有记录 | **口径要改**。TUI 发起的回合不经过 turn pipeline（服务端是旁观者），`terminalTurnTiming` 拿不到 `currentTurn`，永远不记。验收写「TUI 各发起一次」本身超出时序能覆盖的范围 |
 | SYNC-15 TUI 到手机 | `ai_messages` 11-28 起 `origin=tui` 2822 条 | 通 |
 | SYNC-07 发送幂等 | `ai_message_receipts` 2 行 | 表在工作，样本太少，真机才能验 |
-| SYNC-02 上屏时序 | `ai_client_render_timings` **0 行** | 网页一半（`f61daaa8`）上了线，一条都没记——上报没触发或写入失败，**要查** |
+| SYNC-02 上屏时序 | `ai_client_render_timings` **0 行** | 网页一半（`f61daaa8`）上了线，一条都没记——上报没触发或写入失败，~~要查~~ **已结案，见 §9.61**（六处静默断链，2026-12-15 真机打通） |
 | SYNC-03/04/05/06/09/12/13/16 | 无可从 PG 单面核实的证据 | 真机验 |
 
 **顺带发现**
