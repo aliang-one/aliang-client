@@ -448,6 +448,10 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	register("PUT /api/agent/memory/{id}", h.Memory.HandleMemoryPut, http.MethodPut)
 	register("DELETE /api/agent/memory/{id}", h.Memory.HandleMemoryDelete, http.MethodDelete)
 	register("GET /api/agent/memory/projects", h.Memory.HandleMemoryProjects, http.MethodGet)
+	// 记忆总开关 apply(OpenViking 批次 1 spec §5.3(b)):必须挂 AgentHandler 经
+	// proxyIfNeeded 落到 runtime(capture 在 runtime);双注册另一处 agentruntime
+	// server.go(缺任一侧=404)。
+	register("POST /api/agent/memory/apply", h.Agent.HandleAgentMemoryApply, http.MethodPost)
 
 	// 事件监听器本地 REST 代理(specs/005-event-listener §2/FR-4/FR-11,plan
 	// Task 11):仪表盘侧栏 CRUD 直达 PhoneServer 用户面 /api/listeners*,auth

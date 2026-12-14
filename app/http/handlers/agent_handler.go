@@ -1082,8 +1082,11 @@ func (h *AgentHandler) HandleOpenVikingStatus(w http.ResponseWriter, r *http.Req
 	common.Success(w, h.service.OpenVikingStatus())
 }
 
-// HandleOpenVikingApply POST 显式 apply(spec §6 双通道):开关切换后即对齐
-// 三处,不必等下个 boot。失败原因原样透出(spec 诚实回显)。
+// HandleOpenVikingApply POST 显式 apply(批次 1 spec §5.3):开关切换后即对齐三处,
+// 不必等下个 boot。请求体可选:带 openviking 段=载荷即真相(同步进 runtime 内存
+// 后接线),带 take_over=跳过 BYO 判定;不带=读 runtime 内存配置(混版兼容)。
+// 载荷非法 400;接线结果 failed 500 + 原因(状态已记录,前端刷新照常渲染);
+// partial / byo 仍 200,卡片琥珀呈现。
 func (h *AgentHandler) HandleOpenVikingApply(w http.ResponseWriter, r *http.Request) {
 	if h.proxyIfNeeded(w, r) {
 		return
@@ -1092,11 +1095,47 @@ func (h *AgentHandler) HandleOpenVikingApply(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := h.service.ApplyOpenVikingNow(); err != nil {
+	body, err := io.ReadAll(io.LimitReader(r.Body, services.OpenVikingApplyMaxBytes))
+	if err != nil {
+		common.ErrorBadRequest(w, "Invalid request body", nil)
+		return
+	}
+	status, err := h.service.ApplyOpenVikingNow(body)
+	if err != nil {
+		var ae *services.OpenVikingApplyError
+		if errors.As(err, &ae) && ae.Status == http.StatusBadRequest {
+			common.ErrorBadRequest(w, ae.Text, nil)
+			return
+		}
 		common.Error(w, http.StatusInternalServerError, err.Error(), nil)
 		return
 	}
-	common.Success(w, h.service.OpenVikingStatus())
+	common.Success(w, status)
+}
+
+// HandleAgentMemoryApply POST /api/agent/memory/apply(批次 1 spec §5.3(b)):把
+// 「记忆」总开关同步进 runtime 内存。必须挂在 AgentHandler 上经 proxyIfNeeded
+// 转发到 runtime,不挂无状态的 AgentMemoryHandler——它没有代理面,core 侧会
+// 直接本地应答,只改 core 进程的内存,而 capture 在 runtime。
+func (h *AgentHandler) HandleAgentMemoryApply(w http.ResponseWriter, r *http.Request) {
+	if h.proxyIfNeeded(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, agentCoreMemoryRequestMaxBytes)
+	var body struct {
+		MemoryEnabled *bool `json:"memory_enabled"`
+	}
+	if err := common.DecodeRequest(r, &body); err != nil {
+		common.ErrorBadRequest(w, "Invalid request body", nil)
+		return
+	}
+	common.Success(w, map[string]interface{}{
+		"memory_enabled_effective": h.service.ApplyAgentMemoryEnabled(body.MemoryEnabled),
+	})
 }
 
 // HandleOpenVikingPurge POST 云端记忆全量删除(spec 2026-11-27 §6.3):

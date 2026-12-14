@@ -602,19 +602,131 @@ func claudeEntryEqual(a interface{}, b map[string]interface{}) bool {
 	return err1 == nil && err2 == nil && string(ab) == string(bb)
 }
 
-// openVikingAttemptOnce 生产入口:生产依赖 + agentHome(自愈循环与 apply 共用)。
+// openVikingProdDeps 生产依赖(自愈循环与 apply 共用)。变量形态仅供测试换成
+// 不出网的假依赖——默认依赖的磁盘回落会读真实会话库,测试里真跑会拨真端点。
+var openVikingProdDeps = openVikingDefaultDeps()
+
+// openVikingAttemptOnce 生产入口:生产依赖 + 注册表 home(自愈循环与 apply 共用)。
+// home 取 mcpRegistryHome()(生产=agentHome,与 MCP 注册表 API 同一个家目录;
+// 测试 swap 它,避免写开发者真实家目录)。
 func openVikingAttemptOnce(takeOver bool) openVikingAttemptOutcome {
-	return openVikingAttempt(agentHome(), openVikingDefaultDeps(), takeOver)
+	return openVikingAttempt(mcpRegistryHome(), openVikingProdDeps, takeOver)
 }
 
-// ApplyOpenVikingNow 显式 apply(spec §6 双通道之「显式 apply 端点」):开关切换
-// 后不必等下个 boot,保存即对齐三处。失败原因原样上抛(HTTP 层转 500 透出)。
-func (s *AgentService) ApplyOpenVikingNow() error {
-	out := openVikingAttemptOnce(false)
-	if out.Superseded {
-		return nil
+// OpenVikingApplyMaxBytes apply 请求体上限(载荷只有一个配置段,防呆)。
+const OpenVikingApplyMaxBytes = 1 << 20
+
+// OpenVikingApplyRequest POST /api/agent/openviking/apply 的请求体(spec §5.3)。
+type OpenVikingApplyRequest struct {
+	OpenViking *config.OpenVikingConfig `json:"openviking"`
+	TakeOver   bool                     `json:"take_over"`
+}
+
+// OpenVikingApplyError apply 的错误分类,handler 据此定 HTTP 状态:StatusBadRequest
+// = 载荷非法或 take_over 配未启用;StatusInternalServerError = 接线结果 failed。
+type OpenVikingApplyError struct {
+	Status int
+	Text   string
+}
+
+func (e *OpenVikingApplyError) Error() string { return e.Text }
+
+// DecodeOpenVikingApplyBody 请求体分类(spec §5.3 表):
+//   - 缺失、空、EOF、{}、{"openviking": null}、{"openviking": {}} → 无载荷
+//     (OpenViking == nil):旧行为,读 runtime 内存配置。不得 400——core 与 agent
+//     可能混版,旧前端不带载荷;空对象也归这一类,免得把卡片自带用户的 runtime
+//     意外切成默认托管;
+//   - {"openviking": {...}}(至少一个字段)→ 载荷即真相:mode 去空白、不区分大小写
+//     归一为 managed / byo,空串按 managed,其它值 400;enabled 缺省按「默认开」
+//     (与持久化语义一致,nil 即是);
+//   - 非法 JSON → 400。
+func DecodeOpenVikingApplyBody(body []byte) (OpenVikingApplyRequest, error) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return OpenVikingApplyRequest{}, nil
 	}
-	return out.errForCaller()
+	var req OpenVikingApplyRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return OpenVikingApplyRequest{}, &OpenVikingApplyError{Status: http.StatusBadRequest, Text: "Invalid request body: " + err.Error()}
+	}
+	if req.OpenViking == nil || *req.OpenViking == (config.OpenVikingConfig{}) {
+		req.OpenViking = nil // 无载荷:空对象等价于不带
+		return req, nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.OpenViking.Mode))
+	if mode == "" {
+		mode = config.OpenVikingModeManaged
+	}
+	if mode != config.OpenVikingModeManaged && mode != config.OpenVikingModeBYO {
+		return OpenVikingApplyRequest{}, &OpenVikingApplyError{
+			Status: http.StatusBadRequest,
+			Text:   fmt.Sprintf("Invalid openviking.mode: %q (须为 managed 或 byo)", req.OpenViking.Mode),
+		}
+	}
+	req.OpenViking.Mode = mode
+	return req, nil
+}
+
+// syncOpenVikingConfigInMemory 把载荷同步进本进程内存全局配置(载荷即真相):
+// runtime 的配置快照只在启动时加载,不同步则切模式或关闭要等 agent 重启。
+// GetGlobalConfig 返回共享裸指针且读取方无锁读——不能就地改字段,必须浅拷贝
+// Config、浅拷贝 CustomerConfig、在拷贝上设深拷贝后的 OpenViking(含 Enabled
+// 指针),再 SetGlobalConfig 换指针(与 syncPeerMCPConfigInMemory 同纪律)。
+func syncOpenVikingConfigInMemory(ov *config.OpenVikingConfig) {
+	old := config.GetGlobalConfig()
+	if old == nil {
+		return
+	}
+	next := *old
+	next.Customer = &config.CustomerConfig{}
+	if old.Customer != nil {
+		*next.Customer = *old.Customer
+	}
+	next.Customer.OpenViking = deepCopyOpenVikingConfig(ov)
+	config.SetGlobalConfig(&next)
+}
+
+// openVikingApplyAsyncProbe apply 之后的异步拨测出口(生产=起 goroutine 跑一次
+// 只更新状态的拨测;测试换成同步记录,避免后台 goroutine 与家目录替换并发)。
+var openVikingApplyAsyncProbe = func() { go openvikingProbeTick() }
+
+// ApplyOpenVikingNow 显式 apply(spec §5.3):body 为请求体原文(可为空)。处理
+// 顺序:同步内存(有载荷时)→ 同步执行一次接线尝试并记录结果 → 发出唤醒(按
+// §5.1 的去重规则只归零退避)→ 异步拨测一次(只更新状态,不发唤醒)→ 返回与
+// GET status 相同的结构。结果为 failed 时返回 StatusInternalServerError 的错误
+// (配置已持久化,不回滚);partial / byo 仍算成功,由卡片用琥珀色呈现。
+func (s *AgentService) ApplyOpenVikingNow(body []byte) (OpenVikingStatus, error) {
+	req, err := DecodeOpenVikingApplyBody(body)
+	if err != nil {
+		return OpenVikingStatus{}, err
+	}
+	if req.TakeOver {
+		// 先判「未启用」:按载荷(若有)与内存配置合成后的有效值;未启用则 400,
+		// 且此时还没动内存(不留半应用状态)。
+		next := req.OpenViking
+		if next == nil {
+			next = openVikingConfigSection(config.GetGlobalConfig())
+		}
+		enabled := next == nil || next.Enabled == nil || *next.Enabled
+		if !enabled {
+			return OpenVikingStatus{}, &OpenVikingApplyError{
+				Status: http.StatusBadRequest,
+				Text:   "take_over 要求 OpenViking 已启用:请先在卡片选择托管或自带并保存",
+			}
+		}
+	}
+	if req.OpenViking != nil {
+		syncOpenVikingConfigInMemory(req.OpenViking)
+	}
+	out := openVikingAttemptOnce(req.TakeOver)
+	// 唤醒自愈循环:apply 自己刚做过尝试(全局序号已前进),循环按去重规则只
+	// 归零退避、不重复尝试。被取代的尝试没有结果,循环会照常补做。
+	wakeOpenVikingHeal(openVikingWakeExternal)
+	openVikingApplyAsyncProbe()
+	st := openVikingBuildStatus(mcpRegistryHome())
+	if !out.Superseded && out.Result == openVikingResultFailed {
+		return st, &OpenVikingApplyError{Status: http.StatusInternalServerError, Text: out.Err}
+	}
+	return st, nil
 }
 
 // ---------------------------------------------------------------------------

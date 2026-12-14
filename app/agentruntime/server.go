@@ -332,6 +332,9 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/agent/memory/{id}", agentMemoryHandler.HandleMemoryPut)
 	mux.HandleFunc("DELETE /api/agent/memory/{id}", agentMemoryHandler.HandleMemoryDelete)
 	mux.HandleFunc("GET /api/agent/memory/projects", agentMemoryHandler.HandleMemoryProjects)
+	// 记忆总开关 apply(OpenViking 批次 1 spec §5.3(b)):真身在本 runtime(capture
+	// 在此读总闸),挂 AgentHandler;core routes.go 侧同名注册只做 proxy 透传。
+	mux.HandleFunc("POST /api/agent/memory/apply", agentHandler.HandleAgentMemoryApply)
 	// 仪表盘数据面端点：核心进程会把这两个请求代理到本 runtime，缺注册会让
 	// 仪表盘 Agent 页的「远程终端」列表和「进行中」徽章永远拿不到数据
 	// （2026-10-21 liang-dev 实测 404 透传）。
