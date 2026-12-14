@@ -281,6 +281,40 @@ func (s *AgentService) currentRemoteWriter() agentTerminalWriter {
 	return *p
 }
 
+// clientTimingFieldCap 单个透传字段的最大长度(与 PhoneServer 落库侧的 128 上限
+// 同量级,留余量)。
+const clientTimingFieldCap = 160
+
+// forwardClientTiming 把网页的上屏时序打点透传给 PhoneServer(best-effort)。
+// 只转发白名单字段:其余键一律丢弃——落库端按不可信输入处理,这里只保证不会把
+// 任意 payload 原样转发。数值/枚举的语义校验留在 PhoneServer(单一真值源)。
+// 云端未连接(本机未登录 / 断线)时静默丢弃:遥测不值得排队或重试。
+func (s *AgentService) forwardClientTiming(msg map[string]interface{}) {
+	w := s.currentRemoteWriter()
+	if w == nil {
+		return
+	}
+	clip := func(key string) string {
+		v := strings.TrimSpace(remoteString(msg, key))
+		if len(v) > clientTimingFieldCap {
+			v = v[:clientTimingFieldCap]
+		}
+		return v
+	}
+	out := map[string]interface{}{
+		"type":       "client.timing",
+		"session_id": clip("session_id"),
+		"run_id":     clip("run_id"),
+		"message_id": clip("message_id"),
+		"kind":       clip("kind"),
+	}
+	// latency 原样透传(保持 number 类型):PhoneServer 侧要求非负有限数。
+	if latency, ok := msg["latency_ms"].(float64); ok {
+		out["latency_ms"] = latency
+	}
+	_ = w(out)
+}
+
 // armRegistrationGate closes the gate so outbound business writes block until
 // markRegistrationReady opens it. Called once per connection at the start of
 // runRemoteAgentSession. The connect-time agent.hello bypasses the gate (it is
@@ -1414,6 +1448,18 @@ func (s *AgentService) DispatchLocalAI(msg map[string]interface{}, writeJSON fun
 		s.ai.stop(msg, writeJSON)
 	case models.AgentEventAISubagentControl:
 		s.ai.subagentControl(msg, writeJSON)
+	case "client.timing":
+		// 网页上屏时序(SYNC-02):网页把打点发到本机聊天 socket(它只连 agent),
+		// 落库在 PhoneServer 的 mobile role 连接上。agent 此前对这一帧零处理
+		// ——走到下面的 default 被当不支持类型丢弃,所以服务端
+		// ai_client_render_timings 自上线起 0 行(网页侧只上线了「采集」,没有
+		// 「传输」;2026-12-14 查清)。这里做纯透传:遥测 best-effort,不回包、
+		// 不阻塞、失败静默(写不进云端不影响任何用户可见行为)。
+		//
+		// 只透传白名单字段并限长:帧来自本机回环,但落库端按不可信输入处理,
+		// 这里不做数值语义校验(那是 PhoneServer recordClientRenderTiming 的职责),
+		// 只保证不会把任意大 payload 原样转发。
+		s.forwardClientTiming(msg)
 	case models.AgentEventAISessionClose:
 		s.ai.close(msg, writeJSON)
 	case models.AgentEventAIRename:
