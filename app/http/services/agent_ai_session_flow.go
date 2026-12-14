@@ -522,6 +522,18 @@ func (m *agentAIManager) message(msg map[string]interface{}, writeJSON agentTerm
 		}
 		lazyContextWindow := clampAgentAIContextWindow(remoteInt(msg, "context_window", 0))
 		lazyHistoryMessages, lazyHistoryChars := agentAIHistoryLimits(lazyProvider, lazyContextWindow)
+		// 清单导入的终端壳（claude_<native> / claudecode_<native> / codex_<native>）：
+		// 帧没带 resume_session_id 时按 id 前缀种原生会话 id。不种的后果（2026-12-14
+		// 真机）：按清单 id 直接发 ai.message（网页 / 探针路径；手机走 create 带
+		// source_session_id 不受影响）时 resumeSessionID 为空 → tuiTurnDecide 的
+		// NativeSessionID 落空 → 绕开开着的 TUI 走 CLI fresh run，还把壳重绑到一个
+		// 全新的 headless 原生会话。reserved_native_session_id 在场 = create 预留的
+		// 新会话，保持 fresh 语义不种。
+		lazyResumeSessionID := firstNonEmpty(remoteString(msg, "resume_session_id"), remoteString(msg, "source_session_id"))
+		lazyReservedNativeSessionID := strings.TrimSpace(remoteString(msg, "reserved_native_session_id"))
+		if lazyResumeSessionID == "" && lazyReservedNativeSessionID == "" {
+			lazyResumeSessionID = inventoryNativeSessionID(lazyProvider, sessionID)
+		}
 		session = &agentAISession{
 			id:                      sessionID,
 			mode:                    lazyMode,
@@ -531,8 +543,8 @@ func (m *agentAIManager) message(msg map[string]interface{}, writeJSON agentTerm
 			effort:                  strings.TrimSpace(remoteString(msg, "effort")),
 			approvalMode:            lazyApprovalMode,
 			contextWindow:           lazyContextWindow,
-			resumeSessionID:         firstNonEmpty(remoteString(msg, "resume_session_id"), remoteString(msg, "source_session_id")),
-			reservedNativeSessionID: strings.TrimSpace(remoteString(msg, "reserved_native_session_id")),
+			resumeSessionID:         lazyResumeSessionID,
+			reservedNativeSessionID: lazyReservedNativeSessionID,
 			bindingVersion:          remoteInt(msg, "binding_version", 0),
 			claudePolicy:            cloneAgentAIClaudeRemotePolicy(parseAgentAIClaudeRemotePolicy(msg)),
 			disabledMCPServers:      lazyDisabledMCP,

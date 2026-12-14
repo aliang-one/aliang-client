@@ -211,3 +211,33 @@ func TestMessageLazyCreateSeedsResumeFromConfirmedBinding(t *testing.T) {
 		t.Fatalf("内核未复用绑定原生 id: bound=%q want agentcore-333-1", native)
 	}
 }
+
+// 清单导入的终端壳按 id 前缀种原生会话 id（2026-12-14 真机：按清单 id 直接发
+// ai.message 时 resumeSessionID 为空 → tuiTurnDecide 落空 → 绕开开着的 TUI 走
+// CLI fresh run，还把壳重绑到全新 headless 会话）。provider 须与 id 同族；auto
+// 不种（auto 的工具解析可能落到另一个内核，resume 另一家的原生 id 是错的）。
+func TestMessageLazyCreateSeedsResumeFromInventoryShellID(t *testing.T) {
+	setTestAgentHome(t)
+	t.Setenv("PATH", t.TempDir()) // CLI 解析必然失败：只验懒建种 id，不起真回合
+	m := newAgentAIManager()
+	const native = "70595e3f-6683-4fb1-9b30-c2a3a959545a"
+	const sid = "claude_" + native
+	mu, events, writer := captureAIWriter(t)
+	m.message(map[string]interface{}{
+		"session_id":   sid,
+		"message_id":   "msg-lazy-shell",
+		"content":      "打个招呼",
+		"provider":     "claude",
+		"project_path": t.TempDir(),
+	}, writer)
+	waitForAgentEvent(t, mu, events, models.AgentEventAIError, nil)
+	m.mu.Lock()
+	sess := m.sessions[sid]
+	m.mu.Unlock()
+	if sess == nil {
+		t.Fatal("懒建未注册会话")
+	}
+	if sess.resumeSessionID != native {
+		t.Fatalf("清单壳懒建未按 id 前缀种原生会话 id: %q want %q", sess.resumeSessionID, native)
+	}
+}
