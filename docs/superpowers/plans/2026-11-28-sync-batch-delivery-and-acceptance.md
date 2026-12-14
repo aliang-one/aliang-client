@@ -2442,4 +2442,66 @@ S。alianggate `6ae004d8`,222.1 **v1.1.255-local**(二进制 sha `46c26bea`)。
 
 **快赢清单状态**:#4 ✓、#5 ✓、#8 ✓、#9 ✓、#10 ✓(SUB-16/14)、#11 ✓(SUB-13/15)、
 #12 ✓(SUB-04 + RUN-01 结算)、#13 ✓(RUN-01)、#14 ✓(RUN-06);#2 / #3 机制在、
-量测缺;#7 未复现;#1 实测未做;#6(手机首段优先显示,RN 侧)未做。
+量测缺;#7 未复现;#1 ✓(§9.60);#6(手机首段优先显示,RN 侧)未做。
+
+### 9.60 快赢 #1 / SYNC-12——TUI 注入实测:回显、停止,与三个被实测揪出的缺陷（2026-12-14）
+
+S–M。alianggate `2efa6101` / `f16878a7` / `67eb0ad6`,222.1 **v1.1.259-local**
+(二进制 sha `561c9fd5`)。环境:Claude Code 2.1.286 + tmux,自建 TUI 壳
+(`~/tui-probe-1214`,测完已清),**未触碰用户自己的两个 TUI 工作会话**。
+
+- **测法**:网页侧栏按 10-30 拍板只展示 AliangCode 会话,`claude_*` 壳在网页没有
+  入口 → 在页面上下文里用与网页同协议的独立 WS 探针发 `ai.message` / `ai.stop`,
+  按 `performance.now()` 记每一帧到达时刻;TUI 侧用 tmux 起壳 + 转录时间戳对照。
+- **实测结果(注入到首个可见回显,单位 ms,n=4)**:agent 确认收到 4–6;
+  `ai.run.started(executor=tui)` 91–301;本回合回显帧(`channel=user`)
+  579 / 649 / 698 / 1040。管线自有开销 ≤1.0s,落在验收提议的 1.5s 内;n<20 不出
+  P95,按样本不足记。首个思考 / 正文取决于 TUI 侧模型 TTFT:正常 3.3–3.8s,撞
+  上游 429 时 14.9s / 38s(重试 6 次),不计入管线。
+- **实测结果(停止)**:`ai.status stopping` 距停止帧 +4–7ms,终态 `stopped`
+  +46–137ms;1 秒内到终态,且 SUB-16 的「停止中」在帧发出瞬间即显示。
+
+**实测揪出并修掉的三个缺陷**
+
+1. **按清单 id 直发消息,TUI 路由落空**(`2efa6101`,v1.1.256):懒建会话的
+   `resumeSessionID` 只从帧里种,按 `claude_<native>` 直发时为空 →
+   `tuiTurnDecide` 拿不到原生 id → 绕开开着的 TUI 走 CLI fresh run,还把壳重绑到
+   一个全新的 headless 会话(真机:注入 5s 后才起跑,TUI 里什么都没发生)。修:帧
+   没带且无 `reserved_native_session_id` 时按 id 前缀种;`auto` 不种。
+2. **peer 回显被当成噪声,固定等满 3 秒**(`f16878a7`,v1.1.257):CC 2.1.286 把
+   peer 注入的 user 行标成 `isMeta:true` + `turnOrigin:"peer"`,分类器对所有
+   `isMeta` 一律忽略 → held 观测的提前放行从不触发、起跑确认退化成「其它活动」、
+   回显帧也不发。这正是 SYNC-12 点名的「注入后固定等待 3 秒才放行」:修前真机
+   0.30s 起跑 → 3.318s 才见首个输出,3.0s 全是固定等待;修后回显 0.6–1.0s。
+3. **停止会杀掉 TUI**(`67eb0ad6`,v1.1.259):对照实验——对 TUI 进程 `kill -INT`,
+   无论正在跑命令 / 思考 / idle,**TUI 都直接退出**;而真正的 Esc 键只中断回合。
+   停止契约一直是「一次 Esc,TUI 保持打开」,SIGINT 只是当年的近似。中间试过
+   TIOCSTI(v1.1.258):守护进程没有控制终端,内核判 EPERM。最终:**只走 tmux
+   `send-keys Escape`**(`/proc/<pid>/fd/0` 取 tty,本用户 socket 目录含
+   `TMUX_TMPDIR` 按 `pane_tty` 反查 pane,目标白名单校验后才进 argv),彻底移除
+   SIGINT;送不进去就如实上报——未登记 / 已登记空闲的 `ai.stop` 回带
+   `error_code=tui_stop_unsupported` 的 `ai.error`(到终端按 Esc),不再回旧的
+   「stopped」;agent 自己的 TUI 回合被 stop 时终态 `ai.status` 带 `error` /
+   `error_code` 说明终端里的回合仍在跑。投递用 once + 3s 去重,不会送第二次 Esc。
+- 真机两条路径都过了:**TUI 在 tmux 里** → `Esc injected`,TUI 存活、显示
+  「Interrupted · What should Claude do instead?」回到提示符、status idle;
+  **查不到 pane**(自定义 socket 的 tmux,等价裸终端)→ 终态带
+  `tui_stop_unsupported` 与原因,TUI 没被杀,回合继续跑到自然结束(32s 后 idle)。
+- 测试:清单壳懒建种 id;真机行形态分类 + 回显匹配 + held 读到即放行(<1s);tmux
+  内核(参数透传 / 非法目标拒绝 / 查找与发送错误透传 / `TMUX_TMPDIR`);投递
+  成功 / 失败两态;三类停止路径的诚实回包;既有 SIGINT 语义用例改写;宽回归 +
+  `-race` ×3 绿。
+
+**已知限制 / 未覆盖**
+
+- **远程中断只支持跑在 tmux 里的 TUI**。裸终端(ssh pty、本地终端窗口)守护进程
+  没有安全的按键注入通道——222.1 上用户自己那两个长跑会话就不在 tmux 里,对它们
+  点停止会得到「请到终端按 Esc」。要覆盖裸终端,需要带 CAP_SYS_ADMIN 的注入助手或
+  换一种终端复用方式,属产品 / 部署决策,未做。macOS、Windows 同样不支持。
+- 「等终端审批时,发起端显示应到终端处理」未单独实测(自建壳在 auto mode 下没
+  触发审批弹窗)。
+- 网页无法发起 TUI 注入是既定产品口径(侧栏只展示 AliangCode 会话),本轮未改。
+
+**SYNC-12 状态**:回显延迟 ✓(≤1.0s,n=4 样本不足);停止 ✓(tmux 内 1 秒内终态、
+TUI 保持打开、终态与实际一致);裸终端远程中断 ✗(如实上报,不支持);审批位置
+提示未验。**快赢 #1 ✓**。
