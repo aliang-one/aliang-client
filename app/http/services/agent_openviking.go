@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -361,4 +362,88 @@ func (s *AgentService) OpenVikingStatus() OpenVikingStatus {
 // 后不必等下个 boot,保存即对齐三处。失败原因原样上抛(HTTP 层转 500 透出)。
 func (s *AgentService) ApplyOpenVikingNow() error {
 	return EnsureOpenVikingMatchesConfigForTest(agentHome())
+}
+
+// ---------------------------------------------------------------------------
+// 云端记忆全量删除(spec 2026-11-27 数据与隐私 §6.3)。评审修定的门禁语义:
+// 仅 BYO 激活态拒绝;关闭态/托管态一律放行——关闭后 OV 注册条目已被 cleanup
+// 清除,若按 registered 门禁会把按钮锁死在唯一需要它的时刻。purge 触碰的
+// 永远只是平台托管数据,byo_detected(managed 配置但注册表留有用户自有条目,
+// agent_openviking.go:184)不构成拒绝理由。
+// ---------------------------------------------------------------------------
+
+// openvikingPurgeTimeout 云端 purge 单次超时。var 非 const:测试注入短超时。
+var openvikingPurgeTimeout = 10 * time.Second
+
+// openvikingPurgeRemoteImpl 远端调用注入点(测试换桩)。
+var openvikingPurgeRemoteImpl = openvikingPurgeRemote
+
+// OpenVikingPurgeStatusError 携带 HTTP 状态码的 purge 失败(handler 据此用
+// common.SendError 直写状态码响应;common.Error 会把 code 经
+// ErrorCodeToHTTPStatus 映射,default 分支全落 500,破坏透传契约)。
+type OpenVikingPurgeStatusError struct {
+	Status int
+	Text   string
+}
+
+func (e *OpenVikingPurgeStatusError) Error() string { return e.Text }
+
+// OpenVikingPurge 门禁 + 远端调用。
+func (s *AgentService) OpenVikingPurge() error {
+	cfg := config.GetGlobalConfig()
+	if cfg.EffectiveOpenVikingEnabled() && cfg.EffectiveOpenVikingMode() == config.OpenVikingModeBYO {
+		return &OpenVikingPurgeStatusError{Status: http.StatusBadRequest, Text: "byo_not_supported"}
+	}
+	return openvikingPurgeRemoteImpl()
+}
+
+// openvikingPurgeRemote 云端调用,契约逐字段照 fetchOpenVikingCredential
+// (同文件):URL=<APIBaseURL>/api/agent/openviking/purge;凭据两级回落
+// (转发槽 UserAccessToken → effectiveAgentRegisterAuthHeader);必带
+// X-Aliang-Device-ID。云端非 200 原样透传状态码与原因;调用超时(无远端
+// 状态码)本地合成 504。
+func openvikingPurgeRemote() error {
+	base := strings.TrimRight(strings.TrimSpace(config.GetGlobalConfig().APIBaseURL()), "/")
+	if base == "" {
+		return fmt.Errorf("api_server 未配置")
+	}
+	authHeader := ""
+	if tok := strings.TrimSpace(GetSharedAgentService().UserAccessToken()); tok != "" {
+		authHeader = "Bearer " + tok
+	} else if h := effectiveAgentRegisterAuthHeader(""); h != "" {
+		authHeader = h
+	}
+	deviceID := strings.TrimSpace(GetSharedAgentService().currentDeviceID())
+	return openvikingPurgeCall(base, authHeader, deviceID)
+}
+
+// openvikingPurgeCall purge 传输本体(base 可注入,测试指向 httptest)。
+func openvikingPurgeCall(base, authHeader, deviceID string) error {
+	url := base + "/api/agent/openviking/purge"
+	client := &http.Client{Timeout: openvikingPurgeTimeout}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, nil)
+	if err != nil {
+		return err
+	}
+	if authHeader != "" {
+		req.Header.Set("Authorization", authHeader)
+	}
+	if deviceID != "" {
+		req.Header.Set("X-Aliang-Device-ID", deviceID)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		// 超时/连不上:无远端状态码 → 本地合成 504(spec §7)。
+		return &OpenVikingPurgeStatusError{Status: http.StatusGatewayTimeout, Text: fmt.Sprintf("云端 purge 不可达: %v", err)}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK {
+		text := strings.TrimSpace(string(body))
+		if text == "" {
+			text = fmt.Sprintf("云端 purge 失败 status=%d", resp.StatusCode)
+		}
+		return &OpenVikingPurgeStatusError{Status: resp.StatusCode, Text: text}
+	}
+	return nil
 }

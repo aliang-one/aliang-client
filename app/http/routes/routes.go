@@ -336,6 +336,10 @@ func RegisterRoutes(h *Handlers, mux *http.ServeMux) {
 	// OpenViking 跨设备记忆面(spec Phase2 §7.5/§7.7):拨测读点 + 显式 apply。
 	register("/api/agent/openviking/status", h.Agent.HandleOpenVikingStatus, http.MethodGet)
 	register("/api/agent/openviking/apply", h.Agent.HandleOpenVikingApply, http.MethodPost)
+	// 云端记忆全量删除(spec 2026-11-27 数据与隐私 §6.3)。真身住 user-agent
+	// runtime(本侧只 proxyIfNeeded 透传;56433 侧 server.go 同名注册,缺任一
+	// 侧=404,双注册教训)。
+	register("/api/agent/openviking/purge", h.Agent.HandleOpenVikingPurge, http.MethodPost)
 	// 设备门禁开关(GET 读本机现值,POST 部分更新落库)。
 	register("/api/agent/peer/gates", h.Agent.HandlePeerGates, http.MethodGet, http.MethodPost)
 	// 按调用方授权管理面(Phase 2):仪表盘 grants 区数据源,透传云端三端点。

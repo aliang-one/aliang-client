@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1096,6 +1097,32 @@ func (h *AgentHandler) HandleOpenVikingApply(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	common.Success(w, h.service.OpenVikingStatus())
+}
+
+// HandleOpenVikingPurge POST 云端记忆全量删除(spec 2026-11-27 §6.3):
+// BYO 激活态 400(服务层闸),云端状态码透传,超时本地合成 504。
+func (h *AgentHandler) HandleOpenVikingPurge(w http.ResponseWriter, r *http.Request) {
+	if h.proxyIfNeeded(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := h.service.OpenVikingPurge(); err != nil {
+		var pe *services.OpenVikingPurgeStatusError
+		if errors.As(err, &pe) {
+			// 必须用 SendError 直写状态码(common.SendError 带 deprecated 标注,
+			// 此处刻意用之:直写 pe.Status 是本契约的全部意义):common.Error
+			// 会把 code 走 ErrorCodeToHTTPStatus 映射(common/errors.go:61),
+			// 400/502/504 全落 default→500,破坏 spec §7 透传契约。
+			common.SendError(w, pe.Text, pe.Status, nil)
+			return
+		}
+		common.Error(w, http.StatusInternalServerError, err.Error(), nil)
+		return
+	}
+	common.Success(w, map[string]interface{}{"purged": true})
 }
 
 // HandleFileAccess GET 读取「文件访问授权」状态快照。

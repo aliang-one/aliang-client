@@ -293,13 +293,16 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agent/fs/mkdir", agentHandler.HandleWebTerminalFSMkdir)
 	mux.HandleFunc("POST /api/agent/fs/rename", agentHandler.HandleWebTerminalFSRename)
 	mux.HandleFunc("POST /api/agent/fs/delete", agentHandler.HandleWebTerminalFSDelete)
-	// OpenViking 跨设备记忆面读点/apply(spec Phase2 §7.5/§7.7):状态/拨测/对齐
-	// 真身住本 runtime(boot 处 StartOpenVikingProbe/EnsureOpenVikingMatchesConfig
-	// 在此),core routes.go 侧同名注册只做 proxyIfNeeded 透传(handler 注释自证)。
-	// 0829febd 落地时漏了本侧注册=404 透传(双注册教训,2026-10-21 同族),parity
-	// 护栏 2026-11-21 坐实补齐。
+	// OpenViking 跨设备记忆面读点/apply/spec §6.3 云端 purge(spec Phase2
+	// §7.5/§7.7):状态/拨测/对齐真身住本 runtime(boot 处
+	// StartOpenVikingProbe/EnsureOpenVikingMatchesConfig 在此),core routes.go
+	// 侧同名注册只做 proxyIfNeeded 透传(handler 注释自证)。0829febd 落地时漏
+	// 了本侧注册=404 透传(双注册教训,2026-10-21 同族),parity 护栏
+	// 2026-11-21 坐实补齐;purge 端点落地即带本侧注册(2026-11-27 评审 Critical,
+	// purge handler 亦走 proxyIfNeeded,缺本侧注册=core 代理 404)。
 	mux.HandleFunc("/api/agent/openviking/status", agentHandler.HandleOpenVikingStatus)
 	mux.HandleFunc("/api/agent/openviking/apply", agentHandler.HandleOpenVikingApply)
+	mux.HandleFunc("/api/agent/openviking/purge", agentHandler.HandleOpenVikingPurge)
 	// 聊天图片链路（spec §3.4）：上传+取图,双注册另一处 routes.go。
 	mux.HandleFunc("/api/agent/ai/attachment/upload", agentHandler.HandleAttachmentUpload)
 	mux.HandleFunc("/api/agent/ai/attachment", agentHandler.HandleAttachmentGet)

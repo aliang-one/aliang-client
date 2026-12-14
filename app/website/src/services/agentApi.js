@@ -145,6 +145,11 @@ export async function applyOpenVikingNow() {
   return request('/api/agent/openviking/apply', { method: 'POST' });
 }
 
+// OpenViking 云端记忆全量删除(spec 2026-11-27 §6.3):400/502/504 由后端映射。
+export async function purgeOpenViking() {
+  return request('/api/agent/openviking/purge', { method: 'POST' });
+}
+
 // 设备门禁开关(2026-11-07):GET 读本机两枚 peer 门禁现值(真值源=服务端设备
 // 注册表,经 agent 过滤本机),POST 部分更新落库(至少一个显式布尔键)。
 export async function getPeerDeviceGates() {
