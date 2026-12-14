@@ -71,6 +71,66 @@ it('records the first-text timing after the render throttle commits to the DOM',
   }
 });
 
+it('上屏打点默认开启:不设 __CHAT_TIMING__ 也会在 DOM 提交时结算(SYNC-02)', async () => {
+  // 2026-12-14 真机根因:收帧侧改成「默认开启、显式 false 才关」时漏改了这里的门
+  // (仍是 === true 才开)。首段样本被登记却永不被消费 → 服务端
+  // ai_client_render_timings 从上线起 0 行。上面那条用例 stub 了 true,测不到这个。
+  vi.useFakeTimers();
+  vi.stubGlobal('__CHAT_TIMING__', undefined); // 明确清掉,模拟真实页面
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const message = {};
+  const { state, app, el } = mountComponent({ timingMessage: message });
+  try {
+    state.content = 'warm-up';
+    await flushTicks();
+    noteChatFirstText(state.timingMessage, {
+      run_id: 'run-default-on', event_seq: 3, agent_emitted_at_ms: 1234,
+      delta: '默认也该上报',
+    }, 20);
+    state.content = '默认也该上报';
+    await flushTicks();
+    vi.advanceTimersByTime(80);
+    await flushTicks();
+    expect(el.querySelector('.chat-md').textContent).toContain('默认也该上报');
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toContain('run=run-default-on');
+  } finally {
+    app.unmount();
+    el.remove();
+    vi.unstubAllGlobals();
+    now.mockRestore();
+    log.mockRestore();
+  }
+});
+
+it('显式设 __CHAT_TIMING__ = false 才关闭上屏打点', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('__CHAT_TIMING__', false);
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const message = {};
+  const { state, app, el } = mountComponent({ timingMessage: message });
+  try {
+    state.content = 'warm-up';
+    await flushTicks();
+    noteChatFirstText(state.timingMessage, {
+      run_id: 'run-off', event_seq: 3, agent_emitted_at_ms: 1234, delta: '关闭时不上报',
+    }, 20);
+    state.content = '关闭时不上报';
+    await flushTicks();
+    vi.advanceTimersByTime(80);
+    await flushTicks();
+    expect(log).not.toHaveBeenCalled();
+  } finally {
+    app.unmount();
+    el.remove();
+    vi.unstubAllGlobals();
+    now.mockRestore();
+    log.mockRestore();
+  }
+});
+
 describe('M1 大内容自适应渲染节流', () => {
   it('150KB 流式每 50ms 一枚 delta：1000ms 内渲染次数有上界（固定 80ms 下会 >10 次）', async () => {
     vi.useFakeTimers();

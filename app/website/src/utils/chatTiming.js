@@ -15,16 +15,24 @@ import { toRaw } from 'vue';
  * 采样策略:每个 run 只测首段一次;后续文字每 run 最多 5 次;只测可见标签页
  * (document.hidden 时的上屏时刻没有意义)。
  *
+ * 首段与后续文字都经 **DOM 确认** 才上报:收帧时登记样本,ChatMarkdown 把内容
+ * 写进 DOM 后(noteChatTextDomCommit)才结算。此前后续文字在收帧时就上报,量的是
+ * 「产出 → 浏览器收到」;首段量的是「产出 → 可见」——同一张表两种口径,P95 不可比
+ * (2026-12-14 修)。
+ *
  * 上报 best-effort:发不出去、服务端拒收都不影响任何用户可见行为。
  */
 
 const validRunId = /^[a-zA-Z0-9_-]{1,160}$/;
 const samples = new WeakMap();
+// 后续文字的待确认样本(按登记序):收帧登记,DOM 确认时依次结算上报。
+const pendingSubsequent = [];
 let lastMeasuredRun;
 let sender;
 const SUBSEQUENT_PER_RUN = 5;
 const subsequentCount = new Map();
-let measuredRuns = 0;
+// 待确认队列上限:DOM 确认停滞(标签页隐藏/组件未挂)时不能无界堆积,超限丢最旧。
+const PENDING_SUBSEQUENT_CAP = 32;
 
 /** 注入上行通道(utils 不反向依赖 transport)。 */
 export function configureChatTimingSender(next) {
@@ -53,17 +61,35 @@ export function noteChatFirstText(message, frame, receivedAt) {
 export function noteChatTextDomCommit(message) {
   const key = toRaw(message);
   const sample = samples.get(key);
-  if (!sample) return;
-  samples.delete(key);
-  const elapsed = performance.now() - sample.receivedAt;
-  if (document.hidden || elapsed < 0 || elapsed > 30_000 || lastMeasuredRun === sample.runId) return;
-  lastMeasuredRun = sample.runId;
-  // 保留原有的本地取证行(与既有 [PERF] 口径一致),额外上报服务端。
-  console.log(`[PERF] ai-first-text run=${sample.runId} event_seq=${sample.eventSeq} receive_to_dom_ms=${Math.round(elapsed)}`);
-  report('first_text', sample);
+  if (sample) {
+    samples.delete(key);
+    const elapsed = performance.now() - sample.receivedAt;
+    if (!(document.hidden || elapsed < 0 || elapsed > 30_000 || lastMeasuredRun === sample.runId)) {
+      lastMeasuredRun = sample.runId;
+      // 保留原有的本地取证行(与既有 [PERF] 口径一致),额外上报服务端。
+      console.log(`[PERF] ai-first-text run=${sample.runId} event_seq=${sample.eventSeq} receive_to_dom_ms=${Math.round(elapsed)}`);
+      report('first_text', sample);
+    }
+  }
+  // 后续文字:此刻 DOM 里已有它们,逐个结算(与首段同口径「产出 → 可见」)。
+  flushSubsequent();
 }
 
-/** 后续文字:每 run 最多采样 5 次,避免长回答刷爆上报。 */
+function flushSubsequent() {
+  if (!pendingSubsequent.length) return;
+  if (document.hidden) {
+    // 隐藏页的上屏时刻没有意义:丢弃这批(不结算),后续新样本仍会登记。
+    pendingSubsequent.length = 0;
+    return;
+  }
+  const batch = pendingSubsequent.splice(0, pendingSubsequent.length);
+  for (const sample of batch) {
+    report('subsequent_text', sample);
+  }
+}
+
+/** 后续文字:每 run 最多采样 5 次,避免长回答刷爆上报。只登记,结算在
+ *  noteChatTextDomCommit(DOM 确认)——量的是「产出 → 可见」。 */
 export function noteChatSubsequentText(frame) {
   if (document.hidden ||
       typeof frame.run_id !== 'string' || !validRunId.test(frame.run_id) ||
@@ -73,7 +99,8 @@ export function noteChatSubsequentText(frame) {
   const count = subsequentCount.get(frame.run_id) ?? 0;
   if (count >= SUBSEQUENT_PER_RUN) return;
   subsequentCount.set(frame.run_id, count + 1);
-  report('subsequent_text', {
+  if (pendingSubsequent.length >= PENDING_SUBSEQUENT_CAP) pendingSubsequent.shift();
+  pendingSubsequent.push({
     sessionId: frame.session_id,
     messageId: frame.message_id,
     runId: frame.run_id,
@@ -103,4 +130,5 @@ export function __resetChatTimingForTests() {
   lastMeasuredRun = undefined;
   sender = undefined;
   subsequentCount.clear();
+  pendingSubsequent.length = 0;
 }

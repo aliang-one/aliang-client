@@ -249,7 +249,11 @@ function rerenderMermaidsForTheme() {
 function enhance() {
   const root = rootRef.value;
   if (!root) return;
-  if (globalThis.__CHAT_TIMING__ === true && props.timingMessage && root.textContent.trim()) {
+  // SYNC-02 上屏打点与收帧侧（useAliangChat 的 timingReceipt）同口径：默认开启、
+  // 显式设 false 才关。此前这里还是「必须 === true 才开」——收帧侧改成默认开启
+  // 时漏改了这一处，于是首段样本被登记却永不被消费，服务端
+  // ai_client_render_timings 一直 0 行（2026-12-03 起挂在验收清单「要查」）。
+  if (globalThis.__CHAT_TIMING__ !== false && props.timingMessage && root.textContent.trim()) {
     noteChatTextDomCommit(props.timingMessage);
   }
   // markdown 图片异步解码撑高内容后不回锚(M6,2026-11-21 审计):load 在
