@@ -71,6 +71,12 @@ type agentAIManager struct {
 	backgroundShells *agentBackgroundShellRegistry
 	// scanOnce 保证 stale 扫描器每个 manager 只启动一条。
 	scanOnce sync.Once
+	// snapshotBuildOffLoop / snapshotJobs:订阅快照构建的离读循环队列(快赢 #5,
+	// 见 buildAndSubscribeSnapshot)。默认关闭——测试与直构路径同步建;生产接线
+	// 处 enableSnapshotBuildOffLoop 一次性开启。构造期写、运行期只读。
+	snapshotBuildOffLoop bool
+	snapshotJobs         chan agentAISnapshotJob
+	snapshotWorkerOnce   sync.Once
 }
 
 // activeVibeSessionsSnapshot 只返回活跃(运行中)会话——RuntimeSessions API 的

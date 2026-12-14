@@ -1150,10 +1150,9 @@ func (s *AgentService) handleRemoteAgentMessage(ctx context.Context, msg map[str
 			// 入队，队列 FIFO 保证订阅后的 delta 恒在快照之后；先订后读的旧序
 			// 里，已入队 delta 会被晚到的全 done 快照整体替换冲掉（吞流根因，
 			// 前端 running 占位保留为兜底）。
-			payload := s.ai.buildSessionSnapshotPayload(sessionID)
-			// 订阅+快照入队同一 m.mu 临界区（2026-11-17 审计：旧序两步锁交接
-			// 之间扇出的 delta 会先于快照入队被快照吞掉）。
-			s.ai.subscribeAndEnqueueSnapshot(agentAIRemoteSocketID, sessionID, payload, writeJSON)
+			// 构建挪离读循环（快赢 #5），读→订阅+入队的次序与同一临界区语义
+			// 由 buildAndSubscribeSnapshot 保证（FIFO 队列，详见其注释）。
+			s.ai.buildAndSubscribeSnapshot(agentAIRemoteSocketID, sessionID, writeJSON)
 		} else {
 			s.ai.unsubscribeAISocket(agentAIRemoteSocketID, sessionID)
 		}
@@ -1441,9 +1440,8 @@ func (s *AgentService) DispatchLocalAI(msg map[string]interface{}, writeJSON fun
 			// 快照先读后订 + 队列下发（2026-11-09 审计序仲裁，与远端路径同
 			// 语义）：socket 不存在（半订阅）时 enqueueSessionSnapshot 回落
 			// 直写，只读握手语义不变。
-			payload := s.ai.buildSessionSnapshotPayload(sessionID)
-			// 同远端路径：订阅+快照入队同一临界区（2026-11-17 审计）。
-			s.ai.subscribeAndEnqueueSnapshot(socketID, sessionID, payload, writeJSON)
+			// 同远端路径：读→订阅+入队由 buildAndSubscribeSnapshot 保证。
+			s.ai.buildAndSubscribeSnapshot(socketID, sessionID, writeJSON)
 		} else {
 			s.ai.unsubscribeAISocket(socketID, sessionID)
 		}

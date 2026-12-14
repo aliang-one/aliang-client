@@ -361,6 +361,8 @@ func NewAgentService() *AgentService {
 	}
 	s.tunnel = tunnel.NewManager(s.emitTunnelStatus)
 	s.ai.service = s
+	// 订阅快照构建离读循环(快赢 #5):生产连接上读 journal 不再卡住 WS 读循环。
+	s.ai.enableSnapshotBuildOffLoop()
 	// 网页终端保险箱(Task 5 接线):onLock 在构造期一次性注入(早于任何
 	// 流量,评审指令),Lock/Reset/闲置回收联动 closeAll 活终端;回收循环
 	// 恰在此启动一次(构造期不启,测试零 goroutine)。core 侧副本不刷新
@@ -556,10 +558,10 @@ func (s *AgentService) VibeSessionDetail(sessionID string, limit int, beforeMess
 			}
 			if !(strings.EqualFold(last.Role, "system") && last.Content == marker.Reason) {
 				session.Transcript = append(session.Transcript, models.AgentVibeMessage{
-					ID:        "interrupted-" + strconv.FormatInt(marker.At.UnixNano(), 36),
-					Role:      "system",
-					Content:   marker.Reason,
-					Timestamp: marker.At.UTC().Format(time.RFC3339),
+					ID:             "interrupted-" + strconv.FormatInt(marker.At.UnixNano(), 36),
+					Role:           "system",
+					Content:        marker.Reason,
+					Timestamp:      marker.At.UTC().Format(time.RFC3339),
 					InterruptCount: marker.Count,
 				})
 			}
