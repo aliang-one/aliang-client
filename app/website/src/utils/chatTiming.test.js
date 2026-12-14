@@ -48,7 +48,9 @@ describe('首段文字', () => {
       message_id: 'm1',
       kind: 'first_text',
     });
-    expect(sent[0].latency_ms).toBeGreaterThanOrEqual(100);
+    // 口径(2026-12-15 修):延迟 = 「收到帧 → DOM 可见」,两个时刻都取自浏览器
+    // 自己的 performance.now(),与跨设备时钟偏差无关。
+    expect(sent[0].latency_ms).toBeGreaterThanOrEqual(0);
   });
 
   it('同一 run 只测一次', () => {
@@ -59,6 +61,18 @@ describe('首段文字', () => {
     noteChatFirstText(b, frame(), performance.now());
     noteChatTextDomCommit(b);
     expect(sent).toHaveLength(1);
+  });
+
+  it('登记与确认是不同对象也能结算(时间线归并会 spread 出副本)', () => {
+    // 真机根因:登记侧是 conv.messages 里的原对象,确认侧 props.timingMessage 是
+    // ChatMessageList 归并时 spread 出来的副本——旧实现用 WeakMap 按对象身份
+    // 索引,永远取不到,首段样本登记后从不被消费。
+    const original = { content: '' };
+    const timelineCopy = { ...original, type: 'message' };
+    noteChatFirstText(original, frame(), performance.now());
+    noteChatTextDomCommit(timelineCopy);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].kind).toBe('first_text');
   });
 
   it('未登记过的消息提交:不上报', () => {
