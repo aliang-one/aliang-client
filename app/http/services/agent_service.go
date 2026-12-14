@@ -1065,12 +1065,11 @@ func (s *AgentService) SyncNowWithUserContext(authHeader string, userKey string)
 	s.mu.Unlock()
 	if authChanged {
 		s.PushSessionRefresh()
-		// OpenViking 托管接线补跑(2026-11-26 默认开翻转):boot 挂点
-		// (agentruntime/server.go)早于 owner 推送凭据,user-agent 首个登录
-		// 周期内 boot ensure 必然空手而归;凭据落地后补一次,「出厂即接线」
-		// 才对从未手动保存过卡片的设备成立。只 Warn 不阻断 sync;幂等
-		// (ensure 注册表对齐,managed 铸 key lazy-mint 铸一次存一次)。
-		go EnsureOpenVikingMatchesConfig()
+		// OpenViking 托管接线补跑(2026-11-26 默认开翻转):boot 挂点早于 owner
+		// 推送凭据,首个登录周期内 boot 首试必然空手而归;凭据落地后唤醒自愈
+		// 循环立即重试(批次 1 spec §5.1:补跑改为唤醒,归零退避)。非阻塞,不
+		// 阻断 sync;幂等。
+		wakeOpenVikingHeal(openVikingWakeExternal)
 	}
 	if !registered || !enabled {
 		logger.Info(fmt.Sprintf("[AGENT-BOOT] sync_now complete remote_connection=skipped reason=not_registered_or_disabled device_id=%s registered=%t enabled=%t", deviceID, registered, enabled))

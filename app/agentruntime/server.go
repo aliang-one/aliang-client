@@ -112,11 +112,10 @@ func StartLocalServer() error {
 	// 注册且 command 最新;关=确保注销)。只 Warn 不阻断启动;应用细节见
 	// services.EnsurePeerMCPMatchesConfig。
 	services.EnsurePeerMCPMatchesConfig()
-	// OpenViking 跨设备记忆面自愈(spec Phase2 §7.2):按 customer.openviking
-	// 对齐注册表+claude.json+codex 托管块。默认开(2026-11-26 产品拍板;
-	// 显式 false=清理对齐);managed 凭据端点未就绪时按增强层失败语义跳过
-	// 本 boot。只 Warn 不阻断启动。
-	services.EnsureOpenVikingMatchesConfig()
+	// OpenViking 跨设备记忆面自愈(批次 1 spec §5.1):独立退避循环,首试即做,
+	// 失败按 30s→10m 退避重试,登录/apply/purge/capture 401 唤醒立即重试。此前
+	// 是 boot 单次 ensure——失败一次即长期空转。循环体自带 recover,不阻断启动。
+	services.StartOpenVikingHeal()
 	// OpenViking 心跳拨测(spec Phase2 §7.5):每 10 分钟轻探 /health,连续
 	// 3 次失败置「不可达」状态(仪表盘卡消费)。进程级一次;不做自动关停。
 	services.StartOpenVikingProbe()
@@ -294,8 +293,8 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agent/fs/rename", agentHandler.HandleWebTerminalFSRename)
 	mux.HandleFunc("POST /api/agent/fs/delete", agentHandler.HandleWebTerminalFSDelete)
 	// OpenViking 跨设备记忆面读点/apply/spec §6.3 云端 purge(spec Phase2
-	// §7.5/§7.7):状态/拨测/对齐真身住本 runtime(boot 处
-	// StartOpenVikingProbe/EnsureOpenVikingMatchesConfig 在此),core routes.go
+	// §7.5/§7.7):状态/拨测/对齐真身住本 runtime(boot 处 StartOpenVikingProbe/
+	// StartOpenVikingHeal 在此),core routes.go
 	// 侧同名注册只做 proxyIfNeeded 透传(handler 注释自证)。0829febd 落地时漏
 	// 了本侧注册=404 透传(双注册教训,2026-10-21 同族),parity 护栏
 	// 2026-11-21 坐实补齐;purge 端点落地即带本侧注册(2026-11-27 评审 Critical,

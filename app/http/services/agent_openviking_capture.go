@@ -188,11 +188,11 @@ var openVikingProbeStart sync.Once
 func StartOpenVikingProbe() {
 	openVikingProbeStart.Do(func() {
 		go func() {
-			openvikingProbeTick()
+			openvikingPeriodicTick() // boot 首探:拨测 + 周期 ticker 的唤醒条件
 			ticker := time.NewTicker(openVikingProbeInterval)
 			defer ticker.Stop()
 			for range ticker.C {
-				openvikingProbeTick()
+				openvikingPeriodicTick()
 			}
 		}()
 	})
@@ -210,6 +210,9 @@ func openvikingProbeHealthURL(endpoint string) string {
 }
 
 // openvikingProbeTick 单轮拨测(测试注入点):未启用/无条目 → 状态复位跳过。
+// 只更新状态,不发唤醒——自愈循环每次尝试之后与 apply 的异步拨测都调它;唤醒
+// 条件只在 openvikingPeriodicTick(周期 ticker)里评估,防「失败 → 拨测发现未
+// 对齐 → 唤醒 → 重试」自激成环。
 func openvikingProbeTick() {
 	if !config.GetGlobalConfig().EffectiveOpenVikingEnabled() {
 		openVikingProbeFails.Store(0)

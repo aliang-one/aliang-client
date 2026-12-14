@@ -602,27 +602,15 @@ func claudeEntryEqual(a interface{}, b map[string]interface{}) bool {
 	return err1 == nil && err2 == nil && string(ab) == string(bb)
 }
 
-// EnsureOpenVikingMatchesConfig 单次接线(agentHome 注入),只 Warn 不阻断。
-func EnsureOpenVikingMatchesConfig() {
-	if err := EnsureOpenVikingMatchesConfigForTest(agentHome()); err != nil {
-		logger.Warn(fmt.Sprintf("openviking: startup heal failed (不阻断 boot,修复后下次启动补齐): %v", err))
-	}
-}
-
-// EnsureOpenVikingMatchesConfigForTest home 可注入的单次接线;failed / partial
-// 返回原因,ok / byo / off 返回 nil。
-func EnsureOpenVikingMatchesConfigForTest(home string) error {
-	out := openVikingAttempt(home, openVikingDefaultDeps(), false)
-	if out.Superseded {
-		return nil
-	}
-	return out.errForCaller()
+// openVikingAttemptOnce 生产入口:生产依赖 + agentHome(自愈循环与 apply 共用)。
+func openVikingAttemptOnce(takeOver bool) openVikingAttemptOutcome {
+	return openVikingAttempt(agentHome(), openVikingDefaultDeps(), takeOver)
 }
 
 // ApplyOpenVikingNow 显式 apply(spec §6 双通道之「显式 apply 端点」):开关切换
 // 后不必等下个 boot,保存即对齐三处。失败原因原样上抛(HTTP 层转 500 透出)。
 func (s *AgentService) ApplyOpenVikingNow() error {
-	out := openVikingAttempt(agentHome(), openVikingDefaultDeps(), false)
+	out := openVikingAttemptOnce(false)
 	if out.Superseded {
 		return nil
 	}
@@ -723,7 +711,13 @@ func (s *AgentService) OpenVikingPurge() error {
 	if cfg.EffectiveOpenVikingEnabled() && cfg.EffectiveOpenVikingMode() == config.OpenVikingModeBYO {
 		return &OpenVikingPurgeStatusError{Status: http.StatusBadRequest, Text: "byo_not_supported"}
 	}
-	return openvikingPurgeRemoteImpl()
+	if err := openvikingPurgeRemoteImpl(); err != nil {
+		return err
+	}
+	// purge 成功后唤醒自愈循环(spec §5.1 外部唤醒之一):托管模式重新取
+	// credential 拿到新 key,三处改写。
+	wakeOpenVikingHeal(openVikingWakeExternal)
+	return nil
 }
 
 // openvikingPurgeRemote 云端调用,契约逐字段照 fetchOpenVikingCredential
