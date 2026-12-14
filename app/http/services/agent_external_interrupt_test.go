@@ -40,6 +40,10 @@ func stubExternalInterrupt(t *testing.T, respondErr error) *atomic.Int64 {
 	var lastPid atomic.Int64
 	previousSignal := externalInterruptFunc
 	previousMatch := externalInterruptTargetMatches
+	previousEscape := externalEscapeFunc
+	// Esc 注入桩：默认强制失败 → 既有用例全部走 SIGINT 回落路径，且绝不碰测试
+	// 进程所在的真实终端（开发机交互式 go test 时 stdin 可能就是 tty）。
+	externalEscapeFunc = func(pid int) error { return errors.New("esc injection stubbed to fail") }
 	externalInterruptFunc = func(pid int) error {
 		lastPid.Store(int64(pid))
 		return respondErr
@@ -51,6 +55,7 @@ func stubExternalInterrupt(t *testing.T, respondErr error) *atomic.Int64 {
 	t.Cleanup(func() {
 		externalInterruptFunc = previousSignal
 		externalInterruptTargetMatches = previousMatch
+		externalEscapeFunc = previousEscape
 	})
 	return &lastPid
 }
@@ -81,6 +86,42 @@ func TestInterruptExternalClaudeTurnSignalsLivePid(t *testing.T) {
 
 	require.True(t, ok)
 	assert.Equal(t, os.Getpid(), lastStubbedPid(lastPid))
+	assert.Equal(t, os.Getpid(), pid)
+}
+
+// 首选注入真正的 Esc 键：成功时不得再发 SIGINT（2026-12-14 真机 A/B：CC 2.1.286
+// 上 SIGINT 会让 TUI 直接退出，Esc 只中断回合）。
+func TestInterruptExternalClaudeTurnPrefersEscInjection(t *testing.T) {
+	const sid = "interrupt-esc-first"
+	home := externalInterruptFixture(t, sid, livePidRecord(t, sid, `"status":"busy","entrypoint":"cli"`))
+	lastSigint := stubExternalInterrupt(t, nil) // 同时把 Esc 桩设成失败
+	var escPid atomic.Int64
+	previousEscape := externalEscapeFunc
+	externalEscapeFunc = func(pid int) error {
+		escPid.Store(int64(pid))
+		return nil
+	}
+	t.Cleanup(func() { externalEscapeFunc = previousEscape })
+
+	pid, ok := interruptExternalClaudeTurn(home, sid)
+
+	require.True(t, ok)
+	assert.Equal(t, os.Getpid(), int(escPid.Load()))
+	assert.Equal(t, os.Getpid(), pid)
+	assert.Zero(t, lastStubbedPid(lastSigint), "Esc 注入成功后不应再发 SIGINT")
+}
+
+// Esc 注入不可用/失败（非 Linux、TIOCSTI 被内核收紧、stdin 非 tty）→ 回落 SIGINT
+// （旧行为），停不下回合比退出 TUI 更糟，所以回落必须仍然发生。
+func TestInterruptExternalClaudeTurnFallsBackToSIGINTWhenEscFails(t *testing.T) {
+	const sid = "interrupt-esc-fails"
+	home := externalInterruptFixture(t, sid, livePidRecord(t, sid, `"status":"busy","entrypoint":"cli"`))
+	lastSigint := stubExternalInterrupt(t, nil) // Esc 桩默认失败
+
+	pid, ok := interruptExternalClaudeTurn(home, sid)
+
+	require.True(t, ok)
+	assert.Equal(t, os.Getpid(), lastStubbedPid(lastSigint))
 	assert.Equal(t, os.Getpid(), pid)
 }
 

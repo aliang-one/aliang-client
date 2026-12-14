@@ -19,14 +19,23 @@ import (
 // m.sessions, no cancel func), so an ai.stop cannot cancel a Go context.
 // What it CAN do is find the live TUI process via the per-pid record Claude
 // Code keeps in ~/.claude/sessions/<pid>.json (the same records
-// loadClaudeRenameRecords reads for the busy/idle overlay) and deliver SIGINT —
-// the exact signal the user's Esc keypress produces: the current turn aborts
-// and the TUI stays open at its prompt. SIGKILL is never an option here: it
-// would murder the interactive session the user is sitting in.
+// loadClaudeRenameRecords reads for the busy/idle overlay) and deliver the
+// user's Esc keypress: the current turn aborts and the TUI stays open at its
+// prompt. Delivery is a real Esc injected into the TUI's tty (TIOCSTI, Linux) —
+// SIGINT is only the fallback (2026-12-14 real-device A/B on Claude Code
+// 2.1.286: SIGINT to a busy TUI EXITS it, Esc key only interrupts the turn).
+// SIGKILL is never an option here: it would murder the interactive session the
+// user is sitting in.
+
+// externalEscapeFunc injects one Esc keypress into the TUI's tty (the primary
+// delivery; platform files install the default, nil = unsupported). Tests swap
+// it to capture the pid / force the fallback path.
+var externalEscapeFunc = injectExternalTUIEscape
 
 // externalInterruptFunc delivers the interrupt signal to a pid. Platform files
 // install the default (unix: SIGINT via kill(2); windows/other: unsupported);
-// tests swap it to capture the pid and control the outcome.
+// tests swap it to capture the pid and control the outcome. Only reached when
+// Esc injection is unavailable or failed.
 var externalInterruptFunc = defaultExternalInterrupt
 
 // externalInterruptTargetMatches is a best-effort identity check against pid
@@ -38,8 +47,8 @@ var externalInterruptFunc = defaultExternalInterrupt
 // probe never degrades the feature; tests swap it to simulate a mismatch.
 var externalInterruptTargetMatches = defaultExternalInterruptTargetMatches
 
-// externalInterruptDebounce windows repeated SIGINTs for the same session:
-// Claude Code's double-Esc (two SIGINTs in quick succession) QUITS the whole
+// externalInterruptDebounce windows repeated deliveries for the same session:
+// Claude Code's double-Esc (two interrupts in quick succession) QUITS the whole
 // TUI, and this feature's contract is "interrupt the turn, keep the TUI
 // open". Repeated ai.stop deliveries (server retry after a lost reply, or a
 // second tap before the button greys out) must stay idempotent.
@@ -134,6 +143,36 @@ func interruptExternalClaudeTurn(home, nativeSessionID string) (pid int, ok bool
 		return record.PID, true
 	}
 	externalInterruptMu.Unlock()
+	deliver := func(how string) {
+		externalInterruptMu.Lock()
+		if len(externalInterruptRecent) >= externalInterruptRecentCap {
+			oldestKey := ""
+			var oldest time.Time
+			for key, ts := range externalInterruptRecent {
+				if oldestKey == "" || ts.Before(oldest) {
+					oldestKey, oldest = key, ts
+				}
+			}
+			if oldestKey != "" {
+				delete(externalInterruptRecent, oldestKey)
+			}
+		}
+		externalInterruptRecent[nativeSessionID] = time.Now()
+		externalInterruptMu.Unlock()
+		logger.Info(fmt.Sprintf("ai.stop.external: %s home=%q native=%s pid=%d", how, home, nativeSessionID, record.PID))
+	}
+	// 首选注入真正的 Esc 键（TIOCSTI）：CC 2.1.286 真机上 SIGINT 会让 TUI 直接
+	// 退出，Esc 键才符合「中断回合、TUI 保持打开」的契约。注入不可用/失败（非
+	// Linux、内核收紧 TIOCSTI、stdin 不是 tty）才回落 SIGINT——旧行为，至少仍能
+	// 停下回合。
+	if externalEscapeFunc != nil {
+		if err := externalEscapeFunc(record.PID); err == nil {
+			deliver("Esc injected (tty)")
+			return record.PID, true
+		} else {
+			logger.Info(fmt.Sprintf("ai.stop.external: esc inject failed, falling back to SIGINT home=%q native=%s pid=%d error=%v", home, nativeSessionID, record.PID, err))
+		}
+	}
 	if externalInterruptFunc == nil {
 		return 0, false
 	}
@@ -141,22 +180,7 @@ func interruptExternalClaudeTurn(home, nativeSessionID string) (pid int, ok bool
 		logger.Info(fmt.Sprintf("ai.stop.external: signal failed home=%q native=%s pid=%d error=%v", home, nativeSessionID, record.PID, err))
 		return 0, false
 	}
-	externalInterruptMu.Lock()
-	if len(externalInterruptRecent) >= externalInterruptRecentCap {
-		oldestKey := ""
-		var oldest time.Time
-		for key, ts := range externalInterruptRecent {
-			if oldestKey == "" || ts.Before(oldest) {
-				oldestKey, oldest = key, ts
-			}
-		}
-		if oldestKey != "" {
-			delete(externalInterruptRecent, oldestKey)
-		}
-	}
-	externalInterruptRecent[nativeSessionID] = time.Now()
-	externalInterruptMu.Unlock()
-	logger.Info(fmt.Sprintf("ai.stop.external: SIGINT delivered (one Esc) home=%q native=%s pid=%d", home, nativeSessionID, record.PID))
+	deliver("SIGINT delivered (fallback)")
 	return record.PID, true
 }
 

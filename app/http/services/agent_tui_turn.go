@@ -523,7 +523,8 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	// 订阅名单——不订回来，started 帧蒸发，云端 run_state 永卡上一轮终态。
 	m.ensureRemoteAISessionSubscribed(session.id)
 	defer m.clearTUITurnSessionState(session)
-	// 停止语义：ctx 取消时对 TUI pid 发一次 SIGINT（=一次 Esc，TUI 保持打开）。
+	// 停止语义：ctx 取消时给 TUI 送一次 Esc（注入 tty；不可用才回落 SIGINT——
+	// CC 2.1.286 真机上 SIGINT 会让 TUI 直接退出），TUI 保持打开。
 	defer func() {
 		if runCtx.Err() != nil {
 			interruptExternalClaudeTurn(plan.Home, plan.NativeSessionID)
