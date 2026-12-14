@@ -398,12 +398,14 @@ func (s *AgentService) OpenVikingPurge() error {
 }
 
 // openvikingPurgeRemote 云端调用,契约逐字段照 fetchOpenVikingCredential
-// (同文件):URL=<APIBaseURL>/api/agent/openviking/purge;凭据两级回落
+// (同文件):URL=<AgentBaseURL>/api/agent/openviking/purge;凭据两级回落
 // (转发槽 UserAccessToken → effectiveAgentRegisterAuthHeader);必带
 // X-Aliang-Device-ID。云端非 200 原样透传状态码与原因;调用超时(无远端
-// 状态码)本地合成 504。
+// 状态码)本地合成 504。基址=AgentBaseURL(批次 1 spec §5.7 必修):purge 与
+// credential 同在 PhoneServer 的 agent 面,APIBaseURL 是官网 Go 后端、没有这族
+// 路由,拨错基址恒 404。
 func openvikingPurgeRemote() error {
-	base := strings.TrimRight(strings.TrimSpace(config.GetGlobalConfig().APIBaseURL()), "/")
+	base := strings.TrimRight(strings.TrimSpace(config.GetGlobalConfig().AgentBaseURL()), "/")
 	if base == "" {
 		return fmt.Errorf("api_server 未配置")
 	}

@@ -3,6 +3,7 @@ package services
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,5 +138,30 @@ func TestOpenVikingPurgeGateByoDetectedDoesNotBlock(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("byo_detected must reach remote")
+	}
+}
+
+// 2026-12-06 基址回归钉(批次 1 spec §5.7 必修):purge 与 credential 同在
+// PhoneServer 的 agent 面,原样合并隐私分支时拨的是 APIBaseURL(官网 Go 后端没有
+// 该路由),删除按钮必 404。错误信息须指向 agent_server。
+func TestOpenVikingPurgeDialsAgentServerNotAPIServer(t *testing.T) {
+	old := config.GetGlobalConfig()
+	config.SetGlobalConfig(&config.Config{
+		Core: &config.CoreConfig{
+			APIServer:   "https://backend.example.invalid",     // 被打到这里=回归
+			AgentServer: "https://agentserver.example.invalid", // 拨不出去=真值在错误信息里
+		},
+	})
+	t.Cleanup(func() { config.SetGlobalConfig(old) })
+
+	err := openvikingPurgeRemote()
+	if err == nil {
+		t.Fatal("不可达端点必须返回错误")
+	}
+	if strings.Contains(err.Error(), "backend.example.invalid") {
+		t.Fatalf("purge 调用不得拨 api_server(官网后端无此路由): %v", err)
+	}
+	if !strings.Contains(err.Error(), "agentserver.example.invalid") {
+		t.Fatalf("purge 调用应拨 agent_server: %v", err)
 	}
 }
