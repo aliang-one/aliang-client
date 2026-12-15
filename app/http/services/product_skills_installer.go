@@ -25,7 +25,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"aliang.one/nursorgate/app"
 	"aliang.one/nursorgate/common/logger"
 	"aliang.one/nursorgate/processor/config"
 )
@@ -545,4 +547,142 @@ func applyCodexAgentDocs(content string, block string, remove bool) (string, boo
 		return block, true
 	}
 	return content + "\n" + block, true
+}
+
+// codexAgentDocsFile precheck 之后的 AGENTS.md 现状。
+type codexAgentDocsFile struct {
+	content  string
+	hasBlock bool
+}
+
+// precheckCodexAgentDocs 读取 AGENTS.md 现状。reason 非空 = 不动文件;
+// informational 为 true 表示按 Info 记录(<home>/.codex 不存在或不是目录——
+// 没装 codex 的用户每次启动都会走到这里,不该吃一条 Warn),否则按 Warn 记录。
+// 写入与摘除复用本函数(spec §5.4):另写一条摘除路径的话,它会用 rename 把
+// 符号链接换成普通文件。
+func precheckCodexAgentDocs(home string) (file codexAgentDocsFile, reason string, informational bool) {
+	if home == "" {
+		return file, "agent home unavailable", true
+	}
+	dir := filepath.Join(home, ".codex")
+	// 只认 <home>/.codex,不认 CODEX_HOME(与 peer MCP 和注册表的既有做法一致)。
+	// Stat 跟随目录软链:dotfiles 用户把 .codex 指到别处是常见做法。
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return file, "codex home unavailable", true
+	}
+	path := filepath.Join(dir, codexAgentDocsFileName)
+	fileInfo, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return file, "", false
+		}
+		return file, fmt.Sprintf("lstat %s: %v", path, err), false
+	}
+	if fileInfo.Mode()&os.ModeSymlink != 0 {
+		return file, codexAgentDocsFileName + " is a symlink", false
+	}
+	if !fileInfo.Mode().IsRegular() {
+		return file, codexAgentDocsFileName + " is not a regular file", false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return file, fmt.Sprintf("read %s: %v", path, err), false
+	}
+	if !utf8.Valid(raw) {
+		return file, codexAgentDocsFileName + " is not valid UTF-8", false
+	}
+	content := string(raw)
+	_, _, ok := codexAgentDocsSegment(content)
+	if !ok && (strings.Contains(content, codexAgentDocsStartMarker) || strings.Contains(content, codexAgentDocsEndMarker)) {
+		return file, codexAgentDocsFileName + " managed-block markers are malformed (expect exactly one start then one end)", false
+	}
+	return codexAgentDocsFile{content: content, hasBlock: ok}, "", false
+}
+
+// writeCodexAgentDocs 落盘:带权限的原子写入口(新文件 0644,已存在保留原权限;
+// 临时文件是点前缀随机名、不建父目录——与「.codex 不存在则跳过」一致)。
+func writeCodexAgentDocs(home string, content string) error {
+	path := filepath.Join(home, ".codex", codexAgentDocsFileName)
+	return writePeerMCPFileAtomicMode(path, []byte(content), codexAgentDocsFilePerm)
+}
+
+// codexAgentDocsOverridePresent 同目录存在非空的 AGENTS.override.md:codex 只读
+// override、忽略 AGENTS.md,产品指南对 codex 不生效。
+func codexAgentDocsOverridePresent(home string) bool {
+	info, err := os.Stat(filepath.Join(home, ".codex", codexAgentDocsOverrideName))
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// ensureCodexAgentDocsFor 把 ~/.codex/AGENTS.md 的托管块对齐到技能清单。
+// 总闸开:写入或整段替换(内容未变跳写);总闸关:有块则摘除、无块则不动文件。
+// 只由 EnsureProductSkillsInstalled 调用——mesh-runbook 的薄包装不走这里,
+// 否则会写出只含 mesh-runbook 的索引。
+func ensureCodexAgentDocsFor(home string, skills []productSkill) {
+	enabled := config.GetGlobalConfig().EffectiveAgentCoreSkillsEnabled()
+	file, reason, informational := precheckCodexAgentDocs(home)
+	if reason != "" {
+		if informational {
+			logger.Info("codex-agent-docs: skipped reason=" + reason)
+		} else {
+			logger.Warn("codex-agent-docs: skipped reason=" + reason)
+		}
+		return
+	}
+	path := filepath.Join(home, ".codex", codexAgentDocsFileName)
+	if !enabled {
+		next, changed := applyCodexAgentDocs(file.content, "", true)
+		if !changed {
+			return // 没有托管块:静默 no-op,不建、不动文件
+		}
+		if err := writeCodexAgentDocs(home, next); err != nil {
+			logger.Warn(fmt.Sprintf("codex-agent-docs: remove failed, file untouched err=%v", err))
+			return
+		}
+		logger.Info("codex-agent-docs: managed block removed path=" + path)
+		return
+	}
+	block := buildCodexAgentDocsBlock(home, productSkillsAsCodexDocs(skills))
+	if err := codexAgentDocsSelfCheck(block); err != nil {
+		logger.Warn(fmt.Sprintf("codex-agent-docs: refused to write, self-check failed err=%v", err))
+		return
+	}
+	next, changed := applyCodexAgentDocs(file.content, block, false)
+	if changed {
+		if err := writeCodexAgentDocs(home, next); err != nil {
+			logger.Warn(fmt.Sprintf("codex-agent-docs: write failed, file untouched err=%v", err))
+			return
+		}
+		logger.Info("codex-agent-docs: managed block aligned path=" + path)
+	}
+	if codexAgentDocsOverridePresent(home) {
+		logger.Warn("codex-agent-docs: " + codexAgentDocsOverrideName + " exists and is not empty; codex ignores AGENTS.md, so the product guide index is not delivered to codex")
+	}
+}
+
+// ensureProductSkillsInstalledFromFS 可注入 home 与 fs.FS 的顶层编排体(供失败向用例直测):
+// 先加载嵌入集,再对齐技能文件与 codex 托管块。嵌入集读取失败时(spec §7)只 Warn、
+// 跳过本次同步并保留现场技能与 AGENTS.md 既有托管块——总闸开启时绝不用空列表覆写清空
+// 索引;仅在总闸关闭时仍执行摘除(关闭即移除的纪律不因嵌入集损坏而失效)。
+func ensureProductSkillsInstalledFromFS(home string, fsys fs.FS) {
+	skills, warnings, err := loadProductSkills(fsys)
+	if err != nil {
+		logger.Warn("product-skills: install failed err=" + err.Error())
+		if !config.GetGlobalConfig().EffectiveAgentCoreSkillsEnabled() {
+			ensureCodexAgentDocsFor(home, nil)
+		}
+		return
+	}
+	for _, w := range warnings {
+		logger.Warn(w)
+	}
+	ensureProductSkillsInstalledFor(home, skills)
+	ensureCodexAgentDocsFor(home, skills)
+}
+
+// EnsureProductSkillsInstalled 启动自愈(runtime/agent 56433 进程启动位专用):
+// 按 embed 源真值对齐 ~/.claude/skills/ 下的全部产品技能,再按同一份清单对齐
+// ~/.codex/AGENTS.md 的托管块。只记日志,不抛、不阻断。
+func EnsureProductSkillsInstalled() {
+	ensureProductSkillsInstalledFromFS(productSkillsHome(), app.ProductSkillsFS)
 }

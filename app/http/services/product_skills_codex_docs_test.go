@@ -1,11 +1,16 @@
 package services
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"aliang.one/nursorgate/app"
 )
 
 // ---------------------------------------------------------------------------
@@ -272,5 +277,396 @@ func TestApplyCodexAgentDocsRemoveTreatsCRLFAsOneNewline(t *testing.T) {
 		if !changed || got != c.want {
 			t.Errorf("%s: 摘除 changed=%v got=%q want=%q", c.name, changed, got, c.want)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 落盘编排
+// ---------------------------------------------------------------------------
+
+func TestEnsureCodexAgentDocsCreatesFileWithBlock(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	productCodexDocsSeed(t, home, "", false)
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if got := productCodexDocsRead(t, home); got != productCodexDocsBlock(home, productCodexDocsSkills()) {
+		t.Fatalf("文件不存在时应创建且仅含托管块:\n%s", got)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(productCodexDocsPath(home))
+		if err != nil || info.Mode().Perm() != codexAgentDocsFilePerm {
+			t.Fatalf("新建 AGENTS.md 权限应为 %o err=%v perm=%v", codexAgentDocsFilePerm, err, info)
+		}
+	}
+}
+
+func TestEnsureCodexAgentDocsAppendThenRemoveRestoresBytes(t *testing.T) {
+	skills := productCodexDocsSkills()
+	for _, c := range []struct{ name, orig string }{
+		{"原内容带尾换行", "# 用户笔记\nline2\n"},
+		{"原内容是 CRLF", "# 用户笔记\r\nline2\r\n"},
+		{"原内容不带尾换行", "# 用户笔记"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			productSkillsGateOn(t)
+			home := t.TempDir()
+			productCodexDocsSeed(t, home, c.orig, true)
+			ensureCodexAgentDocsFor(home, skills)
+			if got := productCodexDocsRead(t, home); got != c.orig+"\n"+productCodexDocsBlock(home, skills) {
+				t.Fatalf("追加后字节应为「原内容 + 换行 + 块」:\n%s", got)
+			}
+			productSkillsGateOff(t)
+			ensureCodexAgentDocsFor(home, skills)
+			if got := productCodexDocsRead(t, home); got != c.orig {
+				t.Fatalf("关闸摘除后应逐字节还原 got=%q want=%q", got, c.orig)
+			}
+		})
+	}
+}
+
+// 组合用例(spec §8):原内容为空 → 文件即块 → 关闸摘除 → 留 0 字节文件(不删文件)。
+func TestEnsureCodexAgentDocsEmptyOriginalEndsAsZeroByteFile(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	productCodexDocsSeed(t, home, "", true)
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if got := productCodexDocsRead(t, home); got != productCodexDocsBlock(home, productCodexDocsSkills()) {
+		t.Fatalf("原内容为空时文件应即托管块: %q", got)
+	}
+	productSkillsGateOff(t)
+	ensureCodexAgentDocsFor(home, nil)
+	info, err := os.Stat(productCodexDocsPath(home))
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("摘除后应留 0 字节文件 err=%v size=%v", err, info)
+	}
+}
+
+// 与其它工具的托管块共存:只换自己那一段,原有字节前缀不变。
+func TestEnsureCodexAgentDocsReplacesOnlyOwnSegment(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	// 本机 AGENTS.md 里已有一段其它工具(CodeGraph)的托管块。
+	other := "<!-- codegraph:begin -->\nCodeGraph instructions\n<!-- codegraph:end -->\n"
+	productCodexDocsSeed(t, home, other, true)
+	skills := productCodexDocsSkills()
+	ensureCodexAgentDocsFor(home, skills)
+	if got := productCodexDocsRead(t, home); got != other+"\n"+productCodexDocsBlock(home, skills) {
+		t.Fatalf("原有字节前缀应保持不变:\n%s", got)
+	}
+	skills2 := append(append([]productSkill(nil), skills...), productSkill{dir: "aliang-x", description: "d"})
+	ensureCodexAgentDocsFor(home, skills2)
+	got := productCodexDocsRead(t, home)
+	if got != other+"\n"+productCodexDocsBlock(home, skills2) {
+		t.Fatalf("技能清单变化时应只替换托管块整段:\n%s", got)
+	}
+	if strings.Count(got, "<!-- codegraph:begin -->") != 1 || !strings.Contains(got, "CodeGraph instructions") {
+		t.Fatalf("其它工具的托管块不得被覆盖:\n%s", got)
+	}
+}
+
+func TestEnsureCodexAgentDocsIdempotentKeepsMtime(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	productCodexDocsSeed(t, home, "", false)
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	pinned := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(productCodexDocsPath(home), pinned, pinned); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	info, err := os.Stat(productCodexDocsPath(home))
+	if err != nil || !info.ModTime().Equal(pinned) {
+		t.Fatalf("整段内容未变时应跳写 err=%v mtime=%v", err, info)
+	}
+}
+
+// 总闸关闭:没有托管块时不建、不动文件。
+func TestEnsureCodexAgentDocsGateOffLeavesForeignFileAlone(t *testing.T) {
+	productSkillsGateOff(t)
+	home := t.TempDir()
+	productCodexDocsSeed(t, home, "", false)
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if _, err := os.Stat(productCodexDocsPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("关闸且无托管块时不得建文件, stat err=%v", err)
+	}
+	orig := "# 用户自己的说明\n"
+	if err := os.WriteFile(productCodexDocsPath(home), []byte(orig), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if got := productCodexDocsRead(t, home); got != orig {
+		t.Fatalf("没有托管块的文件不得被改动: %q", got)
+	}
+}
+
+// <home>/.codex 不存在或不是目录:不凭空创建,跳过(spec §7)。
+func TestEnsureCodexAgentDocsCodexHomeMissingOrNotDir(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if _, err := os.Stat(filepath.Join(home, ".codex")); !os.IsNotExist(err) {
+		t.Fatalf("不得凭空创建 .codex, stat err=%v", err)
+	}
+
+	notDir := t.TempDir()
+	productSkillsSeedFile(t, filepath.Join(notDir, ".codex"), "占位\n")
+	ensureCodexAgentDocsFor(notDir, productCodexDocsSkills())
+	if got := productSkillsReadFile(t, filepath.Join(notDir, ".codex")); got != "占位\n" {
+		t.Fatalf(".codex 不是目录时应跳过: %q", got)
+	}
+}
+
+// .codex 本身是目录软链:跟随(dotfiles 用户把 .codex 指到别处是常见做法)。
+func TestEnsureCodexAgentDocsCodexHomeSymlinkFollowed(t *testing.T) {
+	productSkillsGateOn(t)
+	home, real := t.TempDir(), t.TempDir()
+	productSkillsSymlink(t, real, filepath.Join(home, ".codex"))
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if _, err := os.Stat(filepath.Join(real, codexAgentDocsFileName)); err != nil {
+		t.Fatalf("目录软链应跟随写入: %v", err)
+	}
+}
+
+// AGENTS.md 本身是符号链接:开闸不写、关闸不摘——不能用 rename 把链接换成普通文件。
+// 关闸分支须预置含合法托管块的内容:若摘除路径漏掉符号链接预检,会走到写回并把软链
+// rename 成普通文件;不含块会让 applyCodexAgentDocs 直接返回 changed=false 导致空过。
+func TestEnsureCodexAgentDocsSymlinkFileSkipped(t *testing.T) {
+	skills := productCodexDocsSkills()
+	for _, g := range []struct {
+		name string
+		on   bool
+	}{{"开闸", true}, {"关闸", false}} {
+		t.Run(g.name, func(t *testing.T) {
+			if g.on {
+				productSkillsGateOn(t)
+			} else {
+				productSkillsGateOff(t)
+			}
+			home, elsewhere := t.TempDir(), t.TempDir()
+			productCodexDocsSeed(t, home, "", false)
+			seed := "user bytes\n"
+			if !g.on {
+				seed = "user bytes\n\n" + productCodexDocsBlock(home, skills)
+			}
+			productSkillsSeedFile(t, filepath.Join(elsewhere, "real.md"), seed)
+			productSkillsSymlink(t, filepath.Join(elsewhere, "real.md"), productCodexDocsPath(home))
+			ensureCodexAgentDocsFor(home, skills)
+			if got := productSkillsReadFile(t, filepath.Join(elsewhere, "real.md")); got != seed {
+				t.Fatalf("不得写穿符号链接: %q", got)
+			}
+			if info, err := os.Lstat(productCodexDocsPath(home)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("符号链接不得被换成普通文件 err=%v", err)
+			}
+		})
+	}
+}
+
+// 不是合法 UTF-8(PowerShell 5.1 写出的 UTF-16 追加后会变成混合编码):开闸不写、关闸不摘。
+// 关闸分支须在非法字节旁混入合法托管块,否则漏掉 utf8.Valid 预检时 applyCodexAgentDocs
+// 会因找不到块返回 changed=false 而让用例空过。
+func TestEnsureCodexAgentDocsInvalidUTF8Skipped(t *testing.T) {
+	skills := productCodexDocsSkills()
+	for _, g := range []struct {
+		name string
+		on   bool
+	}{{"开闸", true}, {"关闸", false}} {
+		t.Run(g.name, func(t *testing.T) {
+			if g.on {
+				productSkillsGateOn(t)
+			} else {
+				productSkillsGateOff(t)
+			}
+			home := t.TempDir()
+			productCodexDocsSeed(t, home, "", false)
+			orig := []byte("PowerShell 写出的内容 \xff\xfe\n")
+			if !g.on {
+				orig = append(orig, []byte("\n"+productCodexDocsBlock(home, skills))...)
+			}
+			if err := os.WriteFile(productCodexDocsPath(home), orig, 0o644); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			ensureCodexAgentDocsFor(home, skills)
+			if got, err := os.ReadFile(productCodexDocsPath(home)); err != nil || !bytes.Equal(got, orig) {
+				t.Fatalf("非 UTF-8 文件字节不得改动 err=%v", err)
+			}
+		})
+	}
+}
+
+// 标记重复、只有开始、只有结束、顺序颠倒:写入与摘除都不执行。
+func TestEnsureCodexAgentDocsMalformedMarkersSkipped(t *testing.T) {
+	mid := "正文\n"
+	shapes := map[string]string{
+		"重复开始": codexAgentDocsStartMarker + "\n" + codexAgentDocsStartMarker + "\n" + codexAgentDocsEndMarker + "\n",
+		"只有开始": mid + codexAgentDocsStartMarker + "\n",
+		"只有结束": mid + codexAgentDocsEndMarker + "\n",
+		"顺序颠倒": mid + codexAgentDocsEndMarker + "\n" + codexAgentDocsStartMarker + "\n",
+	}
+	for name, orig := range shapes {
+		for _, on := range []bool{true, false} {
+			gate := "关闸"
+			if on {
+				gate = "开闸"
+			}
+			t.Run(name+"/"+gate, func(t *testing.T) {
+				if on {
+					productSkillsGateOn(t)
+				} else {
+					productSkillsGateOff(t)
+				}
+				home := t.TempDir()
+				productCodexDocsSeed(t, home, orig, true)
+				ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+				if got := productCodexDocsRead(t, home); got != orig {
+					t.Fatalf("标记异常时文件字节不得改动:\n got=%q\nwant=%q", got, orig)
+				}
+			})
+		}
+	}
+}
+
+// 同目录存在非空的 AGENTS.override.md:照常写入托管块(codex 会忽略 AGENTS.md,
+// 安装器只负责告警)。
+func TestEnsureCodexAgentDocsOverrideFileStillWrites(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	productCodexDocsSeed(t, home, "", false)
+	productSkillsSeedFile(t, filepath.Join(home, ".codex", codexAgentDocsOverrideName), "# 覆盖文件\n")
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if got := productCodexDocsRead(t, home); got != productCodexDocsBlock(home, productCodexDocsSkills()) {
+		t.Fatalf("存在 override 文件时仍应照常写入托管块:\n%s", got)
+	}
+}
+
+// 写前自检未通过:拒写。
+func TestEnsureCodexAgentDocsSelfCheckRefusesWrite(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	productCodexDocsSeed(t, home, "", false)
+	forged := []productSkill{{dir: codexAgentDocsStartMarker, description: "d"}}
+	ensureCodexAgentDocsFor(home, forged)
+	if _, err := os.Stat(productCodexDocsPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("自检未过应拒写, stat err=%v", err)
+	}
+}
+
+// 临时文件写失败:原文件字节不动。
+func TestEnsureCodexAgentDocsTempWriteFailureKeepsOriginal(t *testing.T) {
+	productSkillsGateOn(t)
+	skipWhenPermissionBitsIgnored(t)
+	home := t.TempDir()
+	orig := "# 用户笔记\n"
+	productCodexDocsSeed(t, home, orig, true)
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.Chmod(codexDir, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(codexDir, 0o755) }) // 须先于 TempDir 清理执行
+
+	ensureCodexAgentDocsFor(home, productCodexDocsSkills())
+	if got := productCodexDocsRead(t, home); got != orig {
+		t.Fatalf("写失败时原文件字节不得改动: %q", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 顶层入口与 boot 挂点
+// ---------------------------------------------------------------------------
+
+// 生产路径整条走一遍:真实嵌入集 → 技能落盘 + codex 托管块;再跑一次零写入。
+func TestEnsureProductSkillsInstalledEndToEnd(t *testing.T) {
+	productSkillsGateOn(t)
+	oldHome := productSkillsHome
+	home := t.TempDir()
+	productSkillsHome = func() string { return home }
+	t.Cleanup(func() { productSkillsHome = oldHome })
+	// 安装器不凭空创建 ~/.codex(spec §5.4),端到端用例自己把它造出来。
+	productCodexDocsSeed(t, home, "", false)
+
+	EnsureProductSkillsInstalled()
+
+	skills, _, err := loadProductSkills(app.ProductSkillsFS)
+	if err != nil || len(skills) == 0 {
+		t.Fatalf("load embedded skills: %v(%d 个)", err, len(skills))
+	}
+	pinned := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, s := range skills {
+		for _, f := range s.files {
+			path := productSkillTargetPath(home, s.dir, f.rel)
+			if got := productSkillsReadFile(t, path); got != string(f.data) {
+				t.Fatalf("%s/%s 落盘内容与嵌入内容不一致", s.dir, f.rel)
+			}
+			if err := os.Chtimes(path, pinned, pinned); err != nil {
+				t.Fatalf("Chtimes: %v", err)
+			}
+		}
+	}
+	if got := productCodexDocsRead(t, home); got != productCodexDocsBlock(home, skills) {
+		t.Fatalf("codex 托管块与嵌入清单产出的不一致:\n%s", got)
+	}
+	if err := os.Chtimes(productCodexDocsPath(home), pinned, pinned); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+
+	EnsureProductSkillsInstalled()
+
+	for _, s := range skills {
+		for _, f := range s.files {
+			info, err := os.Stat(productSkillTargetPath(home, s.dir, f.rel))
+			if err != nil || !info.ModTime().Equal(pinned) {
+				t.Fatalf("第二次安装动了 %s/%s err=%v", s.dir, f.rel, err)
+			}
+		}
+	}
+	if info, err := os.Stat(productCodexDocsPath(home)); err != nil || !info.ModTime().Equal(pinned) {
+		t.Fatalf("第二次安装动了 AGENTS.md err=%v", err)
+	}
+}
+
+// 嵌入资源读失败(spec §7):总闸开启时跳过同步、保留现场既有的有效托管块(绝不用空技能
+// 列表把索引覆写清空);总闸关闭时仍执行摘除(关闭即移除的纪律不因嵌入集损坏而失效)。
+func TestEnsureProductSkillsInstalledFromFSReadFailure(t *testing.T) {
+	skills := productCodexDocsSkills()
+	origPrefix := "# 用户笔记\n"
+
+	t.Run("总闸开启时保留现场托管块", func(t *testing.T) {
+		productSkillsGateOn(t)
+		home := t.TempDir()
+		existing := origPrefix + "\n" + productCodexDocsBlock(home, skills)
+		productCodexDocsSeed(t, home, existing, true)
+
+		ensureProductSkillsInstalledFromFS(home, productSkillsFailingFS{})
+
+		if got := productCodexDocsRead(t, home); got != existing {
+			t.Fatalf("嵌入集读失败且总闸开启时不得覆写清空已有托管块:\n got=%q\nwant=%q", got, existing)
+		}
+	})
+
+	t.Run("总闸关闭时仍摘除旧托管块", func(t *testing.T) {
+		productSkillsGateOff(t)
+		home := t.TempDir()
+		existing := origPrefix + "\n" + productCodexDocsBlock(home, skills)
+		productCodexDocsSeed(t, home, existing, true)
+
+		ensureProductSkillsInstalledFromFS(home, productSkillsFailingFS{})
+
+		if got := productCodexDocsRead(t, home); got != origPrefix {
+			t.Fatalf("嵌入集读失败但总闸关闭时仍应摘除旧托管块:\n got=%q\nwant=%q", got, origPrefix)
+		}
+	})
+}
+
+// boot 挂点:调的必须是新入口;旧入口换挂点后是 test-only,不得再有生产调用。
+func TestAgentRuntimeBootInstallsProductSkills(t *testing.T) {
+	raw, err := os.ReadFile("../../agentruntime/server.go")
+	if err != nil {
+		t.Fatalf("read server.go: %v", err)
+	}
+	src := string(raw)
+	if !strings.Contains(src, "services.EnsureProductSkillsInstalled()") {
+		t.Fatal("boot 挂点应调用 services.EnsureProductSkillsInstalled()")
+	}
+	if strings.Contains(src, "services.EnsureMeshRunbookInstalled()") {
+		t.Fatal("boot 挂点不得再调用 test-only 的 services.EnsureMeshRunbookInstalled()")
 	}
 }
