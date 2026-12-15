@@ -61,7 +61,7 @@ var openVikingContextBlockRe = regexp.MustCompile(`(?is)<openviking-context\b[^>
 // agentAIAttachmentPromptSuffix 拼进提示的 UI 产物):自标记行起,到下一个空行
 // 为止。其中是本机路径与 URL;内联的文本附件正文保留(属用户内容)。标记前的
 // 空行一并吃掉,免得留下三四个连续换行。
-var openVikingAttachmentListRe = regexp.MustCompile(`(?m)(?:\n\n|\n)?Attachments available for this request:\n(?:[^\n]+\n?)*`)
+var openVikingAttachmentListRe = regexp.MustCompile(`(?:\n\n|\n)?Attachments available for this request:\n(?:[^\n]+\n?)*`)
 
 // openVikingProbeState §7.5 拨测状态:连续失败计数 + 当前健康位,由仪表盘卡
 // (§7.7)与 integrations 报告(§7.5)消费。
@@ -155,24 +155,31 @@ func openvikingCaptureRun(ctx context.Context, sessionID, userText, assistantOut
 // 触发重新接线。日志里的 redacted=N 是上云前脱敏的命中数。
 func openVikingRecordCapture(sessionID string, msgs, redacted int, res openVikingRememberResult) {
 	tail := fmt.Sprintf("session=%s msgs=%d redacted=%d", sessionID, msgs, redacted)
-	openVikingCaptureMu.Lock()
-	rec := openVikingCaptureRec
-	switch res.outcome {
-	case openVikingCaptureUnproductive:
-		rec.unproductive++
-		rec.lastOutcome = openVikingCaptureUnproductive
-	case openVikingCaptureAccepted:
-		rec.ok++
-		rec.lastAt = time.Now().UTC().Format(time.RFC3339)
-		rec.lastOutcome = openVikingCaptureAccepted
-		rec.lastError = ""
-	default:
-		rec.failed++
-		rec.lastOutcome = openVikingCaptureFailed
-		rec.lastError = res.err.Error()
-	}
-	openVikingCaptureRec = rec
-	openVikingCaptureMu.Unlock()
+	// 锁内只做计数更新并用 defer 解锁:这是进程级互斥量,panic 若跳过解锁,之后
+	// 每次沉淀与状态读取都会死锁(仪表盘状态接口跟着挂)。
+	func() {
+		openVikingCaptureMu.Lock()
+		defer openVikingCaptureMu.Unlock()
+		rec := openVikingCaptureRec
+		switch res.outcome {
+		case openVikingCaptureUnproductive:
+			rec.unproductive++
+			rec.lastOutcome = openVikingCaptureUnproductive
+		case openVikingCaptureAccepted:
+			rec.ok++
+			rec.lastAt = time.Now().UTC().Format(time.RFC3339)
+			rec.lastOutcome = openVikingCaptureAccepted
+			rec.lastError = ""
+		default:
+			rec.failed++
+			rec.lastOutcome = openVikingCaptureFailed
+			// 当前所有 failed 返回路径都带 err;这里只防后来者新增路径时漏带。
+			if res.err != nil {
+				rec.lastError = res.err.Error()
+			}
+		}
+		openVikingCaptureRec = rec
+	}()
 
 	switch res.outcome {
 	case openVikingCaptureUnproductive:
@@ -187,9 +194,11 @@ func openVikingRecordCapture(sessionID string, msgs, redacted int, res openVikin
 	}
 }
 
-// openVikingStripUnclosedOptionsFence 剥未闭合的 aliang-options 围栏(识别方式与
-// extractUnclosedAgentAIOptionBlocks 同源):开标签之后不再出现任何闭合行(```)
-// 的块,从开标签起到文末整段剥除。
+// openVikingStripUnclosedOptionsFence 剥未闭合的 aliang-options 围栏:开标签之后
+// 不再出现任何闭合行(```)的块,从开标签起到文末整段剥除。围栏标签与
+// extractUnclosedAgentAIOptionBlocks 同源,但这里不校验 JSON 形态、刻意更激进
+// (上云内容宁可多剥,不留半截选项卡片)——散文里内联提到标签时,标签之后的尾巴
+// 也会被一并剥掉,可接受。
 func openVikingStripUnclosedOptionsFence(s string) string {
 	tag := agentAIOptionFenceTag
 	searchFrom := 0

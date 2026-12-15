@@ -431,3 +431,15 @@ func TestOpenVikingCaptureStatsSequence(t *testing.T) {
 		t.Fatalf("再次受理清空 last_error: %+v", cap)
 	}
 }
+
+// failed 但没带原因(err 为 nil):计数与状态照常落,不得 panic。当前所有 failed
+// 返回路径都带 err,这条防的是后来者新增路径时漏带——nil 解引用会被 goroutine
+// 的 recover 吞掉,capture_failed 不增、原因丢失,恰好抵消计数带来的可见性。
+func TestOpenVikingRecordCaptureFailedWithoutError(t *testing.T) {
+	openVikingIsolated(t)
+	openVikingRecordCapture("s", 1, 0, openVikingRememberResult{outcome: openVikingCaptureFailed})
+	cap := openVikingCaptureStatsSnapshot()
+	if cap.failed != 1 || cap.lastOutcome != openVikingCaptureFailed || cap.lastError != "" {
+		t.Fatalf("failed 且无原因: %+v", cap)
+	}
+}

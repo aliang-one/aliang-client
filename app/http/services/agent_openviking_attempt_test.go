@@ -104,6 +104,16 @@ func (h *openVikingHarness) warnContaining(sub string) bool {
 	return false
 }
 
+// errForCaller 测试助手:把尝试结论折算成旧式 error(failed / partial 才是错误)。
+// 生产侧的 apply 已改为按结果分类返回 HTTP 状态(批次 1 Task 6),不再有这个
+// 返回面,所以只留在测试里。
+func (o openVikingAttemptOutcome) errForCaller() error {
+	if o.Result == openVikingResultFailed || o.Result == openVikingResultPartial {
+		return errors.New(o.Err)
+	}
+	return nil
+}
+
 // ensureOpenVikingOnceForTest 默认依赖下的单次接线(home 注入):failed / partial
 // 返回原因,ok / byo / off 返回 nil。
 func ensureOpenVikingOnceForTest(home string) error {

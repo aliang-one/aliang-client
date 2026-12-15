@@ -387,6 +387,33 @@ func TestOpenVikingHealLoopExternalWakeResetsBackoff(t *testing.T) {
 	}
 }
 
+// 外部唤醒后的那次尝试被取代(配置在准备与落盘之间变了):循环不得停在「非等待、
+// 无退避」——那种状态下 ticker 唤醒全被丢弃,只能干等下一次外部唤醒。应按第一档
+// 重新武装,由退避重试补回。
+func TestOpenVikingHealLoopSupersededAfterExternalWakeRearms(t *testing.T) {
+	h := newOpenVikingHealHarness(failedStep("a"), openVikingHealStep{attempt: openVikingHealAttempt{}}, failedStep("a"))
+	startOpenVikingHealLoop(t, h)
+	h.waitRound(t)
+	t0 := h.clock.now()
+	h.advanceAndStep(t, openVikingHealMinGap)
+	h.wakeAndStep(t, openVikingWakeExternal)
+	if h.callCount() != 2 {
+		t.Fatalf("外部唤醒应立即重试: calls=%d", h.callCount())
+	}
+	pend := h.clock.pending()
+	if len(pend) != 1 || !pend[0].Equal(t0.Add(openVikingHealMinGap+openVikingHealBackoffs[0])) {
+		t.Fatalf("被取代后循环应自行进入第一档退避,不得停在非等待、无退避: %v", pend)
+	}
+	h.advanceAndStep(t, openVikingHealBackoffs[0])
+	if h.callCount() != 3 {
+		t.Fatalf("退避到点应照常重试: calls=%d", h.callCount())
+	}
+	// 再失败后升到第二档(重新起算后的正常推进)
+	if pend := h.clock.pending(); len(pend) != 1 || !pend[0].Equal(t0.Add(openVikingHealMinGap+openVikingHealBackoffs[0]+openVikingHealBackoffs[1])) {
+		t.Fatalf("被取代不改变档位起算,重试失败后应升到第二档: %v", pend)
+	}
+}
+
 // 退避中收到周期 ticker 的唤醒:不重试,档位与下次尝试时刻不变。
 func TestOpenVikingHealLoopTickerWakeIgnoredInBackoff(t *testing.T) {
 	h := newOpenVikingHealHarness(failedStep("a"), failedStep("a"), failedStep("a"))

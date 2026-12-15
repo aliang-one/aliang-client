@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"aliang.one/nursorgate/common/logger"
@@ -135,14 +136,6 @@ type openVikingAttemptOutcome struct {
 	ByoSurface string
 	// Err:结果为 failed / partial 时的原因(不含 api_key)。
 	Err string
-}
-
-// errForCaller 供旧式 `error` 返回面使用:failed / partial 才是错误。
-func (o openVikingAttemptOutcome) errForCaller() error {
-	if o.Result == openVikingResultFailed || o.Result == openVikingResultPartial {
-		return errors.New(o.Err)
-	}
-	return nil
 }
 
 // openVikingPrepared 准备段产物。
@@ -666,12 +659,21 @@ func DecodeOpenVikingApplyBody(body []byte) (OpenVikingApplyRequest, error) {
 	return req, nil
 }
 
+// runtimeConfigSwapMu 串行化 runtime 侧的写时复制配置同步:「读快照 → 改一段 →
+// 换指针」。openviking 段与记忆开关两条同步并发时,交叠的读-写会让后写者拿旧
+// 快照覆盖掉先写者改的那一段(内存与磁盘从此不一致,要等下一次 apply 才恢复)。
+// 只包住「读快照到换指针」这一小段;读取方仍无锁读指针。既有的 peer MCP 同步
+// (syncPeerMCPConfigInMemory)不属本批改动,目前不在这把锁里。
+var runtimeConfigSwapMu sync.Mutex
+
 // syncOpenVikingConfigInMemory 把载荷同步进本进程内存全局配置(载荷即真相):
 // runtime 的配置快照只在启动时加载,不同步则切模式或关闭要等 agent 重启。
 // GetGlobalConfig 返回共享裸指针且读取方无锁读——不能就地改字段,必须浅拷贝
 // Config、浅拷贝 CustomerConfig、在拷贝上设深拷贝后的 OpenViking(含 Enabled
 // 指针),再 SetGlobalConfig 换指针(与 syncPeerMCPConfigInMemory 同纪律)。
 func syncOpenVikingConfigInMemory(ov *config.OpenVikingConfig) {
+	runtimeConfigSwapMu.Lock() // 与记忆开关的同步互斥,防交叠的读-写丢段
+	defer runtimeConfigSwapMu.Unlock()
 	old := config.GetGlobalConfig()
 	if old == nil {
 		return

@@ -299,7 +299,10 @@ export default {
           break;
         case 'failed':
           view.light = light('openViking_stateFailed', 'red');
-          view.aux.push(s.last_error);
+          // Go 侧 failed / partial 必有原因;万一为空不留空的辅助说明行。
+          if (s.last_error) {
+            view.aux.push(s.last_error);
+          }
           if (s.last_attempt_at) {
             view.aux.push(this.t('openViking_attemptAt', { time: s.last_attempt_at }));
           }
@@ -307,7 +310,9 @@ export default {
           break;
         case 'partial':
           view.light = light('openViking_statePartial', 'amber');
-          view.aux.push(s.last_error);
+          if (s.last_error) {
+            view.aux.push(s.last_error);
+          }
           view.retry = true;
           // claude 提示态叠加 codex 块同步失败时结果也是 partial:未改写提示与
           // 接管入口在这一态同样要有(与 byo 行、ok 行同口径)。

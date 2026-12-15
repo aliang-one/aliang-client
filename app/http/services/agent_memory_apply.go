@@ -26,6 +26,8 @@ func (s *AgentService) ApplyAgentMemoryEnabled(enabled *bool) bool {
 }
 
 func syncAgentCoreMemoryEnabledInMemory(v bool) {
+	runtimeConfigSwapMu.Lock() // 与 openviking 段的同步互斥,防交叠的读-写丢段
+	defer runtimeConfigSwapMu.Unlock()
 	old := config.GetGlobalConfig()
 	if old == nil {
 		return
