@@ -32,7 +32,7 @@ description: 本 agent 的设置地图(Aliang Agent,用户也称 aliangcode)：�
 - 设置页保存后,配置写盘并即时更新 **core 进程**(56431)的内存。
 - 实际跑对话的是 **user-agent 进程**(56433),它只在启动时读配置,没有运行期重载。所以 MCP 总闸、技能总闸、无进展守卫阈值、子 agent 并发这类开关,要等 user-agent 进程下次启动才对对话生效(进程重启、重新登录或重启机器)。
 - 例外(保存即生效):「设备互访」的 peer MCP 卡——apply 请求携带配置段并在 user-agent 进程内同步。
-- 例外(保存即生效):OpenViking 卡与「记忆」卡——apply 携带配置段,保存即生效。OpenViking 卡保存后调 `POST http://127.0.0.1:56433/api/agent/openviking/apply`(携带 `openviking` 配置段,同步进 user-agent 进程内存后立即接线;「接管自带配置」按钮额外带 `take_over`);「记忆」卡保存后调 `POST http://127.0.0.1:56433/api/agent/memory/apply`(携带 `memory_enabled`),项目记忆的提取与注入、OpenViking 沉淀都跟着变,不必等重启。
+- 例外(保存即生效):OpenViking 卡与「记忆」卡——apply 携带配置段,保存即生效。OpenViking 卡保存后调 `POST http://127.0.0.1:56433/api/agent/openviking/apply`(携带 `openviking` 配置段,同步进 user-agent 进程内存后立即接线;「接管自带配置」按钮额外带 `take_over`);「记忆」卡保存后调 `POST http://127.0.0.1:56433/api/agent/memory/apply`(携带 `memory_enabled`;选「跟随默认」时不调 apply,沿用已落盘的显式值),项目记忆的提取与注入、OpenViking 沉淀都跟着变,不必等重启。
 - 内核调优卡的提示写「保存后下一个回合生效」,在 user-agent 与 core 分进程的部署上与上述事实不符,以本节为准。
 
 ## 3. 各键的语义
@@ -75,7 +75,7 @@ description: 本 agent 的设置地图(Aliang Agent,用户也称 aliangcode)：�
 - 受「记忆」总开关控制:总开关关闭 = 不上传(接线保留,卡片显示「已暂停」)。
 - 只有 AliangCode 内核的对话会被自动沉淀;claude 与 codex 内核不会。
 - 两种接入模式:平台托管(默认,云端签发 key)与卡片自带(用户填入口与 api key)。托管模式下注册表里若有非本平台写的 openviking 条目(卡片显示「检测到自带配置,未接管」),平台不改写;点「接管自带配置」才按已保存的接入模式改写三处(MCP 注册表、`~/.claude.json`、codex 配置)。
-- 接线状态在卡上一字排开:已接线 / 已接线(部分未完成)/ 未接线 / 检测到自带配置,未接管 / 已暂停;未接线时卡上有「重试」。状态可查:`GET http://127.0.0.1:56433/api/agent/openviking/status`。
+- 接线状态在卡上一字排开,主要有:已接线 / 已接线(部分未完成)/ 未接线 / 检测到自带配置,未接管 / 已暂停,另有未探测、探测中 / 连接不稳、服务不可达、已关闭(清理未完成)、需升级 agent;未接线、未探测、部分未完成、已关闭(清理未完成)这几种未对齐状态下卡上有「重试」。状态可查:`GET http://127.0.0.1:56433/api/agent/openviking/status`。
 
 ## 6. 怎么写一个技能
 
