@@ -750,7 +750,7 @@ func productDriftIndexAndSizeProblems(home string, skills []productSkill, identi
 
 // productSkillsRequiredSkills 必备技能集合(spec §5.1):每个内容任务往里追加一个
 // 目录名。形态/路由守护对「不存在的技能」无话可说,这里把缺技能钉成硬失败。
-var productSkillsRequiredSkills = []string{"mesh-runbook", "aliang-mcp"}
+var productSkillsRequiredSkills = []string{"mesh-runbook", "aliang-mcp", "aliang-settings"}
 
 func TestProductSkillsRequiredSetPresent(t *testing.T) {
 	skills, _, err := loadProductSkills(app.ProductSkillsFS)
