@@ -2771,3 +2771,30 @@ run 状态机,由 agent 本地 journal 驱动。带 `run_id`+`event_seq` 的 v2 
 
 **覆盖口径**:本轮只验了 agentcore 内核;Claude Task 会话走 claude 生命周期帧
 (同一 ai.subagent 通路,同一放行判定),按内核覆盖见 SUB-01。
+
+### 9.67 SUB-17 手机子 agent 抽屉——通过:刷新保留已显示轨迹,运行中按 2s 轮询详情（2026-12-16）
+
+P1,S。RN `de468cb`(main 已推)。
+
+**验的**:SUB-17「打开已发生过工具调用的子任务,1 秒内显示已有轨迹;下一次
+工具调用发生后,同一抽屉能看到该项;重开时轨迹不倒退、不重复」+ SUB-14 的
+「打开面板或刷新详情时,已经显示的运行步骤保持可见」。
+
+**两处缺口(读码坐实)**:
+1. `SubagentDrawer` 每次重拉都 `loading=true`,渲染分支把工具轨迹整段换成
+   spinner——`phase` 一变(running→progress)就闪回空白。验收原文要防的就是这个。
+2. 只在 `phase` 变化时重拉,而 running→progress 期间 phase 不变——新工具调用
+   在抽屉开着时永远看不到。合成 envelope 只带聚合字段,轨迹增量只在详情里。
+
+**修**:① 用 `loadedRef.hasContent` 区分「首次拉到前」与「刷新中」——前者显示
+spinner,后者保留旧 tools/text(刷新失败同样保留,只在从未有内容时才报
+「详情不可用」);② 运行中条目(started/progress)按 **2s** 轮询详情,`inFlight`
+串行化防重入(同一时刻最多一个抽屉打开);③ 切 `taskId` 清空上一任务内容,
+不许串。
+
+**测试**:6 条全绿(轮询节奏钉死 2s 一次、刷新在途旧轨迹可见、新轨迹到达后
+替换、换 taskId 重拉、phase 变化重拉、关闭态不拉、失败文案)。用例结束卸载
+root——轮询定时器不许泄漏到 Jest teardown(此前会报「update not wrapped in
+act」+「import after environment torn down」)。全量 317 套件 2897 绿。
+
+**真机未覆盖**:RN 改动需出包才能在手机上目视;本轮以单测钉行为。
