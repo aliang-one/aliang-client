@@ -2728,3 +2728,43 @@ progress={current:87, unit:bytes}
 **模型口径备忘**:glm-5.2 在 2026-12-15 17:16 起被上游拒(`Model glm-5.2 isn't
 included in OpenCode Go`,HTTP 400),换 glm-4.6 通过。此前「长回答用 glm-5.2」的
 备忘已失效。
+
+### 9.66 SUB-18 电脑发起派子 agent,手机运行中可见——通过:data-only 会话的 ai.subagent 帧不再被 wrong_run 丢弃（2026-12-16）
+
+P1,S–M。PhoneServer `98951af` + `8663a0a`,线上镜像
+`aliang-20261216-sub18-98951af`。
+
+**验的**:SUB-18「电脑端新开一个此前手机未打开的会话,派出两个已支持的
+子 agent。手机在运行中打开时显示两项,进度持续更新,终态能对上」。
+
+**根因(实测坐实)**:仪表盘发起的 `local-` 会话在云端是 **data-only**
+(`ai_sessions.run_state=NULL`、`active_run_id`/`latest_run_id` 空)——没有
+run 状态机,由 agent 本地 journal 驱动。带 `run_id`+`event_seq` 的 v2 帧在
+`acceptAgentRunEvent` 里一律撞 `!session.activeRunId` → `wrong_run`,而
+`aiRun.ts` 对非 legacy 拒收帧直接 `return`——**`ai.subagent` 首当其冲整帧
+丢弃**:不转发手机、不入库、不投影。修复前线上实测:agent 发了 11 帧
+`ai.subagent`(queued/started/progress/completed 全程),云端
+`ai_structured_events` **0 行**、subagent 操作 **0 条**。
+
+为什么别的帧没死:`ai.run.started`/`ai.delta`/`ai.done` 走 legacy 兼容路径
+(`runState===undefined` 时自证认领不触发,`isV2RunEvent=false`),只有
+`ai.run.progress` 与 `ai.subagent` 这类带 run 元数据的帧撞墙。
+
+**修**(`runProtocol.ts` 一处):`ai.subagent` 是纯数据帧——不改 run 状态机、
+不推进 `lastAgentEventSeq`。对 `runState===undefined` 的 data-only 会话回落
+`legacy` 决策:既不 latch runState(下方 undefined 栅栏照旧),又让结构化事件
+入库链路照常处理。三重护栏:有 run 状态机的会话照走 v2 主链(陌生 run 仍
+`wrong_run`);缺 `task_id` 的帧不走此放行(解析层拒收审计);`ai.run.progress`
+不在放行名单(它推进 run 状态,语义不同)。
+
+**修后真机**(222.1 v1.1.267 + 云端 sub18 镜像,agentcore + glm-4.6):同一
+探针派两个 researcher 子 agent → 云端 `ai_structured_events` **2 行**
+(`status=completed`,`item_id` 对上 agent 的 `-researcher-1/-2`),手机详情 GET
+的 `structured_events` 能带回两项。全量 3951 绿、typecheck 干净。
+
+**余项(不影响本条验收)**:任务活动抽屉的 `subagent` 投影(`operation.updated`)
+仍不触发——`projectSubagent` 只在 `!session` 分支调(handler.ts:1307),而
+local- 会话在 PG 有行、session 存在。那是任务活动面的补强,与 SUB-18 的
+「会话里看到子 agent」是两条通路。另:本轮只验了 agentcore 内核;Claude
+Task 会话走 claude 生命周期帧(同一 ai.subagent 通路,同一放行判定),按
+内核覆盖见 SUB-01。
