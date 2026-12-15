@@ -141,3 +141,34 @@ func TestClaudeAppendSystemPromptArgvBudget(t *testing.T) {
 		t.Errorf("最坏组合的命令行预算 %d 超过上限 %d", total, budget)
 	}
 }
+
+// agentcore:身份块在第一段身份句之后、<env> 之前;同一配置两次产出逐字节一致。
+// 主 run 与子 agent 都调 agentCoreSystemPromptWithContext,所以一处断言覆盖两条路径。
+func TestAgentCoreSystemPromptCarriesProductKnowledgeIdentity(t *testing.T) {
+	dir := t.TempDir()
+	prompt := agentCoreSystemPrompt(dir)
+	identity := productKnowledgeIdentityPrompt()
+
+	nameIdx := strings.Index(prompt, "You are Aliang Agent")
+	idIdx := strings.Index(prompt, identity)
+	envIdx := strings.Index(prompt, "<env>")
+	if nameIdx < 0 || idIdx < 0 || envIdx < 0 || !(nameIdx < idIdx && idIdx < envIdx) {
+		t.Fatalf("身份块应位于第一段身份句之后、<env> 之前: name=%d id=%d env=%d", nameIdx, idIdx, envIdx)
+	}
+	if strings.Count(prompt, identity) != 1 {
+		t.Fatal("身份块只应出现一次")
+	}
+	// 身份块与首段同属一个段落:两者之间没有空行。
+	if head := prompt[nameIdx:idIdx]; strings.Contains(head, "\n\n") {
+		t.Fatal("身份块应紧跟第一段身份句(同一段落,单个空格拼接)")
+	}
+	if again := agentCoreSystemPrompt(dir); again != prompt {
+		t.Fatal("同一配置两次产出的 system prompt 应逐字节一致(护 prompt cache)")
+	}
+	// 既有要素不被挤掉。
+	for _, want := range []string{"<env>", "Working directory: " + dir, agentAIOptionSystemPrompt} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("system prompt 缺既有要素 %q", want)
+		}
+	}
+}

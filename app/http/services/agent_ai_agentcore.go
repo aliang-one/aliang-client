@@ -680,16 +680,21 @@ func agentCoreSystemPrompt(projectPath string) string {
 	return agentCoreSystemPromptWithContext(projectPath, "")
 }
 
-// agentCoreSystemPromptWithContext 在基础 system prompt 后追加会话级上下文
+// agentCoreSystemPromptWithContext 组装基础 system prompt,并在其后追加会话级上下文
 // （system 角色历史，如 initial_context）。子 agent 调 agentCoreSystemPrompt：
 // 它继承主 run 的身份与环境说明，但不该继承会话初始上下文。
+//
+// 产品知识库身份块(spec 2026-12-06 §5.3)紧跟第一段身份句、<env> 之前:主 run 与
+// 子 agent 都经过本函数,行为一致。内容确定、不依赖开关(护 prompt cache)。
 func agentCoreSystemPromptWithContext(projectPath, sessionContext string) string {
 	var b strings.Builder
 	b.WriteString("You are Aliang Agent, a coding assistant running inside the Aliang remote agent. ")
 	b.WriteString("You work directly in the user's project directory and can read, write and edit files, ")
 	b.WriteString("search the codebase, and run shell commands through the provided tools. ")
 	b.WriteString("Prefer doing the work over describing it: inspect the relevant files first, then make ")
-	b.WriteString("the smallest change that solves the problem. Reply in the user's language.\n\n")
+	b.WriteString("the smallest change that solves the problem. Reply in the user's language. ")
+	b.WriteString(productKnowledgeIdentityPrompt())
+	b.WriteString("\n\n")
 
 	// 环境块：CLI provider 场景由 claude CLI 自动注入（cwd/git/平台/OS 版本/
 	// 日期），内核没有 CLI，没人注入 → 模型对环境全盲，只能靠可能失真的 Bash
