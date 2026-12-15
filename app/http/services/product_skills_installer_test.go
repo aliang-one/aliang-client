@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -403,4 +404,193 @@ func TestEnsureMeshRunbookWrapperLeavesCodexDocsAlone(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".codex", "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("薄包装不得触发 codex 托管块, stat err=%v", err)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 失败向与符号链接
+// ---------------------------------------------------------------------------
+
+// skipWhenPermissionBitsIgnored 权限位类的失败注入在 Windows(目录 chmod 只影响
+// 只读属性)与 root(无视权限位)下不成立。
+func skipWhenPermissionBitsIgnored(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("权限位在 Windows / root 下不按预期生效")
+	}
+}
+
+// productSkillsSymlink 造符号链接;本机不允许创建时跳过用例。
+func productSkillsSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("本机无法创建符号链接: %v", err)
+	}
+}
+
+// 预检不过时整个技能不落盘、零写入(spec §8 三例)。
+func TestProductSkillsInstallerPrecheckSkipsWholeSkill(t *testing.T) {
+	productSkillsGateOn(t)
+	cases := []struct {
+		name string
+		seed func(t *testing.T, home string)
+	}{
+		{"参考文件级的无标记用户文件", func(t *testing.T, home string) {
+			productSkillsSeedFile(t, productSkillTargetPath(home, "aliang-mcp", "reference/registry-api.md"), "用户自己的参考笔记\n")
+		}},
+		{"参考子目录的位置上是一个普通文件", func(t *testing.T, home string) {
+			productSkillsSeedFile(t, productSkillTargetPath(home, "aliang-mcp", "reference"), "占位\n")
+		}},
+		{"目标文件的位置上是一个目录", func(t *testing.T, home string) {
+			if err := os.MkdirAll(productSkillTargetPath(home, "aliang-mcp", "reference/registry-api.md"), 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			c.seed(t, home)
+			res := ensureProductSkillsInstalledFor(home, productSkillsTwoFileSkill(t))
+			if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 {
+				t.Fatalf("预检不过应整技能跳过、零写入: %+v", res)
+			}
+			if _, err := os.Stat(productSkillTargetPath(home, "aliang-mcp", productSkillEntryName)); !os.IsNotExist(err) {
+				t.Fatalf("预检不过时 SKILL.md 不得落盘, stat err=%v", err)
+			}
+		})
+	}
+}
+
+// 建目录失败(预检已过):该技能零写入——目录全部建好才开始写文件。
+func TestProductSkillsInstallerMkdirFailureWritesNothing(t *testing.T) {
+	productSkillsGateOn(t)
+	skipWhenPermissionBitsIgnored(t)
+	home := t.TempDir()
+	skillDir := filepath.Join(productSkillsSkillsRoot(home), "aliang-mcp")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(skillDir, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(skillDir, 0o755) }) // 须先于 TempDir 清理执行
+
+	res := ensureProductSkillsInstalledFor(home, productSkillsTwoFileSkill(t))
+	if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 {
+		t.Fatalf("建目录失败应整技能零写入: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(skillDir, productSkillEntryName)); !os.IsNotExist(err) {
+		t.Fatalf("参考子目录建不出来时 SKILL.md 不得先写, stat err=%v", err)
+	}
+}
+
+// SKILL.md 写失败:参考文件已落、入口缺席——agentcore 只认 SKILL.md 存在的技能,
+// 所以清单里不会出现装了一半的技能。
+func TestProductSkillsInstallerEntryWriteFailureLeavesReferencesOnly(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	realWrite := productSkillWriteFile
+	productSkillWriteFile = func(path string, data []byte) error {
+		if filepath.Base(path) == productSkillEntryName {
+			return errors.New("disk full")
+		}
+		return realWrite(path, data)
+	}
+	t.Cleanup(func() { productSkillWriteFile = realWrite })
+
+	res := ensureProductSkillsInstalledFor(home, productSkillsTwoFileSkill(t))
+	if res.Installed || res.SkillsSkipped != 1 {
+		t.Fatalf("入口写失败应按落盘失败处理: %+v", res)
+	}
+	if got := productSkillsReadFile(t, productSkillTargetPath(home, "aliang-mcp", "reference/registry-api.md")); got != productTestSkillRef {
+		t.Fatalf("先写的参考文件应已落盘: %q", got)
+	}
+	if _, err := os.Stat(productSkillTargetPath(home, "aliang-mcp", productSkillEntryName)); !os.IsNotExist(err) {
+		t.Fatalf("写失败的 SKILL.md 不得存在, stat err=%v", err)
+	}
+}
+
+// 符号链接策略(spec §5.4):产品技能目录、目标路径上的各级目录、目标文件本身,
+// 任一级是符号链接就跳过(不跟随、不写穿);技能用户根是符号链接则照常写入
+// (dotfiles 用户,今天 mesh-runbook 就是写穿的);与目标文件无关的子目录不受影响。
+func TestProductSkillsInstallerSymlinkPolicy(t *testing.T) {
+	productSkillsGateOn(t)
+	skills := productSkillsTwoFileSkill(t)
+	skillDir := func(home string) string { return filepath.Join(productSkillsSkillsRoot(home), "aliang-mcp") }
+	assertNothingWritten := func(t *testing.T, home string) {
+		t.Helper()
+		res := ensureProductSkillsInstalledFor(home, skills)
+		if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 {
+			t.Fatalf("命中符号链接应整技能跳过: %+v", res)
+		}
+	}
+
+	t.Run("产品技能目录是符号链接", func(t *testing.T) {
+		home, elsewhere := t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(productSkillsSkillsRoot(home), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		productSkillsSymlink(t, elsewhere, skillDir(home))
+		assertNothingWritten(t, home)
+		entries, _ := os.ReadDir(elsewhere)
+		if len(entries) != 0 {
+			t.Fatalf("没有写穿链接,也没有在链接目标里留下目录: %v", entries)
+		}
+	})
+
+	t.Run("参考子目录是符号链接", func(t *testing.T) {
+		home, elsewhere := t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(skillDir(home), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		productSkillsSymlink(t, elsewhere, filepath.Join(skillDir(home), "reference"))
+		assertNothingWritten(t, home)
+		if _, err := os.Stat(filepath.Join(elsewhere, "registry-api.md")); !os.IsNotExist(err) {
+			t.Fatalf("写穿了参考子目录链接, stat err=%v", err)
+		}
+	})
+
+	t.Run("目标文件是符号链接", func(t *testing.T) {
+		home, elsewhere := t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(skillDir(home), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		productSkillsSeedFile(t, filepath.Join(elsewhere, "real.md"), "用户文件\n")
+		productSkillsSymlink(t, filepath.Join(elsewhere, "real.md"), filepath.Join(skillDir(home), productSkillEntryName))
+		assertNothingWritten(t, home)
+		if got := productSkillsReadFile(t, filepath.Join(elsewhere, "real.md")); got != "用户文件\n" {
+			t.Fatalf("写穿了目标文件链接: %q", got)
+		}
+	})
+
+	t.Run("技能用户根是符号链接照常写入", func(t *testing.T) {
+		home, dotfiles := t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		productSkillsSymlink(t, dotfiles, productSkillsSkillsRoot(home))
+		res := ensureProductSkillsInstalledFor(home, skills)
+		if !res.Installed || res.SkillsSkipped != 0 {
+			t.Fatalf("技能用户根是软链不得拦截: %+v", res)
+		}
+		if _, err := os.Stat(filepath.Join(dotfiles, "aliang-mcp", productSkillEntryName)); err != nil {
+			t.Fatalf("应写进软链目标: %v", err)
+		}
+	})
+
+	t.Run("与目标文件无关的子目录软链不影响", func(t *testing.T) {
+		home, elsewhere := t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(skillDir(home), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		productSkillsSymlink(t, elsewhere, filepath.Join(skillDir(home), "other"))
+		res := ensureProductSkillsInstalledFor(home, skills)
+		if !res.Installed || res.SkillsSkipped != 0 {
+			t.Fatalf("无关子树的软链不得拦截: %+v", res)
+		}
+		entries, _ := os.ReadDir(elsewhere)
+		if len(entries) != 0 {
+			t.Fatalf("无关子树不得被触碰: %v", entries)
+		}
+	})
 }
