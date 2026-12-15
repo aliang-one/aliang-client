@@ -412,8 +412,20 @@ func buildPeerMCPTOMLBlock(command string, args []string) []string {
 // 原子写(保留原文件权限)
 // ---------------------------------------------------------------------------
 
+// writePeerMCPFileAtomic 原子写:新建文件 0600,目标已存在时保留其原权限。
+// 产品知识库批次 2 起是 writePeerMCPFileAtomicMode 的薄包装,签名不变——
+// MASA 协调批(agent_coord_outbox.go)按旧签名调用本函数,改签名会让两批合并后
+// 编译失败。
 func writePeerMCPFileAtomic(path string, data []byte) error {
-	mode := os.FileMode(0o600)
+	return writePeerMCPFileAtomicMode(path, data, 0o600)
+}
+
+// writePeerMCPFileAtomicMode 带权限的原子写入口:perm 只作用于**新建**文件;
+// 目标已存在时保留其原权限(与 writePeerMCPFileAtomic 一致)——不会把已有的
+// config.toml、listeners.json 等改写成别的权限,也不会把用户设成 0600 的
+// AGENTS.md 放宽。临时文件名是点前缀随机名、不建父目录(目录存在性由调用方管)。
+func writePeerMCPFileAtomicMode(path string, data []byte, perm os.FileMode) error {
+	mode := perm
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
