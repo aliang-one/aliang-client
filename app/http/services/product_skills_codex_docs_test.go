@@ -255,3 +255,22 @@ func TestApplyCodexAgentDocsEdgePositions(t *testing.T) {
 		}
 	}
 }
+
+// 外部编辑器把整个文件(含我们追加的那个换行)转成 CRLF:摘除时 CRLF 是「紧邻前
+// 的一个换行」,整体剥掉,不在原内容末尾留悬空 \r。
+func TestApplyCodexAgentDocsRemoveTreatsCRLFAsOneNewline(t *testing.T) {
+	block := productCodexDocsBlock(productCodexDocsFixedHome, productCodexDocsSkills())
+	crlfBlock := strings.ReplaceAll(block, "\n", "\r\n")
+	cases := []struct{ name, content, want string }{
+		{"块前是 CRLF", "abc\r\n" + crlfBlock, "abc"},
+		{"原内容带尾 CRLF、追加的换行也被转成 CRLF", "abc\r\n\r\n" + crlfBlock, "abc\r\n"},
+		{"孤立的 \\r 不算换行的一部分", "abc\r" + crlfBlock, "abc\r"},
+		{"本安装器追加在 LF 原内容后的形态仍逐字节还原", "abc\n" + block, "abc"},
+	}
+	for _, c := range cases {
+		got, changed := applyCodexAgentDocs(c.content, "", true)
+		if !changed || got != c.want {
+			t.Errorf("%s: 摘除 changed=%v got=%q want=%q", c.name, changed, got, c.want)
+		}
+	}
+}

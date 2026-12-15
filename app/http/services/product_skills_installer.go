@@ -512,9 +512,9 @@ func codexAgentDocsSegment(content string) (start, end int, ok bool) {
 //   - remove=false:没有块 → 追加,恒为「原内容 + 一个换行 + 块」(原内容为空时
 //     文件即块);有块 → 只替换整段(从开始标记到块尾换行),整段未变则不写;
 //   - remove=true:有块 → 恒移除「块及其紧邻前的一个换行」(与追加文法对应,
-//     两种原文件形态都能逐字节还原;块首前一个字节不是换行时只移除块本身;
-//     摘除后内容为空则内容为零字节,由调用方落成空文件、不删文件);
-//     没有块 → 不变。
+//     两种原文件形态都能逐字节还原;CRLF 算一个换行——外部编辑器把整个文件转成
+//     CRLF 时不留悬空 \r;块首前一个字节不是换行时只移除块本身;摘除后内容为空
+//     则内容为零字节,由调用方落成空文件、不删文件);没有块 → 不变。
 //
 // 标记异常(重复、缺一、顺序颠倒)时一律不变——写入与摘除共用这条纪律。
 func applyCodexAgentDocs(content string, block string, remove bool) (string, bool) {
@@ -529,6 +529,9 @@ func applyCodexAgentDocs(content string, block string, remove bool) (string, boo
 		from := start
 		if from > 0 && content[from-1] == '\n' {
 			from--
+			if from > 0 && content[from-1] == '\r' {
+				from--
+			}
 		}
 		return content[:from] + content[end:], true
 	}
