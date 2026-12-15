@@ -2762,9 +2762,12 @@ run 状态机,由 agent 本地 journal 驱动。带 `run_id`+`event_seq` 的 v2 
 (`status=completed`,`item_id` 对上 agent 的 `-researcher-1/-2`),手机详情 GET
 的 `structured_events` 能带回两项。全量 3951 绿、typecheck 干净。
 
-**余项(不影响本条验收)**:任务活动抽屉的 `subagent` 投影(`operation.updated`)
-仍不触发——`projectSubagent` 只在 `!session` 分支调(handler.ts:1307),而
-local- 会话在 PG 有行、session 存在。那是任务活动面的补强,与 SUB-18 的
-「会话里看到子 agent」是两条通路。另:本轮只验了 agentcore 内核;Claude
-Task 会话走 claude 生命周期帧(同一 ai.subagent 通路,同一放行判定),按
-内核覆盖见 SUB-01。
+**任务活动投影同批打通**:修后 `operations` 表里也落了 **2 条 subagent 操作**
+(completed,时间戳正好是两个子 agent 的终态时刻)——`projectSubagent` 在
+`ingestStructuredEvent` 内(session 存在分支,structuredEventIngestion.ts:437),
+此前因为帧进不了 ingest 所以从不触发。手机任务活动抽屉按会话筛能对上这两项。
+(查询时注意:snapshot 是 JSON 列,`session_id` 在快照里叫 `sessionId`,按
+`->>'session_id'` 过滤永远空。)
+
+**覆盖口径**:本轮只验了 agentcore 内核;Claude Task 会话走 claude 生命周期帧
+(同一 ai.subagent 通路,同一放行判定),按内核覆盖见 SUB-01。
