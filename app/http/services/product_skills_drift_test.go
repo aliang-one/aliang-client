@@ -743,3 +743,27 @@ func productDriftIndexAndSizeProblems(home string, skills []productSkill, identi
 	}
 	return problems
 }
+
+// ---------------------------------------------------------------------------
+// 必备技能集合
+// ---------------------------------------------------------------------------
+
+// productSkillsRequiredSkills 必备技能集合(spec §5.1):每个内容任务往里追加一个
+// 目录名。形态/路由守护对「不存在的技能」无话可说,这里把缺技能钉成硬失败。
+var productSkillsRequiredSkills = []string{"mesh-runbook", "aliang-mcp"}
+
+func TestProductSkillsRequiredSetPresent(t *testing.T) {
+	skills, _, err := loadProductSkills(app.ProductSkillsFS)
+	if err != nil {
+		t.Fatalf("loadProductSkills: %v", err)
+	}
+	have := map[string]bool{}
+	for _, s := range skills {
+		have[s.dir] = true
+	}
+	for _, want := range productSkillsRequiredSkills {
+		if !have[want] {
+			t.Errorf("嵌入集缺产品技能 %s", want)
+		}
+	}
+}
