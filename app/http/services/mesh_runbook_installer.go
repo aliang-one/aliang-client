@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -40,8 +41,9 @@ type MeshRunbookInstallResult struct {
 }
 
 // MeshRunbookSkillContent 取 runbook SKILL.md 源真值字节(embed,二进制自带)。
+// mesh-runbook 自此只是产品技能目录嵌入集里的一个顶层目录,不再有单文件 embed。
 func MeshRunbookSkillContent() ([]byte, error) {
-	return app.MeshRunbookSKILL.ReadFile("assets/skills/mesh-runbook/SKILL.md")
+	return fs.ReadFile(app.ProductSkillsFS, productSkillsEmbedFile(meshRunbookSkillDirName, productSkillEntryName))
 }
 
 // EnsureMeshRunbookInstalled 启动自愈(runtime/agent 56433 进程启动位专用):
