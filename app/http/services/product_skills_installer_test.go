@@ -594,3 +594,15 @@ func TestProductSkillsInstallerSymlinkPolicy(t *testing.T) {
 		}
 	})
 }
+
+// mesh-runbook 是产品技能:嵌入内容在 frontmatter 闭合之后带产品标记(安装器的
+// 覆盖判定对它有例外,但漂移守护仍要求标记在位)。
+func TestMeshRunbookEmbeddedSKILLCarriesProductMarker(t *testing.T) {
+	embedded, err := MeshRunbookSkillContent()
+	if err != nil {
+		t.Fatalf("MeshRunbookSkillContent: %v", err)
+	}
+	if !hasProductMarker(true, embedded) {
+		t.Fatal("嵌入的 mesh-runbook/SKILL.md 应在 frontmatter 闭合之后带产品标记")
+	}
+}
