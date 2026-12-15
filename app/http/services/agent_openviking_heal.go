@@ -336,13 +336,15 @@ func (r *openVikingHealRun) applyResult(a openVikingHealAttempt) {
 	r.backoffTimer = nil
 	switch {
 	case a.result == "":
-		// 未产生结果(被取代):状态保持;退避中的按原定时刻重新武装。外部唤醒把
-		// 退避归零后(非等待、无档位)同样按第一档重新武装——否则循环会停在「非
-		// 等待、无退避」,此后 ticker 唤醒全被丢弃,只能干等下一次外部唤醒。
+		// 未产生结果(被取代):状态保持。退避定时器尚未到点的按原定时刻重新武装;
+		// 定时器已触发过(原定时刻已过)或外部唤醒把退避归零后(无档位),按第一档
+		// 从现在重新起算——按过去时刻武装会在 1 毫秒后再触发,连续被取代时退化成
+		// 毫秒级重试环;不武装则循环停在「非等待、无退避」,此后 ticker 唤醒全被
+		// 丢弃,只能干等下一次外部唤醒。
 		if r.waiting {
 			return
 		}
-		if r.backoffIdx >= 0 {
+		if r.backoffIdx >= 0 && r.backoffAt.After(r.d.now()) {
 			r.armBackoffUntil(r.backoffAt)
 		} else {
 			r.scheduleFirstBackoff()

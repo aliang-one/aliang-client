@@ -414,6 +414,28 @@ func TestOpenVikingHealLoopSupersededAfterExternalWakeRearms(t *testing.T) {
 	}
 }
 
+// 退避定时器到点触发的这次尝试被取代:原定时刻已过,必须按第一档从现在重新起算。
+// 按过去时刻武装会在 1 毫秒后再触发,连续被取代时退化成毫秒级重试环。
+func TestOpenVikingHealLoopSupersededAfterBackoffFiredRestartsLadder(t *testing.T) {
+	h := newOpenVikingHealHarness(failedStep("a"), openVikingHealStep{attempt: openVikingHealAttempt{}}, failedStep("a"))
+	startOpenVikingHealLoop(t, h)
+	h.waitRound(t)
+	t0 := h.clock.now()
+	h.advanceAndStep(t, openVikingHealBackoffs[0]) // 第一档到点 → 这次尝试被取代
+	if h.callCount() != 2 {
+		t.Fatalf("退避到点应已重试一次: calls=%d", h.callCount())
+	}
+	now := t0.Add(openVikingHealBackoffs[0])
+	pend := h.clock.pending()
+	if len(pend) != 1 || !pend[0].Equal(now.Add(openVikingHealBackoffs[0])) {
+		t.Fatalf("被取代后应按第一档从现在重新起算(不得按已过去的原定时刻武装): %v", pend)
+	}
+	h.advanceAndStep(t, openVikingHealBackoffs[0])
+	if h.callCount() != 3 {
+		t.Fatalf("重新起算的退避到点应照常重试: calls=%d", h.callCount())
+	}
+}
+
 // 退避中收到周期 ticker 的唤醒:不重试,档位与下次尝试时刻不变。
 func TestOpenVikingHealLoopTickerWakeIgnoredInBackoff(t *testing.T) {
 	h := newOpenVikingHealHarness(failedStep("a"), failedStep("a"), failedStep("a"))

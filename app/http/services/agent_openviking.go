@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,16 @@ import (
 	"aliang.one/nursorgate/common/logger"
 	"aliang.one/nursorgate/processor/config"
 )
+
+// openVikingLogHost 日志用:只取 URL 的 host(解析不出或没有 host 记
+// "<invalid>")。路径与查询串绝不进日志——自带入口的 key 可能就在查询串里。
+func openVikingLogHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "<invalid>"
+	}
+	return u.Host
+}
 
 const (
 	// openVikingManagedServerName 注册表与 claude.json 的条目名。非 aliang-
@@ -304,7 +315,9 @@ func openVikingCommit(home string, d openVikingWiringDeps, p openVikingPrepared,
 		return failed(plan.failed)
 	}
 	if plan.byoSurface == openVikingBYORegistry {
-		d.info(fmt.Sprintf("openviking: 检测到注册表自带条目(url=%s),平台未接管;可在 OpenViking 卡接管", strings.TrimSpace(reg.URL)))
+		// 只记 host:用户自建入口的 key 可能就在 URL 的查询串里,整条 URL 落日志
+		// 等于落密钥。
+		d.info(fmt.Sprintf("openviking: 检测到注册表自带条目(host=%s),平台未接管;可在 OpenViking 卡接管", openVikingLogHost(reg.URL)))
 		return openVikingAttemptOutcome{Result: openVikingResultBYO, ByoSurface: openVikingBYORegistry}
 	}
 	if !plan.writeReg {

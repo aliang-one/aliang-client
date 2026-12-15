@@ -1105,6 +1105,51 @@ func TestOpenVikingMarkerLostThenManagedIsBYORegistryUntilTakeOver(t *testing.T)
 	}
 }
 
+// BYO(registry) 的说明日志只记 host:用户自建入口的 key 可能就在 URL 的查询串
+// 里,整条 URL 落日志等于落密钥。
+func TestOpenVikingBYORegistryLogOmitsURLPathAndQuery(t *testing.T) {
+	openVikingIsolated(t)
+	home := t.TempDir()
+	old := mcpRegistryHome
+	mcpRegistryHome = func() string { return home }
+	t.Cleanup(func() { mcpRegistryHome = old })
+	const secret = "sk-user-secret-9f3a"
+	if err := upsertAliangMCPServerForTest(home, openVikingManagedServerName, aliangMCPServerEntry{
+		Type: "http", URL: "https://mine.example/mcp/nested?api_key=" + secret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setOpenVikingManaged(t)
+	h := newOpenVikingHarness(home)
+	out := openVikingAttempt(home, h.deps, false)
+	if out.Result != openVikingResultBYO || out.ByoSurface != openVikingBYORegistry {
+		t.Fatalf("应落 BYO(registry): %+v", out)
+	}
+	if h.infoContaining(secret) || h.warnContaining(secret) || h.infoContaining("/mcp/nested") {
+		t.Fatalf("自带入口的 URL 可能带 key,路径与查询串不得落日志: infos=%v warns=%v", h.infos, h.warns)
+	}
+	if !h.infoContaining("host=mine.example") {
+		t.Fatalf("应有一条只记 host 的说明: %v", h.infos)
+	}
+}
+
+// openVikingLogHost 的边界:解析不出或没有 host 记 <invalid>,不带出原串。
+func TestOpenVikingLogHost(t *testing.T) {
+	cases := map[string]string{
+		"https://ov.example.com/mcp?api_key=sk-1": "ov.example.com",
+		"http://127.0.0.1:56433/mcp":              "127.0.0.1:56433",
+		"  https://a.example/x  ":                 "a.example",
+		"":                                        "<invalid>",
+		"://bad-path?api_key=sk-1":                "<invalid>",
+		"api_key=sk-1":                            "<invalid>",
+	}
+	for in, want := range cases {
+		if got := openVikingLogHost(in); got != want {
+			t.Fatalf("openVikingLogHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // 卡片自带覆盖无标记的外来条目时打 Info。
 func TestOpenVikingCardBYOOverwritesForeignRegistryWithInfo(t *testing.T) {
 	openVikingIsolated(t)
