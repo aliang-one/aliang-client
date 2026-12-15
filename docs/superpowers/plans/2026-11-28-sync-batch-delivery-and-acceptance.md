@@ -2687,3 +2687,39 @@ P1,S–M。PhoneServer `a5e267d6` + `0211377b`,线上镜像
 **测试**:7 条(进程换了收口 / 同进程重连不误杀 / 已终态不动 / transfer 不动 /
 别的设备不动 / 实例再变新一批收口 / 非法 id 不碰库 / 收口后广播)。全量 3947 绿
 (`transfer/service` 一条既有 timing flake,单跑即过)。
+
+### 9.65 SYNC-16 长工具过程可见——通过:运行中卡片带阶段/计时/字节计数,终态收口（2026-12-16）
+
+S。无代码改动;本节是实测记录。
+
+**验的**:SYNC-16「内置内核长工具开始后 1 秒内显示工具名称与计时;有可读取增量
+输出时,运行中可见新输出;结束后显示成功、失败或已取消」。
+
+**实测(222.1 v1.1.267,agentcore + glm-4.6)**:让模型执行
+`for i in $(seq 1 12); do echo tick-$i; sleep 1; done && echo DONE`。回合进行到
+第 24 秒(命令已跑约 8 秒、仍在产出)时,从本机 `/api/agent/operations/events`
+抓操作镜像快照:
+
+```
+title=Bash  phase=running  step="receiving command output"
+started_at=17:18:24.941Z  finished_at=null  revision=9
+progress={current:87, unit:bytes}
+```
+
+终态帧 `ai.command completed` 后再查:同一条记录 `phase=completed`、`finished_at`
+落定。手机端「会话中的停止按钮会结束整个回合」提示属 SUB-16 已验范围,本次未重复。
+
+**链路事实(读码+实测对照)**:agentcore 的 Bash/PowerShell 经 `OnShellStart`
+挂 `shellObserver`,命令跑满 500ms 才自动建卡(短命令不刷屏);运行中每秒采一次
+输出字节数,连续 3 秒无新输出降级 `waiting for command output`(防挂死命令刷屏);
+终态按真实 outcome 收口(completed/failed/cancelled/timed_out→failed+tool_timeout)。
+卡经 PhoneServer `operation.updated` 广播,手机/网页的任务活动抽屉按 revision
+归并渲染,`started_at` 驱动秒级计时。
+
+**顺带发现的限制(不影响本条验收)**:模型侧 `progress` 工具与自动 shell 卡共用
+`active` 表,16 个上限;`shellObserver` 对同一 run 同时只允许一张自动卡在飞
+(busy 信号量),并发多条长命令时只有第一条自动建卡。
+
+**模型口径备忘**:glm-5.2 在 2026-12-15 17:16 起被上游拒(`Model glm-5.2 isn't
+included in OpenCode Go`,HTTP 400),换 glm-4.6 通过。此前「长回答用 glm-5.2」的
+备忘已失效。
