@@ -51,11 +51,13 @@ description: 本 agent 的设置地图(Aliang Agent,用户也称 aliangcode)：�
 
 | 模式 | 效果 |
 |---|---|
-| 空(默认) | 按项目的审批策略判定:只读/安全操作自动放行,文件改写、危险命令与未匹配操作交用户审批 |
+| 空(默认) | 跟随项目的审批策略判定(项目策略由服务端下发;没下发时用内置 balanced 策略)。默认口径:项目内的文件改写、只读工具与常规开发命令自动放行;危险/破坏性命令(含 `curl`、`wget`)、项目外路径、未命中显式规则的 `mcp__*` 调用与未匹配操作交用户审批 |
 | `ask_all` | 每次都问 |
 | `bypass_all` | 需要审批的操作一律本地放行;安全护栏(自动拒绝)不越过 |
 | `read_only` | 文件改写与命令执行一律交用户拍板,只读工具维持策略判定 |
 
+- 「空」不等于「改文件会先问」:默认口径下三个内核改项目内文件都不弹审批(codex 走自身的 workspace-write 沙箱,AliangCode 与 claude 由 agent 侧策略放行);要「改文件先问」请显式选 `ask_all` 或 `read_only`。
+- 三个内核共用同一套 agent 侧策略判定。claude 另有一层 Claude Code 自带的 `permissions.ask`(非 full 信任档位默认含 Bash/Edit/Write/NotebookEdit/mcp__*),那是 fail-closed 的闸:它把这些调用压进 PermissionRequest 钩子,仍由 agent 按同一份策略放行或送审,不是另问用户一遍。
 - 模式随会话保存:新建或续聊会话时通过 `approval_mode` 字段下发,并写进会话日志头行,agent 重启后自动恢复。
 - 用户在审批卡上选「本会话内始终允许」会形成会话级记忆,同键后续请求不再问。
 - Claude Code 内核另有「信任档位」(isolated / sanitized / full),由服务端下发,不在设置页。

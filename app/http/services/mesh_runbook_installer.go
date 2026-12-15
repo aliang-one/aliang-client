@@ -27,11 +27,12 @@ var meshRunbookHome = agentHome
 
 // MeshRunbookInstallResult 安装结果(诚实回显,启动位只按此记日志)。
 type MeshRunbookInstallResult struct {
-	// Installed true=本次新写或替换落盘;false=幂等跳过(内容未变)。
+	// Installed true=本次新写或替换落盘;false=幂等跳过(内容未变)或写失败(见 Error)。
 	Installed bool
 	// Skipped 非空 = 本次跳过原因("agentcore skills disabled"/"agent home unavailable")。
 	Skipped string
-	// Error 非空 = 写失败原因(只 Warn 不阻断)。
+	// Error 非空 = 失败原因(嵌入内容读取失败,或安装器主体回填的整技能跳过原因——
+	// 预检不过/建目录或写文件失败;只 Warn 不阻断)。
 	Error string
 }
 

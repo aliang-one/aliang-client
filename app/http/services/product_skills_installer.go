@@ -121,7 +121,7 @@ type productSkill struct {
 type productSkillsInstallResult struct {
 	Installed     bool   // 本次有任何文件新写或替换
 	Skipped       string // 非空 = 整体跳过原因(agentcore skills disabled / agent home unavailable)
-	Error         string // 非空 = 嵌入资源读取失败等整体性错误
+	Error         string // 非空 = 首个被跳过技能的原因(与 SkillsSkipped>0 同时出现;多个技能失败只记第一个,逐条原因在日志)
 	SkillsChanged int
 	SkillsSkipped int
 	FilesAdded    int
@@ -367,7 +367,9 @@ func installProductSkill(home string, skill productSkill) (added, updated int, e
 
 // ensureProductSkillsInstalledFor 安装器主体(home 与技能清单注入缝)。
 // 总闸关闭:不安装任何技能文件,只打一条 Info(已落盘的不删,与现状一致)。
-// 每个技能独立成败:预检或落盘失败只 Warn 并跳过该技能,不影响其它技能与 boot。
+// 每个技能独立成败:预检或落盘失败只 Warn 并跳过该技能,不影响其它技能与 boot;
+// 首个失败的原因回填进 Error,让「写失败」与「幂等零写」在结果结构体上可区分
+// (否则两者都是 Installed=false 且无任何原因字段,只剩日志能分辨)。
 func ensureProductSkillsInstalledFor(home string, skills []productSkill) productSkillsInstallResult {
 	if !config.GetGlobalConfig().EffectiveAgentCoreSkillsEnabled() {
 		logger.Info("product-skills: install skipped reason=agentcore skills disabled")
@@ -384,6 +386,9 @@ func ensureProductSkillsInstalledFor(home string, skills []productSkill) product
 		added, updated, err := installProductSkill(home, skill)
 		if err != nil {
 			res.SkillsSkipped++
+			if res.Error == "" {
+				res.Error = fmt.Sprintf("skill %s: %v", skill.dir, err)
+			}
 			logger.Warn(fmt.Sprintf("product-skills: skill %s skipped: %v", skill.dir, err))
 			continue
 		}

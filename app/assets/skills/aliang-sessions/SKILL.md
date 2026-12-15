@@ -19,7 +19,7 @@ description: 本 agent 的会话机制(Aliang Agent,用户也称 aliangcode)：�
 |---|---|---|
 | 仪表盘聊天页 | 本机 WebSocket `GET http://127.0.0.1:56433/api/agent/ai/stream` | 页面直连 user-agent 进程;core 角色一律透传到 56433 |
 | 手机 | 手机经服务端下发的远程 WS 协议(`ai.session.create`、`ai.message`、`ai.run.start` 等) | 审批卡推到手机;会话清单与状态跨端同步 |
-| 终端 | 外部 CLI(Claude Code / Codex)经 `aliang mcp` stdio 接入,用 `ai_run_start` / `ai_run_status` / `ai_run_approve` 工具驱动 | 后端是 `POST http://127.0.0.1:56433/api/agent/ai/mcp/start`、`POST http://127.0.0.1:56433/api/agent/ai/mcp/status`、`POST http://127.0.0.1:56433/api/agent/ai/mcp/approve`;只能驱动和批准它自己创建的会话 |
+| 终端 | 外部 CLI(Claude Code / Codex)经 `aliang mcp` stdio 接入,用 `ai_run_start` / `ai_run_status` / `ai_run_approve` 工具驱动 | 后端是 `POST http://127.0.0.1:56433/api/agent/ai/mcp/start`、`POST http://127.0.0.1:56433/api/agent/ai/mcp/status`、`POST http://127.0.0.1:56433/api/agent/ai/mcp/approve`;只能驱动和批准它自己创建的会话。两道前置:设备须开启「AI 控制」(服务端下发的 `ai_control_enabled`,关着时调用被 403 拒绝),且 `customer.agentcore.ai_mcp` 未被关掉(见 `aliang-settings` 第 1 节;关掉时 `aliang mcp` 根本不列出 `ai_run_*` 工具) |
 
 可发起对话的内核(provider)三选一:`agentcore`(AliangCode,进程内内核)、`claude`(Claude Code CLI)、`codex`(Codex app-server);OpenCode / Gemini / Pi 仅检测上报,不可发起对话。各内核能力边界(如 agentcore 无 goal、codex 无 subagents/background_shell/recall、claude 无 recall)以能力矩阵为准。模型、推理强度、审批模式、会话级 MCP 与技能开关都是会话级设置。
 

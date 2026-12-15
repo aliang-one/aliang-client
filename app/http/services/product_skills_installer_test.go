@@ -361,7 +361,7 @@ func TestProductSkillsInstallerSkipsUserSkillWithSameName(t *testing.T) {
 	productSkillsSeedFile(t, entryPath, userSkill)
 
 	res := ensureProductSkillsInstalledFor(home, productSkillsTwoFileSkill(t))
-	if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 {
+	if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 || res.Error == "" {
 		t.Fatalf("同名用户技能应整技能跳过: %+v", res)
 	}
 	if got := productSkillsReadFile(t, entryPath); got != userSkill {
@@ -403,6 +403,22 @@ func TestEnsureMeshRunbookWrapperLeavesCodexDocsAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".codex", "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("薄包装不得触发 codex 托管块, stat err=%v", err)
+	}
+}
+
+// 薄包装把安装器主体回填的 Error 原样带出:写失败时 Error 非空,与幂等零写
+// (Installed=false、Skipped 空、Error 空)在结果结构体上可区分——薄包装改走
+// 多文件安装器之后,这条旧版「写失败 → Error 非空」的语义不能丢。
+func TestEnsureMeshRunbookWrapperSurfacesWriteFailure(t *testing.T) {
+	productSkillsGateOn(t)
+	home := t.TempDir()
+	realWrite := productSkillWriteFile
+	productSkillWriteFile = func(path string, data []byte) error { return errors.New("disk full") }
+	t.Cleanup(func() { productSkillWriteFile = realWrite })
+
+	got := ensureMeshRunbookInstalledFor(home, []byte("---\nname: mesh-runbook\n---\nbody\n"))
+	if got.Installed || got.Skipped != "" || !strings.Contains(got.Error, "disk full") {
+		t.Fatalf("写失败应 Installed=false 且 Error 带原因, got %+v", got)
 	}
 }
 
@@ -451,7 +467,7 @@ func TestProductSkillsInstallerPrecheckSkipsWholeSkill(t *testing.T) {
 			home := t.TempDir()
 			c.seed(t, home)
 			res := ensureProductSkillsInstalledFor(home, productSkillsTwoFileSkill(t))
-			if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 {
+			if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 || res.Error == "" {
 				t.Fatalf("预检不过应整技能跳过、零写入: %+v", res)
 			}
 			if _, err := os.Stat(productSkillTargetPath(home, "aliang-mcp", productSkillEntryName)); !os.IsNotExist(err) {
@@ -476,7 +492,7 @@ func TestProductSkillsInstallerMkdirFailureWritesNothing(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(skillDir, 0o755) }) // 须先于 TempDir 清理执行
 
 	res := ensureProductSkillsInstalledFor(home, productSkillsTwoFileSkill(t))
-	if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 {
+	if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 || res.Error == "" {
 		t.Fatalf("建目录失败应整技能零写入: %+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(skillDir, productSkillEntryName)); !os.IsNotExist(err) {
@@ -499,8 +515,12 @@ func TestProductSkillsInstallerEntryWriteFailureLeavesReferencesOnly(t *testing.
 	t.Cleanup(func() { productSkillWriteFile = realWrite })
 
 	res := ensureProductSkillsInstalledFor(home, productSkillsTwoFileSkill(t))
-	if res.Installed || res.SkillsSkipped != 1 {
+	if res.Installed || res.SkillsSkipped != 1 || res.Error == "" {
 		t.Fatalf("入口写失败应按落盘失败处理: %+v", res)
+	}
+	// Error 回填的是真实原因(与幂等零写——Installed=false、Error 为空——可区分)。
+	if !strings.Contains(res.Error, "aliang-mcp") || !strings.Contains(res.Error, "disk full") {
+		t.Fatalf("Error 应回填技能名与底层原因, got %q", res.Error)
 	}
 	if got := productSkillsReadFile(t, productSkillTargetPath(home, "aliang-mcp", "reference/registry-api.md")); got != productTestSkillRef {
 		t.Fatalf("先写的参考文件应已落盘: %q", got)
@@ -520,7 +540,7 @@ func TestProductSkillsInstallerSymlinkPolicy(t *testing.T) {
 	assertNothingWritten := func(t *testing.T, home string) {
 		t.Helper()
 		res := ensureProductSkillsInstalledFor(home, skills)
-		if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 {
+		if res.Installed || res.SkillsSkipped != 1 || res.FilesAdded+res.FilesUpdated != 0 || res.Error == "" {
 			t.Fatalf("命中符号链接应整技能跳过: %+v", res)
 		}
 	}

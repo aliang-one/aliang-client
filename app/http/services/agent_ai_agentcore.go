@@ -1709,9 +1709,9 @@ func (m *agentAIManager) runAgentCore(ctx context.Context, run agentAIRun, write
 
 	// MCP 工具注入（spec §3）：采集→建连→包桥→注册。全部失败也只是空桥，
 	// run 照常（纯内置 8 工具）。内核 Registry 后注册者胜，桥与内置工具
-	// 名空间不重叠（mcp__ 前缀），互不遮蔽。建连是逐 server 串行同步 dial、
-	// 10s 超时/个、条目上限 24——最坏给 run 起跑加约 4 分钟。关停已解耦，
-	// 建连未并行是 v1 取舍（spec §5 未承诺并行）。
+	// 名空间不重叠（mcp__ 前缀），互不遮蔽。建连并发度 agentCoreMCPDialConcurrency
+	// （8）、每个 server 独立 10s 超时、条目上限 24——全超时时墙钟按批算而非
+	// 逐个相加（见 agent_ai_agentcore_mcp.go 常量注释）。关停已解耦。
 	raws := agentCoreMCPRawServersIn(agentHome())
 	// 全局开关（仪表盘「能力接入 › MCP 全局开关」）：显式关闭时一个 server 都
 	// 不连。默认开启——MCP 是既有能力，不能让没配过的人被这个开关误关。

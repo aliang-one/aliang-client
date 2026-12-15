@@ -68,7 +68,7 @@ description: 本 agent 的设备间能力(Aliang Agent,用户也称 aliangcode)�
 
 - 流程:本机用户在仪表盘发起协助申请 → 平台方的审批队列受理 → 对方经平台中继观看或操作本机终端 → 任一方结束。
 - 总开关:设置 → Agent → 远程协助;关闭后不再接受新的协助申请,进行中的协助立即结束。接口:`GET http://127.0.0.1:56433/api/agent/assist/gates`、`POST http://127.0.0.1:56433/api/agent/assist/gates`。
-- 会话接口:`POST http://127.0.0.1:56433/api/agent/assist/request`(发起)、`GET http://127.0.0.1:56433/api/agent/assist/session`(查询当前会话)、`POST http://127.0.0.1:56433/api/agent/assist/end`(结束)、`POST http://127.0.0.1:56433/api/agent/assist/cancel`(取消申请)、`GET http://127.0.0.1:56433/api/agent/assist/stream`(观看 WS:状态流,并单向推送页面镜像(rrweb 快照)与终端 PTY 输出,经平台中继到观看端,入站帧一律不进任何通道)。`/assist/service/...` 不是媒体面:它是本机仪表盘(56431)的同构镜像代理——剥掉前缀后回环反代到本机 dashboard,放行 GET/POST/PUT/PATCH/DELETE,供平台侧镜像操作页解析资产与发起操作。
+- 会话接口:`POST http://127.0.0.1:56433/api/agent/assist/request`(发起)、`GET http://127.0.0.1:56433/api/agent/assist/session`(查询当前会话)、`POST http://127.0.0.1:56433/api/agent/assist/end`(结束)、`POST http://127.0.0.1:56433/api/agent/assist/cancel`(取消申请)、`GET http://127.0.0.1:56433/api/agent/assist/stream`(观看 WS:状态流,并单向推送页面镜像(rrweb 快照)与终端 PTY 输出,经平台中继到观看端,入站帧一律不进任何通道)。`/assist/service/...` 不是媒体面:它是本机仪表盘(56431)的同构镜像代理——剥掉前缀后回环反代到本机 dashboard,放行 GET/HEAD/POST/PUT/PATCH/DELETE,供平台侧镜像操作页解析资产与发起操作。
 - 时限:申请 5 分钟内无人受理即过期;单次协助最长 2 小时;两次发起间隔至少 60 秒;同一时刻只允许一个进行中或待受理的协助。
 - 协助必须由本机用户主动发起。不要替用户发起协助,除非用户明确要求。
 
