@@ -2707,7 +2707,12 @@ progress={current:87, unit:bytes}
 ```
 
 终态帧 `ai.command completed` 后再查:同一条记录 `phase=completed`、`finished_at`
-落定。手机端「会话中的停止按钮会结束整个回合」提示属 SUB-16 已验范围,本次未重复。
+落定。
+
+**停止腿(第二组实验)**:另起 30 秒长命令,`ai.command started` 后 3 秒发 `ai.stop`。
+回执 2ms `ai.status stopping` → 再 1ms `ai.status stopped`;任务卡同步收口
+`phase=cancelled`、`finished_at` 落定、`revision=4`、保留最后的字节数 21、
+`error_code=null`。整回合停止与任务卡终态一致,无残留 running 卡。
 
 **链路事实(读码+实测对照)**:agentcore 的 Bash/PowerShell 经 `OnShellStart`
 挂 `shellObserver`,命令跑满 500ms 才自动建卡(短命令不刷屏);运行中每秒采一次
