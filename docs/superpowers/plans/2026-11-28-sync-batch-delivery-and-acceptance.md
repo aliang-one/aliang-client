@@ -2643,3 +2643,47 @@ agent 本身活着」这个交叉场景。
 
 **顺带记录**:中断说明条是英文(`Agent restarted mid-run; …`),这是 RUN-01 的
 既有行为(§9.46 验过),未做本地化。
+
+### 9.64 任务活动「运行中」僵尸——42 条最老挂 12 天,根因是对账漏了两类记录（2026-12-15）
+
+P1,S–M。PhoneServer `a5e267d6` + `0211377b`,线上镜像
+`aliang-20261215-reconcile-a5e267d` = **v1.0.120**(与并行会话的 loopstorm 冻屏 RCA
+同包上线,镜像从 main 线性构建,双方改动都在)。
+
+**问题**:任务活动列表里 43 条 `ai_run` + 2 条 `subagent` 停在「运行中」,最老的从
+12-03 挂了 12 天。按天分布:12-06 占 29 条(RUN-01 崩溃重启收口上线前的存量)、12-07
+9 条,其余零星。
+
+**根因(一行)**:`reconcileAgentOperations` 里
+`row.sourceKind !== 'ai_progress'` → `continue`。agent 重启对账**只处理
+`ai_progress`**(agent 用 operation.progress 上报的工具级进度,带 agentInstanceId);
+而 `ai_run` / `subagent` 是 `publishNativeOperation` 从 run/subagent 帧投影来的,
+**没有 agentInstanceId**,一旦终态帧丢失就永远无人收口。
+
+终态帧为什么会丢(两个独立成因,都会命中):
+- agent 进程被杀,终态帧根本没发出(12-06 那 29 条);
+- 连接池打满时 `publishNativeOperation` 只打一行 `native projection failed` 就把帧
+  丢了(§9.57 发现的那个,本次顺带确认影响面)。
+
+**修**:
+- 新增 `interruptNativeOperation`:原子收口为 `interrupted` + `errorCode
+  agent_restarted` + step「Agent 已重启,该任务无法继续」;已终态 / 更新冲突返回
+  `changed=false`。
+- 对账覆盖这两类,按「同设备 + 非终态」筛。`transfer` / `file_download` 不在列——
+  由各自传输/下载状态机收口,agent 重启后传输可能仍在进行。
+- **关键守卫**:`operation.reconcile` 在 agent **每次连上云端**时都发(含网络抖动
+  重连,进程没换)。native 记录没有 agentInstanceId 可比对,不区分的话一次重连就会
+  把正在正常跑的回合误标中断。用内存表记「设备 → 上次已对账的实例 id」,只有实例
+  变化(= 进程真换了)才对账 native;`ai_progress` 自带精确归属,每次照常对账。
+
+**线上验证**:切换镜像后重启 222.1 的 agent → 非终态从 **45 条降到 2 条**,43 条
+被收口(每条 `errorCode=agent_restarted`、step 人话到位)。剩下 2 条属于另一台设备
+`dev-7d2329d3`(它的 agent 没重启,对账不触发,符合设计);那两条是 12-03 的,再 5 天
+会被 7 天保留期清掉。
+
+**已知局限**:设备永久下线时,它的僵尸会留到保留期过期(最多 7 天)。可接受——
+「设备离线」和「任务卡住」在列表上本来就该分开看,前者有 offline 标记。
+
+**测试**:7 条(进程换了收口 / 同进程重连不误杀 / 已终态不动 / transfer 不动 /
+别的设备不动 / 实例再变新一批收口 / 非法 id 不碰库 / 收口后广播)。全量 3947 绿
+(`transfer/service` 一条既有 timing flake,单跑即过)。
