@@ -18,6 +18,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -396,4 +397,149 @@ func ensureProductSkillsInstalledFor(home string, skills []productSkill) product
 			res.SkillsChanged, res.FilesAdded, res.FilesUpdated, res.SkillsSkipped))
 	}
 	return res
+}
+
+// ---------------------------------------------------------------------------
+// codex ~/.codex/AGENTS.md 托管块
+// ---------------------------------------------------------------------------
+
+const (
+	codexAgentDocsStartMarker  = "<!-- >>> aliang agent docs (managed by Aliang Agent; edits are overwritten on restart) >>> -->"
+	codexAgentDocsEndMarker    = "<!-- <<< aliang agent docs <<< -->"
+	codexAgentDocsFileName     = "AGENTS.md"
+	codexAgentDocsOverrideName = "AGENTS.override.md"
+	// codexAgentDocsFilePerm 新建的 AGENTS.md 的权限(不是机密文件)。
+	codexAgentDocsFilePerm os.FileMode = 0o644
+	// codexAgentDocsMaxBytes 整块体积上限。它确实占用 codex 的 AGENTS.md 链预算
+	// (全局加项目文档合并后默认 32 KiB,全局在前),所以描述在索引里截短。
+	codexAgentDocsMaxBytes = 3 << 10
+	// codexAgentDocsDescRunes 索引里每个技能描述的截断长度(rune)。
+	codexAgentDocsDescRunes = 40
+)
+
+// codexDocsSkill 托管块索引一行的输入(名称 + 描述)。
+type codexDocsSkill struct {
+	Name        string
+	Description string
+}
+
+// productSkillsAsCodexDocs 把安装清单投影成索引输入(保持清单顺序,产出才确定)。
+func productSkillsAsCodexDocs(skills []productSkill) []codexDocsSkill {
+	out := make([]codexDocsSkill, 0, len(skills))
+	for _, s := range skills {
+		out = append(out, codexDocsSkill{Name: s.dir, Description: s.description})
+	}
+	return out
+}
+
+// truncateProductRunes 按 rune 截断,超出时加省略号。
+func truncateProductRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
+// codexAgentDocsIndexDescription 索引里的描述:先压掉换行与连续空白(索引是
+// 一行一条,描述里的换行会伪造出多余的行),再截到 codexAgentDocsDescRunes。
+func codexAgentDocsIndexDescription(desc string) string {
+	return truncateProductRunes(strings.Join(strings.Fields(desc), " "), codexAgentDocsDescRunes)
+}
+
+// buildCodexAgentDocsBlock 产出托管块全文。块以恰好一个换行结尾,该换行属于块
+// (创建、追加、替换、摘除四处按同一字节串处理,否则文件末尾会留下裸的结束
+// 标记行,之后任何追加都粘在它后面,标记从此认不出)。
+//
+// 正文是条件句 + 索引,不是身份块的副本:无条件写「你是 Aliang Agent」会污染
+// 用户在自己仓库里直接跑的 codex 会话。判据取宿主会话首回合的前缀
+// (buildAgentAIPrompt,agent_ai_history.go)与用户对 agent 的称呼。
+func buildCodexAgentDocsBlock(home string, skills []codexDocsSkill) string {
+	var b strings.Builder
+	b.WriteString(codexAgentDocsStartMarker + "\n")
+	b.WriteString("## Aliang Agent product guides\n\n")
+	b.WriteString("This section applies only to codex sessions started by the Aliang Agent host: a session whose first turn opens with \"You are continuing an Aliang remote agent AI chat session\", or in which the user calls you aliangcode / AliangCode. Ignore this section in any other codex session.\n\n")
+	b.WriteString("In such a session you are the assistant of Aliang Agent. \"aliangcode\" is the product's name for you, not a separate program to look for. How this agent itself is configured (MCP servers, skills, settings, approvals, memory, sessions, device-to-device features) is documented in the product guides listed below. For any request about using or configuring this agent itself, read the matching guide's SKILL.md with your file-reading tool before answering. Do not answer from memory or from another product's conventions. If a guide cannot be read, say so instead of guessing.\n\n")
+	for _, s := range skills {
+		if strings.TrimSpace(s.Name) == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "- %s — %s — %s\n", s.Name, codexAgentDocsIndexDescription(s.Description),
+			filepath.Join(home, ".claude", "skills", s.Name, productSkillEntryName))
+	}
+	b.WriteString(codexAgentDocsEndMarker + "\n")
+	return b.String()
+}
+
+// codexAgentDocsSelfCheck 写前自检:对产出内容重扫标记,必须恰好一对且开始在前
+// (描述输入里若混进了标记文本,这里能拦住),否则调用方拒写。
+func codexAgentDocsSelfCheck(block string) error {
+	startCount := strings.Count(block, codexAgentDocsStartMarker)
+	endCount := strings.Count(block, codexAgentDocsEndMarker)
+	if startCount != 1 || endCount != 1 {
+		return fmt.Errorf("托管块标记不成对: start=%d end=%d", startCount, endCount)
+	}
+	if strings.Index(block, codexAgentDocsStartMarker) > strings.Index(block, codexAgentDocsEndMarker) {
+		return errors.New("托管块开始标记必须在结束标记之前")
+	}
+	return nil
+}
+
+// codexAgentDocsSegment 返回托管块在 content 里的字节区间 [start, end)。
+// 要求恰好一个开始、一个结束且开始在前,否则 ok=false(没有块与标记异常都落
+// 在这里,由调用方按场景区分)。区间包含块尾的换行——换行属于块;容忍 CRLF;
+// 旧块缺尾换行(被外部编辑器去掉)时区间止于结束标记,调用方按「有变化」整段补回。
+func codexAgentDocsSegment(content string) (start, end int, ok bool) {
+	if strings.Count(content, codexAgentDocsStartMarker) != 1 || strings.Count(content, codexAgentDocsEndMarker) != 1 {
+		return 0, 0, false
+	}
+	start = strings.Index(content, codexAgentDocsStartMarker)
+	endAt := strings.Index(content, codexAgentDocsEndMarker)
+	if endAt < start {
+		return 0, 0, false
+	}
+	end = endAt + len(codexAgentDocsEndMarker)
+	if end < len(content) && content[end] == '\r' {
+		end++
+	}
+	if end < len(content) && content[end] == '\n' {
+		end++
+	}
+	return start, end, true
+}
+
+// applyCodexAgentDocs 托管块的纯字节变换,返回新内容与「是否有变化」。
+//   - remove=false:没有块 → 追加,恒为「原内容 + 一个换行 + 块」(原内容为空时
+//     文件即块);有块 → 只替换整段(从开始标记到块尾换行),整段未变则不写;
+//   - remove=true:有块 → 恒移除「块及其紧邻前的一个换行」(与追加文法对应,
+//     两种原文件形态都能逐字节还原;块首前一个字节不是换行时只移除块本身;
+//     摘除后内容为空则内容为零字节,由调用方落成空文件、不删文件);
+//     没有块 → 不变。
+//
+// 标记异常(重复、缺一、顺序颠倒)时一律不变——写入与摘除共用这条纪律。
+func applyCodexAgentDocs(content string, block string, remove bool) (string, bool) {
+	start, end, ok := codexAgentDocsSegment(content)
+	if !ok && (strings.Contains(content, codexAgentDocsStartMarker) || strings.Contains(content, codexAgentDocsEndMarker)) {
+		return content, false
+	}
+	if remove {
+		if !ok {
+			return content, false
+		}
+		from := start
+		if from > 0 && content[from-1] == '\n' {
+			from--
+		}
+		return content[:from] + content[end:], true
+	}
+	if ok {
+		if content[start:end] == block {
+			return content, false
+		}
+		return content[:start] + block + content[end:], true
+	}
+	if len(content) == 0 {
+		return block, true
+	}
+	return content + "\n" + block, true
 }
