@@ -2798,3 +2798,39 @@ root——轮询定时器不许泄漏到 Jest teardown(此前会报「update not
 act」+「import after environment torn down」)。全量 317 套件 2897 绿。
 
 **真机未覆盖**:RN 改动需出包才能在手机上目视;本轮以单测钉行为。
+
+### 9.68 NET-06 盘点 + SYNC-06 ③ 活 agent 支的阻塞——两条需外部条件的余项（2026-12-16）
+
+S。无代码改动;本节是盘点与阻塞说明。
+
+**NET-06(手机局域网直连设备)**:读码盘点,已就绪的部分——
+- PhoneServer `negotiatePhoneDownloadCandidates`:fileDownload 行 ready 后 status
+  GET 按需向源设备要一次性 listener,候选 `{type:'lan_direct', addr, token,
+  transfer_id, expires_at, fingerprint}` 随响应下发(60s memo + 负向 memo,
+  轮询 N 次 ≤ 1 次协商);
+- agent 侧一次性 listener + 短票 + 协商现签证书(peer.lan.listen 族);
+- RN 侧 `lanDirectDownload.ts`:候选解析 + 校验(fingerprint 64 hex、token、
+  expires_at)完整,`shouldAttemptLanDirect` 放行判定完整;
+- iOS `NSLocalNetworkUsageDescription` 已写(拒绝则回退公网通道)。
+
+**唯一缺口**:RN 没有 TLS socket。`lanDirectDialAvailable()` 恒 `false` → 真实
+下载恒走 COS。两条路线(文件头已列,**需拍板**):
+- a) `react-native-tcp-socket` 的 TLS connect——legacy Bridge 模块,Bridgeless
+  下有 NativeEventEmitter 噪声先例;**指纹钉扎能力未证实**,未证实前不得接线;
+- b) 自写 Nitro TLS 拨号模块——仓里已验证的新架构路径(NitroModules 0.35.9,
+  react-native-nitro-image 在用),工作量 8–10 人日,出包 + 真机同 WiFi 验证
+  需用户在场(本地网络权限弹窗、手机侧目视)。
+
+**SYNC-06 ③「agent 到云端链路断、agent 活着、回合继续更新」——真机验证受阻**:
+构造这个场景需要让 agent 的 WS 到云端断开而进程不死。手上可用的两条路都
+不可达:PhoneServer admin `/api/devices/:id/kick`(`agent.ws.close(1008,
+'admin_kick')`,正是为此设计)需要 admin JWT,本会话没有;222.1 的 root
+(`iptables` 封出站)——sudo 密码与 SSH 口令不同,不可用。另:本轮 glm-4.6 也
+开始撞 `gateway 429 (rate_limit_error); retried 5/5`,上游限流按请求触发。
+
+**已有覆盖**:§9.64 的 7 条单测钉死了核心风险——`operation.reconcile` 在每次
+agent 连上云端都发(含网络重连、进程没换),守卫按「设备→上次已对账实例 id」
+只对实例变化对账 native;同进程重连不误杀活回合。缺的是端到端时序实证
+(断链期间回合继续 → 恢复后 60 秒内自动显示正确状态、内容追平)。
+
+**解法二选一(需用户提供其一)**:PhoneServer admin 凭据,或 222.1 的 sudo 口令。
