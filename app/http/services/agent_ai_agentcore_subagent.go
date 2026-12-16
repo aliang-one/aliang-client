@@ -59,6 +59,10 @@ type agentCoreSubagentDef struct {
 	ToolsWhitelist []string // 空=全量
 	Model          string
 	Body           string // frontmatter 之后的正文（子 run 指令），已截 8KB
+	// Worktree SUB-08：frontmatter `worktree: true` 时子 run 在独立 git
+	// worktree 中执行（写任务并行互不干扰，主工作区干净）。默认 false =
+	// 共享目录（既有行为）。创建失败/非 git 项目回退共享并告知。
+	Worktree bool
 }
 
 // agentCoreSubagentFrontmatter 解析单文件。name 缺省回落文件名（经段白名单
@@ -94,6 +98,8 @@ func agentCoreSubagentFrontmatter(path, content string) (agentCoreSubagentDef, b
 					def.Description = truncateAgentText(v, agentCoreSubagentDescCap)
 				case "model":
 					def.Model = v
+				case "worktree":
+					def.Worktree = v == "true" || v == "1" || v == "yes" || v == "on" 
 				case "tools":
 					for _, t := range strings.Split(v, ",") {
 						if t = strings.TrimSpace(t); t != "" {
@@ -195,6 +201,10 @@ type agentCoreSubagentBridge struct {
 	description    string
 	body           string // 定义正文（子 run 指令）
 	projectPath    string
+	// worktreeIsolated SUB-08：frontmatter `worktree: true` 时子 run 在独立
+	// git worktree 执行（拿到并发槽后创建，收尾清理+diff 摘要进报告）。
+	// false=共享目录（既有行为）。
+	worktreeIsolated bool
 	toolsWhitelist []string
 	env            *agentcore.ToolEnv // 主 run 的 ToolEnv（围栏/shell 策略共用）
 	approve        func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error)
@@ -257,7 +267,19 @@ func (b *agentCoreSubagentBridge) Parallelizable() bool { return true }
 // subSystem 组装子 run System prompt：基础提示 + 技能清单 + 定义正文。
 // skillsBlock 为空时与历史拼接（prompt + "\n\n" + body）逐字节等价。
 func (b *agentCoreSubagentBridge) subSystem() string {
-	return agentCoreSystemPrompt(b.projectPath) + b.skillsBlock + "\n\n" + b.body
+	return b.subSystemWithProject(b.env)
+}
+
+// subSystemWithProject SUB-08：system prompt 的项目根与实际执行目录同源——
+// worktree 隔离时子 run 的环境说明指向 worktree（否则模型被告知在主目录
+// 干活，实际文件在别处）。共享目录路径返回同一串（缓存友好不必要，串拼接
+// 便宜）。
+func (b *agentCoreSubagentBridge) subSystemWithProject(env *agentcore.ToolEnv) string {
+	root := b.projectPath
+	if env != nil && strings.TrimSpace(env.ProjectPath) != "" {
+		root = env.ProjectPath
+	}
+	return agentCoreSystemPrompt(root) + b.skillsBlock + "\n\n" + b.body
 }
 
 // truncateAgentCoreSubagentTask 把 task 入参封到 maxBytes 字节内（rune 安全：
@@ -846,12 +868,46 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 			defModel = trimmed
 		}
 	}
+	// SUB-08 工作区隔离：`worktree: true` 的定义在拿到并发槽后创建独立
+	// git worktree，子 run 的 ToolEnv.ProjectPath 指向它（相对路径解析/
+	// system prompt/围栏全部落 worktree）。共享 b.env 的其余字段（Shell
+	// 策略/审批/围栏闭包）语义不变——隔离的是文件系统视角，不是权限。
+	// 创建失败/非 git 项目回退共享目录 + 报告说明（验收「不具备隔离能力
+	// 时明确告知」），绝不 fail-closed 卡死任务。收尾 defer 清理 worktree
+	// 并把 diff 摘要并入 text（报告尾部）。
+	taskEnv := b.env
+	wtPath := ""
+	wtNote := ""
+	if b.worktreeIsolated {
+		if wt, ok := worktreeCreate(b.projectPath, subTaskID); ok {
+			wtPath = wt
+			clone := *b.env
+			clone.ProjectPath = wt
+			taskEnv = &clone
+			b.mirror.progress(subTaskID, "工作区隔离: "+wt, "", 0)
+		} else {
+			wtNote = worktreeFallbackNote()
+		}
+	}
+	if wtPath != "" {
+		defer func() {
+			diffStat := worktreeDiff(b.projectPath, wtPath)
+			if text != "" || diffStat != "" {
+				text = strings.TrimSpace(text + worktreeReportBlock(wtPath, diffStat))
+			}
+			worktreeRemove(b.projectPath, wtPath)
+		}()
+	} else if wtNote != "" {
+		defer func() {
+			text = strings.TrimSpace(text + wtNote)
+		}()
+	}
 	cfg := &agentcore.Config{
 		Client:  b.client,
 		Model:   agentCoreSubagentModel(defModel, b.mainModel),
-		System:  b.subSystem(),
+		System:  b.subSystemWithProject(taskEnv),
 		Tools:   b.subRegistry(mcpTools, toolHook),
-		Env:     b.env,
+		Env:     taskEnv,
 		Approve: b.taskApprove(subTaskID, taskDesc),
 		Logf:    b.logf,
 		// 与主 run 同窗口：子 run 的自动压缩阈值跟随会话设置。
@@ -1147,8 +1203,9 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 			name:           name,
 			description:    desc,
 			body:           def.Body,
-			projectPath:    run.projectPath,
-			toolsWhitelist: def.ToolsWhitelist,
+			projectPath:     run.projectPath,
+			worktreeIsolated: def.Worktree,
+			toolsWhitelist:  def.ToolsWhitelist,
 			env:            env,
 			approve:        approve,
 			logf:           logf,
