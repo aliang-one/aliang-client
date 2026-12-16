@@ -329,7 +329,7 @@ func TestAgentCoreSubagentBridgesCarryShellObserver(t *testing.T) {
 	}
 	m := newAgentAIManager()
 	tools := m.agentCoreSubagentTools(agentAIRun{sessionID: "s-obs", projectPath: t.TempDir()},
-		agentcore.NewClient(agentCoreBaseURL()), env, nil, nil, nil, nil, nil)
+		agentcore.NewClient(agentCoreBaseURL()), env, nil, nil, nil, nil, nil, nil)
 	if len(tools) != 1 || tools[0].Name() != "task" {
 		t.Fatalf("应为唯一 task 工具, got %+v", tools)
 	}

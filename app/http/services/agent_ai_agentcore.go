@@ -1842,7 +1842,7 @@ func (m *agentAIManager) runAgentCore(ctx context.Context, run agentAIRun, write
 	// 否则自我报告错位且不主动派发（vm459 实测 2026-11-08）。
 	subagentPrompt := ""
 	if !run.readOnly {
-		if router := m.agentCoreSubagentTaskTool(run, kernelClient, &mainToolEnv, kernelApprove, kernelLogf, mcpTools, subagentMirror, subagentControl, row); router != nil {
+		if router := m.agentCoreSubagentTaskTool(run, kernelClient, &mainToolEnv, kernelApprove, kernelLogf, mcpTools, subagentMirror, subagentControl, writeJSON, row); router != nil {
 			registry.Register(router)
 			subagentPrompt = agentCoreSubagentMechanismSuffix(router)
 		}

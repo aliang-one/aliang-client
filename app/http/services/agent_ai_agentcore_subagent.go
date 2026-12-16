@@ -63,6 +63,12 @@ type agentCoreSubagentDef struct {
 	// worktree 中执行（写任务并行互不干扰，主工作区干净）。默认 false =
 	// 共享目录（既有行为）。创建失败/非 git 项目回退共享并告知。
 	Worktree bool
+	// Kernel SUB-09：frontmatter `kernel: codex` 时子 run 经一次性 codex
+	// app-server 子进程执行（跨内核委派，设计
+	// specs/2026-12-16-sub09-cross-kernel-delegate-design.md）。空/agentcore =
+	// 进程内子 run（既有行为）。claudecode 不在本机实现范围（CLI Task 工具
+	// 无内核参数，能力矩阵显式声明不支持）。
+	Kernel string
 }
 
 // agentCoreSubagentFrontmatter 解析单文件。name 缺省回落文件名（经段白名单
@@ -100,6 +106,8 @@ func agentCoreSubagentFrontmatter(path, content string) (agentCoreSubagentDef, b
 					def.Model = v
 				case "worktree":
 					def.Worktree = v == "true" || v == "1" || v == "yes" || v == "on"
+				case "kernel":
+					def.Kernel = strings.ToLower(strings.TrimSpace(v))
 				case "tools":
 					for _, t := range strings.Split(v, ",") {
 						if t = strings.TrimSpace(t); t != "" {
@@ -205,10 +213,24 @@ type agentCoreSubagentBridge struct {
 	// git worktree 执行（拿到并发槽后创建，收尾清理+diff 摘要进报告）。
 	// false=共享目录（既有行为）。
 	worktreeIsolated bool
-	toolsWhitelist   []string
-	env              *agentcore.ToolEnv // 主 run 的 ToolEnv（围栏/shell 策略共用）
-	approve          func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error)
-	logf             func(string, ...interface{})
+	// delegateKernel SUB-09：非空（当前仅 "codex"）时子 run 跨内核委派。
+	delegateKernel string
+	// parentWriter SUB-09：父回合的 wire writer。跨内核委派（codex 子进程）
+	// 的审批卡经它落父会话（验收「父会话可处理该子任务的审批」）。nil=无
+	// 审批面（审批请求将拒绝）。
+	parentWriter agentTerminalWriter
+	// delegateRun SUB-09：委派回合的输入快照（父回合只读视图）。codex 子进程
+	// 的策略门/projectPath/messageID 语义全部沿用父回合（验收「权限不因委派
+	// 而扩大」）——快照而非活引用，父回合推进不影响已派发委派的策略基线。
+	delegateRun agentAIRun
+	// approvalHandler SUB-09：manager 的审批请求处理链（handleCodexAppServer-
+	// Request 的函数化注入——桥不持有 manager 引用，避免把整个 manager 拖进
+	// 桥的生命周期；构造期捕获一次）。
+	approvalHandler func(ctx context.Context, run agentAIRun, writeJSON agentTerminalWriter, method string, params map[string]interface{}, fileChanges json.RawMessage) (map[string]interface{}, int, error)
+	toolsWhitelist  []string
+	env             *agentcore.ToolEnv // 主 run 的 ToolEnv（围栏/shell 策略共用）
+	approve         func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error)
+	logf            func(string, ...interface{})
 	// mcpTools：主 run 已建连的 mcp__ 桥工厂（子 run 继承同一 session，零重复建连）。
 	// nil=无 MCP。
 	mcpTools func() []agentcore.Tool
@@ -864,6 +886,45 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 	// 不含排队等待）。
 	startedAt := time.Now()
 	b.mirror.beginRun(subTaskID, b.name, b.description, taskBrief)
+
+	// SUB-09 跨内核委派分叉：kernel: codex 的定义在此进入一次性 codex
+	// app-server 子进程（不建会话/不绑定/无 steer/goal）。审批经父回合
+	// writeJSON 落父会话（同一道策略门）；进度经 mirror 喂面板；终态经
+	// 统一的 finish defer（下面 tracked 块）落台账——面板语义与 agentcore
+	// 子 run 完全一致。走完即返回，不走 agentcore 子 run。
+	if b.delegateKernel == "codex" {
+		uses := 0
+		text, err := b.codexDelegateRun(subCtx, b.delegateRun, task, b.parentWriter, func(step string) {
+			uses++
+			if tracked {
+				b.mirror.codexDelegateEmitProgress(subTaskID, step, "codex", uses)
+			}
+		})
+		if tracked {
+			finishText := text
+			if err != nil {
+				finishText = strings.TrimSpace(firstNonEmpty(text, err.Error()))
+			}
+			if b.worktreeIsolated {
+				// 工作区隔离与跨内核互斥（设计 §5）：委派子进程跑在共享目录，
+				// 不吃 worktree 分叉——如实告知而非静默混用。
+				finishText = strings.TrimSpace(finishText + worktreeFallbackNote())
+			}
+			phase := "completed"
+			if err != nil {
+				phase = "failed"
+				if subCtx.Err() != nil {
+					phase = "interrupted"
+				}
+			}
+			b.mirror.finish(b.name, subTaskID, phase, finishText, time.Since(startedAt), 0)
+		}
+		if err != nil {
+			return agentcore.ToolResult{Content: fmt.Sprintf("codex 委派失败: %v", err), IsError: true}
+		}
+		return agentcore.ToolResult{Content: text}
+	}
+
 	var mcpTools []agentcore.Tool
 	if b.mcpTools != nil {
 		mcpTools = b.mcpTools()
@@ -922,7 +983,7 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 	taskEnv := b.env
 	wtPath := ""
 	wtNote := ""
-	if b.worktreeIsolated {
+	if b.worktreeIsolated && b.delegateKernel == "" {
 		if wt, ok := worktreeCreate(b.projectPath, subTaskID); ok {
 			wtPath = wt
 			clone := *b.env
@@ -1070,8 +1131,9 @@ func (m *agentAIManager) agentCoreSubagentTools(run agentAIRun,
 	mcpTools []agentcore.Tool,
 	mirror *agentCoreSubagentMirror,
 	control *agentCoreSubagentControl,
+	parentWriteJSON agentTerminalWriter,
 	egressRow ...*config.LLMEndpoint) []agentcore.Tool {
-	router := m.agentCoreSubagentTaskTool(run, client, env, approve, logf, mcpTools, mirror, control, egressRow...)
+	router := m.agentCoreSubagentTaskTool(run, client, env, approve, logf, mcpTools, mirror, control, parentWriteJSON, egressRow...)
 	if router == nil {
 		return nil
 	}
@@ -1179,6 +1241,7 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 	mcpTools []agentcore.Tool,
 	mirror *agentCoreSubagentMirror,
 	control *agentCoreSubagentControl,
+	parentWriteJSON agentTerminalWriter,
 	egressRow ...*config.LLMEndpoint) *agentCoreSubagentTaskRouter {
 
 	var parentEgressRow *config.LLMEndpoint
@@ -1249,6 +1312,7 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 			body:             def.Body,
 			projectPath:      run.projectPath,
 			worktreeIsolated: def.Worktree,
+			delegateKernel:   def.Kernel,
 			toolsWhitelist:   def.ToolsWhitelist,
 			env:              env,
 			approve:          approve,
@@ -1263,6 +1327,9 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 			mirror:           mirror,
 			control:          control,
 			egressRow:        parentEgressRow,
+			parentWriter:     parentWriteJSON,
+			delegateRun:      run,
+			approvalHandler:  m.handleCodexAppServerRequest,
 		}
 		types = append(types, name)
 		descriptions[name] = desc
