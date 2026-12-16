@@ -3030,3 +3030,17 @@ services 全量的 `TestBackgroundToolsJournalNilSafe` flake 为既有串扰
 同名文件)需要 222.1 装新版 + 派发两个写任务目视;协议与生命周期由 5 条单测
 钉死。UI「任务的工作区归属」展示:journal start 行已带 worktree 路径(经
 taskBrief 后缀进 start 行),面板侧单独展示位待做(可与告警腿同批)。
+
+### 9.75 SUB-08 告警腿——共享目录任务的工作区归属在面板可见（2026-12-16）
+
+S。alianggate `d1b08a26`,master 已推。
+
+§9.74 挂的「共享目录并行写告警」腿补上:mirror 加工作区台账
+(`worktreeTaskIDs`,queueWorkspace 记入、finish 清出),非隔离任务在排队/起跑
+时若同回合已有隔离子 agent 在册,`current_step` 带上
+「共享主工作区(另有隔离子 agent 并行,本任务未隔离)」——排队期即可见(不必等
+拿到槽),面板/任务活动按 current_step 渲染。
+
+**SUB-08 状态:验收全部落地**(隔离腿 §9.74 + 告警腿本节)。真机端到端
+(两个 `worktree: true` 定义并行写同名文件 + 一个共享目录任务并行的面板目视)
+仍待 222.1 装新版;协议与生命周期由 7 条单测钉死。
