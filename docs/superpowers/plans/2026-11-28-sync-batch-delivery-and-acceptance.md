@@ -2889,3 +2889,49 @@ gzip` 到位;identity 请求仍 419KB 原文。首屏总传输 **~2.0MB → ~1.7
 **口径说明**:本链路是局域网 SSH 隧道,不是公网中继(piko);「典型家宽 ≤ 3 秒」
 的公网侧实证仍待——但传输总量已从 3.7MB 压到 1.7MB,家宽下首屏的传输主项
 已削掉 54%。剩余大头是 946KB 的 Material Symbols 字体(可子集化,属 P2 优化)。
+
+### 9.71 RUN-10 消息排队——PhoneServer 侧闭环,RN 队列 UI 待下一批（2026-12-16）
+
+P2,M。PhoneServer `5b60f5d` + `2e52840`,线上镜像
+`aliang-20261216-run10-5b60f5d`。
+
+**验的**:RUN-10「连续发送两条,页面可见各自排队状态,前一回合成功后按序各执行
+一次。当前回合失败时,后续消息停在队列并显示原因,可手动继续或取消」。
+
+**落地的(PhoneServer)**:
+- `messageQueue.ts`:普通会话的待派发队列。**与 goal 的 `goalMessageQueue` 严格
+  分开**(Goal 相关全部搁置,types.ts 的「Goal sessions use their own queued input
+  boundary」原话不动)。幂等键去重、每会话 20 条上限(`ai_message_queue_full`)、
+  **审批等待期不入队**(`runState=waiting_approval` 时沿用 `ai_session_busy`——
+  那条消息需要用户先处理审批,手机有专门横幅)。
+- `dispatch.ts`:`queueWhenBusy` 时忙则入队并回执 `ai.message.queued`(带
+  queue_position),不抛 409。REST 入口返回 **202 + status=queued**;WS 入口
+  (手机 `ai.message`)同样入队。
+- `dequeue.ts`:成功收口(`settleAiSession` 尾部)自动派发队首,**一次终态只派
+  一条**(串行 = 「按序各执行一次」);失败族终态(`aiRun.ts`)队列原地停住、
+  每条标 `blockedReason`、广播 `ai.message.queue_blocked`。派发走与手机发送
+  完全相同的 `dispatchUserAiMessage`——不绕过审批/围栏/幂等闸。
+- 持久化:`ai_sessions.pending_message_queue`(JSON 列,PG schema + migration +
+  SQLite schema + ensureColumn);`publicAiSession` 透出 `pending_message_queue`
+  (空不下发,带 `blocked_reason`)。
+- REST:`POST /api/ai/sessions/:id/queue/resume`(解锁队首,空闲则立即派发)、
+  `/queue/cancel`(按 `queued_id` 或整队)。
+
+**两处被实测揪出的坑**:
+1. **架构棘轮**:`dequeue.ts` 新文件 import `store.ts` 被 `storeImport.boundary`
+   拦(棘轮禁止新增生产文件 import store)——改为调用方注入 `scheduleStateSave`。
+2. **循环 import 静默炸夹具**:`idleSettle → dequeue → dispatch` 的静态链改变了
+   模块初始化顺序,只 partial-mock store 的 `sessionDetail.test` 6 条全红
+   (`upsertAiMessages` 0 次调用,不抛错)。二分定位到 `idleSettle.ts` 的 import;
+   修法=`dequeue.ts` 对 dispatch 用**动态 import**切断静态链。
+
+**存量守卫更新**:「phone 会话 running 仍 409 ai_session_busy」改为「202 queued
+且 `activeRunId`/`runState` 不被顶掉」——守卫本意(忙时绝不派发)保留;新增
+审批期仍 409 用例。
+
+**测试**:messageQueue 7 条 + aiClosedSessionSend 2 条;全量 **3959 绿**;typecheck 干净。
+
+**真机未验(需用户凭据)**:端到端「入队 → agent 跑完第一条 → 第二条自动开跑」
+要走手机 WS 或 REST(都需用户 JWT)。agent 的用户凭据在 `~/.aliang/aliang.data`
+二进制状态库里,pod 内另起 node 进程拿不到主进程的内存态;admin 口令不在 env。
+**RN 侧队列 UI**(排队气泡/失败原因/继续/取消入口)是下一批,需出包。
