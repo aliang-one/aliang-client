@@ -3044,3 +3044,46 @@ S。alianggate `d1b08a26`,master 已推。
 **SUB-08 状态:验收全部落地**(隔离腿 §9.74 + 告警腿本节)。真机端到端
 (两个 `worktree: true` 定义并行写同名文件 + 一个共享目录任务并行的面板目视)
 仍待 222.1 装新版;协议与生命周期由 7 条单测钉死。
+
+### 9.76 SUB-09 跨内核委派——agentcore→codex 落地（2026-12-16）
+
+P2,M。alianggate `eea0d734`(+设计稿 `docs/superpowers/specs/2026-12-16-sub09-cross-
+kernel-delegate-design.md`),master 已推。
+
+**验的**:SUB-09「让 Claude 把一段活交给 Codex(或反过来),上下文按预算带过去。
+父会话显示子任务的内核和结果,移交内容不超预算;父会话可处理该子任务的审批。
+受限任务的能力与权限不会因委派而扩大」。
+
+**方向定稿(设计稿 §1-§3)**:三内核同进程(读码事实)——跨内核不需要跨任何边界。
+agentcore 子 agent 定义 frontmatter `kernel: codex` → 桥 Execute 拿到并发槽后
+spawn 一次性 `codex app-server --stdio` 跑单 turn,结果作为 tool result 回主对话。
+不建会话/不绑定/无 steer/goal——委派是「子 run 的子进程」,生命周期严格挂父回合。
+
+**验收对照**:
+- 「父会话显示子任务的内核和结果」:mirror 复用(queued→started→progress→
+  completed),bridgeName=codex-delegate 的子 agent 在面板上与 agentcore 子 run
+  同形;结果作为 tool result 回主对话。
+- 「移交内容不超预算」:task 文本沿用 agentCoreSubagentTaskCap 截断,不搬运
+  父对话历史(跨内核没有共享 transcript 通道,搬运=不可控成本)。
+- 「父会话可处理该子任务的审批」:codex 审批请求经 handleCodexAppServerRequest
+  同源策略链(函数化注入 approvalHandler,桥不持有 manager 引用),writeJSON
+  传父回合 writer → 审批卡落父会话。
+- 「能力与权限不会因委派而扩大」:子进程 cwd=父 projectPath、env=
+  agentChildProcessEnv()、无 fork/resume 能力、策略门按父 run approvalMode。
+
+**实现分层**(与 runCodexAppServer 刻意分层):委派只要 spawn→thread/start→
+turn/start→收集 agentMessage/delta + item/started|completed 喂 progress +
+turn/completed 收口。主 run 路径的 steer/goal/binding/journal 全不接。
+
+**边界如实**:
+- 方向仅 agentcore→codex;agentcore→claudecode 同型桥后续加;claudecode→codex
+  明确不支持(claude CLI Task 工具无内核参数,能力矩阵显式声明)。
+- worktree 与跨内核互斥:委派子进程跑共享目录(SUB-08 的 worktree 不跨内核,
+  设计 §5 如实记录);worktreeIsolated && delegateKernel!="" 的组合报告带
+  worktreeFallbackNote。
+- 委派结果的文件改动直接落在共享目录(不回主分支;SUB-08 的「主工作区干净」
+  保证不跨内核)。
+
+**测试**:TestSubagent|TestWorktree|TestAgentCoreSubagent 全绿(签名变更的既有
+测试 9 处同步补参);vet 干净。**真机未验**——需要 222.1 装新版 + 一个 codex
+委派定义跑通目视;协议与生命周期由既有测试钉死。
