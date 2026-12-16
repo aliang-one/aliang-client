@@ -2935,3 +2935,27 @@ P2,M。PhoneServer `5b60f5d` + `2e52840`,线上镜像
 要走手机 WS 或 REST(都需用户 JWT)。agent 的用户凭据在 `~/.aliang/aliang.data`
 二进制状态库里,pod 内另起 node 进程拿不到主进程的内存态;admin 口令不在 env。
 **RN 侧队列 UI**(排队气泡/失败原因/继续/取消入口)是下一批,需出包。
+
+### 9.72 RUN-10 手机侧队列 UI——RN 接线完成,RUN-10 两端代码闭环（2026-12-16）
+
+P2,S。RN `f6e19da`(main 已推)。与 §9.71 的 PhoneServer 侧合成完整链路。
+
+**落地的(RN)**:
+- 类型 `PendingMessage` + `VibeCodingRun.pendingMessageQueue`;wire 的
+  `pending_message_queue` 映射(snake→camel)。
+- **合并守卫**:服务端非空才下发,映射层空/缺键 → `undefined`(与 approvalMode
+  同款「缺键保存量」);无版本权威的快照(列表/改名/打断)不许把队列洗空,
+  有版本权威的允许替换/清空(派发完成后服务端不再下发 → 队列条自然消失)。
+- `PendingMessageQueueBar`:输入框上方按序显示排队条目;失败停住时显示原因
+  (`run_failed`/`run_cancelled`/`run_timed_out`)+「继续」入口;每条带「取消」,
+  另有「全部取消」。**纯展示,本地不做乐观增删**——队列真值在服务端。
+- 会话屏接线:resume/cancel 走 REST,成功后重拉详情让服务端队列落到 store。
+- i18n 中英。
+
+**测试**:映射/合并守卫 4 条 + 组件渲染 3 条(空队列不渲染 / 按序显示且运行中
+无继续入口 / 失败态显示原因且继续/取消触发回调);RN 全量 **318 套件 2904 绿**;
+tsc 干净。
+
+**RUN-10 状态**:两端代码闭环。**真机未验**——端到端「入队 → agent 跑完第一条 →
+第二条自动开跑 → 失败停住 → 继续」需要用户凭据(手机 WS 或 REST 的用户 JWT)+
+出包目视。协议与状态机由 PhoneServer 9 条 + RN 7 条单测钉死。
