@@ -2854,3 +2854,38 @@ XS。无代码改动;本节是核对记录。
 
 **仍未覆盖**:手机端首段/后续文字的真实上屏延迟数据(`ai_client_render_timings`
 里 `client=phone` 0 条)——需出包后真机实测,与 SYNC-02 手机端 P95 是同一件事。
+
+### 9.70 NET-11 首屏实测 + 根路径 gzip 补漏——tailwind 运行时 419KB→127KB（2026-12-16）
+
+S。alianggate `6f014559`,222.1 **v1.1.268-local**(二进制 sha `b667a936`)。
+
+**验的**:NET-11「典型家宽下首屏 ≤ 3 秒」——§9.20 做了 gzip + TTL 但「首屏时延
+实测待补」。本轮在 222.1 → 本机隧道(15643→56431)链路上量化首屏传输总量,
+顺带抓到一个漏网。
+
+**首屏资源清单(修复前)**:
+
+| 资源 | gzip 后 | 原始 | 备注 |
+|---|---|---|---|
+| `assets/main-*.js` | 605KB | 2.14MB | 3.54×,/assets/ 处理器已压 |
+| `tailwind3.4.js` | **419KB** | 419KB | **没压**——同步 `<script>`,首屏第二大项 |
+| `material-symbols-*.ttf` | 946KB | 946KB | 字体本身已压缩,不再压 |
+| 其余 chunk + css | ~51KB | ~192KB | |
+| **合计** | **~2.0MB** | ~3.7MB | |
+
+**根因**:`gzipAsset` 只挂在 `assetsFileHandler` 上,根路径静态文件走
+`registerStaticFiles` 的 `/` 闭包直接 `ServeContent`——主包压了,tailwind 运行时
+原样下发。
+
+**修**:抽 `serveGzipAsset(w, r, fsys, path) bool`,两个处理器共用同一套协商
+(gzip 接受 + 非 Range + 可压缩扩展名 → 预压缩副本;否则回落 ServeContent,
+根路径文件非内容寻址、缓存期短,304/Range 语义要保留)。测试 4 支(gzip 协商 /
+identity 不设 header / Range 回落 / .ttf 不压),app/http 全量绿。
+
+**真机(v1.1.268)**:`tailwind3.4.js` gzip **127KB**(3.29×),`Content-Encoding:
+gzip` 到位;identity 请求仍 419KB 原文。首屏总传输 **~2.0MB → ~1.7MB**,经隧道
+全量下载 0.42s。
+
+**口径说明**:本链路是局域网 SSH 隧道,不是公网中继(piko);「典型家宽 ≤ 3 秒」
+的公网侧实证仍待——但传输总量已从 3.7MB 压到 1.7MB,家宽下首屏的传输主项
+已削掉 54%。剩余大头是 946KB 的 Material Symbols 字体(可子集化,属 P2 优化)。
