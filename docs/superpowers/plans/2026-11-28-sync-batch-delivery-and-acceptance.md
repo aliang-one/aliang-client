@@ -2834,3 +2834,23 @@ agent 连上云端都发(含网络重连、进程没换),守卫按「设备→�
 (断链期间回合继续 → 恢复后 60 秒内自动显示正确状态、内容追平)。
 
 **解法二选一(需用户提供其一)**:PhoneServer admin 凭据,或 222.1 的 sudo 口令。
+
+### 9.69 快赢 #6 核对——机制与测试早已在,改判已落地（2026-12-16）
+
+XS。无代码改动;本节是核对记录。
+
+§9.59 盘点时快赢 #6「手机首段优先显示,后续继续合批」记为「RN 侧未做」——
+**记错了**。RN `src/store/aiStreamBatching.ts` 早已实现:`pushAiStreamEvent`
+对每个 run 的首段文字(`isFirstText`:assistant/stdout 通道、非空白 delta)
+调 `shouldFlushFirstText` 命中即 `flushAiStreamEvents()` 直刷,绕过 100ms 合批;
+后续 delta 走 `AI_STREAM_FLUSH_MS=100` 合批;`markAiStreamRunStarted/Finished`
+清首段标记,下一回合重新享受快速路径。
+
+测试 3 条(`aiStreamBatching.test.ts`):首段直刷后续合批 / 下一回合重置快速
+路径 / stderr 与空白 delta 不优先。全量已在 2897 绿里。
+
+**快赢清单状态更新**:#1 ✓(§9.60)、#4/5/8/9/10/11/12/13/14 ✓、#6 ✓(本节);
+#2/#3 机制在、量测缺;#7 未复现。**14 项快赢里 12 项已落地,余 2 项量测。**
+
+**仍未覆盖**:手机端首段/后续文字的真实上屏延迟数据(`ai_client_render_timings`
+里 `client=phone` 0 条)——需出包后真机实测,与 SYNC-02 手机端 P95 是同一件事。
