@@ -2986,3 +2986,47 @@ XS。无代码改动;本节是核对记录。
   拉黑 = 拒后续),UI 文案已区分。
 
 **NET-07 状态:已完成(后端 + 前端 + 测试)**。余项表更新。
+
+### 9.74 SUB-08 子 agent 工作区隔离——git worktree 落地（2026-12-16）
+
+P2,S–M。alianggate `d0d35e97`,master 已推。
+
+**验的**:SUB-08「Git 项目中两个写任务并行修改同名文件,各自只看到自己的修改,
+主工作区干净。用户可看出任务的工作区归属;不具备隔离能力时,界面明确告知并
+限制并行写入」。
+
+**设计要点**:
+- **显式 opt-in**:子 agent 定义 frontmatter `worktree: true` 才隔离——默认
+  共享目录保持既有行为,绝不悄悄改变存量子 agent 的运行位置。
+- **detach worktree**:`git worktree add --detach <project>/.aliang-wt/<taskID>
+  HEAD`。detach 是刻意的——子 run 的提交不进主分支,写任务并行不抢 HEAD;
+  成果以 `diff --stat` 摘要回主对话,由用户决定是否 cherry-pick(与验收
+  「各自只看到自己的修改,主工作区干净」同向:worktree 目录本身是未跟踪的,
+  主工作区 `git status` 干净)。
+- **文件系统视角隔离,权限不变**:子 run 的 ToolEnv 按任务克隆、ProjectPath
+  指向 worktree(相对路径解析/system prompt 环境说明/围栏全落 worktree);
+  Shell 策略/审批闭包沿用主 run 共享——SUB-04 的「子任务权限沿用父 agent,
+  父任务仍需审批的操作子任务同样审批」不受隔离影响(D5 已确认)。
+- **收尾即清**:defer 里 `diff --stat`(脱敏截断 1200 字符,不带完整 diff——
+  防密钥/大块输出进对话流)并入报告尾部 `worktreeReportBlock`,然后
+  `worktree remove --force`。中断路径同样清(diff 无从恢复,报告说明)。
+- **回退不 fail-closed**:非 git 项目/git 不可用/创建失败 → 共享目录继续 +
+  `worktreeFallbackNote` 进报告与 summary(验收「不具备隔离能力时明确告知」)。
+
+**验收缺口如实记录**:「限制并行写入」——当前实现对共享目录的子 agent 没有
+并行写闸(并行上限 agentCoreSubagentParallelLimit 是通用闸,不区分写任务)。
+验收原文是二选一:「具备隔离能力」或「不具备时明确告知并限制并行写入」;
+worktree 路线走前者(具备),共享目录路线走后者需补「两个非隔离写任务并行
+时的告警条」。当前批次只落隔离腿,告警腿待做——SUB-08 验收判「部分完成:
+隔离能力 ✓,共享目录并行写告警 ✗」。
+
+**测试**:5 条(真实 git 仓)——隔离语义(改同名文件主工作区不可见,清理后
+主区仍干净)/ 非 git 回退 / 报告块(有变更/无变更/共享目录不带注) / taskID
+目录清洗 / frontmatter 解析(true/缺省)。vet 干净。
+services 全量的 `TestBackgroundToolsJournalNilSafe` flake 为既有串扰
+(基线 HEAD `-count=3` 同样 FAIL、单跑 PASS,与 §9.47 记录一致),非本批引入。
+
+**真机未验**:worktree 隔离的端到端(两个 `worktree: true` 子 agent 并行写
+同名文件)需要 222.1 装新版 + 派发两个写任务目视;协议与生命周期由 5 条单测
+钉死。UI「任务的工作区归属」展示:journal start 行已带 worktree 路径(经
+taskBrief 后缀进 start 行),面板侧单独展示位待做(可与告警腿同批)。
