@@ -1774,12 +1774,13 @@ func (m *agentAIManager) runAgentCore(ctx context.Context, run agentAIRun, write
 	// begin/endSubagent（idle 暂停+watchdog subagent ceiling）+同款 payload。
 	// run.subagents 为 nil 的防御（直构 run 的测试路径）：mirror 退化为 no-op。
 	subagentMirror := &agentCoreSubagentMirror{
-		registry:  run.subagents,
-		activity:  run.activity,
-		emit:      emitFrame,
-		sessionID: run.sessionID,
-		messageID: run.messageID,
-		journal:   m.coreJournal,
+		registry:        run.subagents,
+		activity:        run.activity,
+		emit:            emitFrame,
+		sessionID:       run.sessionID,
+		messageID:       run.messageID,
+		journal:         m.coreJournal,
+		worktreeTaskIDs: map[string]bool{},
 	}
 	if run.subagents == nil {
 		subagentMirror = nil

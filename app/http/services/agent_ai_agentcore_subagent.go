@@ -99,7 +99,7 @@ func agentCoreSubagentFrontmatter(path, content string) (agentCoreSubagentDef, b
 				case "model":
 					def.Model = v
 				case "worktree":
-					def.Worktree = v == "true" || v == "1" || v == "yes" || v == "on" 
+					def.Worktree = v == "true" || v == "1" || v == "yes" || v == "on"
 				case "tools":
 					for _, t := range strings.Split(v, ",") {
 						if t = strings.TrimSpace(t); t != "" {
@@ -194,21 +194,21 @@ func agentCoreSubagentBridgeName(raw string, reserved, seen map[string]bool) str
 
 // agentCoreSubagentBridge 把一个子 agent 定义包成内核 agentcore.Tool。
 type agentCoreSubagentBridge struct {
-	client         *agentcore.Client
-	mainModel      string // 主 run 模型（兜底）
-	defModel       string // frontmatter model（策略见 agentCoreSubagentModel）
-	name           string // 已消解工具名
-	description    string
-	body           string // 定义正文（子 run 指令）
-	projectPath    string
+	client      *agentcore.Client
+	mainModel   string // 主 run 模型（兜底）
+	defModel    string // frontmatter model（策略见 agentCoreSubagentModel）
+	name        string // 已消解工具名
+	description string
+	body        string // 定义正文（子 run 指令）
+	projectPath string
 	// worktreeIsolated SUB-08：frontmatter `worktree: true` 时子 run 在独立
 	// git worktree 执行（拿到并发槽后创建，收尾清理+diff 摘要进报告）。
 	// false=共享目录（既有行为）。
 	worktreeIsolated bool
-	toolsWhitelist []string
-	env            *agentcore.ToolEnv // 主 run 的 ToolEnv（围栏/shell 策略共用）
-	approve        func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error)
-	logf           func(string, ...interface{})
+	toolsWhitelist   []string
+	env              *agentcore.ToolEnv // 主 run 的 ToolEnv（围栏/shell 策略共用）
+	approve          func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error)
+	logf             func(string, ...interface{})
 	// mcpTools：主 run 已建连的 mcp__ 桥工厂（子 run 继承同一 session，零重复建连）。
 	// nil=无 MCP。
 	mcpTools func() []agentcore.Tool
@@ -310,6 +310,12 @@ type agentCoreSubagentMirror struct {
 	textMu     sync.Mutex
 	textLast   map[string]time.Time
 	textTimers map[string]*time.Timer
+	// SUB-08 工作区归属台账:taskID → 是否隔离(worktree)。queue 时记入;
+	// beginRun 时非隔离任务若发现同回合已有隔离任务在跑/排队,把「共享工作区,
+	// 与隔离子 agent 并行」的警示写进 current_step(验收「用户可看出任务的工作
+	// 区归属;不具备隔离能力时明确告知」)。终态自然随任务退场,无泄漏面。
+	workspaceMu     sync.Mutex
+	worktreeTaskIDs map[string]bool
 }
 
 // agentCoreSubagentLiveTextCap 实时文本尾部保留的 rune 数——预览用,全文在终态
@@ -349,19 +355,53 @@ func (m *agentCoreSubagentMirror) start(bridgeName, description, task string) (s
 // 可丢；started 行在真正起跑（beginRun）时才落。tracked=false（registry
 // 拒收）时排队期静默，与 start 的 fail-soft 同口径。
 func (m *agentCoreSubagentMirror) queue(bridgeName, description, task string) (string, bool) {
+	return m.queueWorkspace(bridgeName, description, task, false)
+}
+
+// queueWorkspace SUB-08:isolated=true 的任务记入工作区台账,供 beginRun 的
+// 共享目录告警判定。isolated=false(默认)走原 queue 语义。
+func (m *agentCoreSubagentMirror) queueWorkspace(bridgeName, description, task string, isolated bool) (string, bool) {
 	if m == nil {
 		return "", false
+	}
+	if isolated && m != nil {
+		m.workspaceMu.Lock()
+		if m.worktreeTaskIDs == nil {
+			m.worktreeTaskIDs = map[string]bool{}
+		}
+		m.workspaceMu.Unlock()
 	}
 	taskID := fmt.Sprintf("agentcore-%s-%s-%d", m.messageID, bridgeName, m.seq.Add(1))
 	record, ok := m.registry.startQueued(taskID, taskID, m.messageID, description, bridgeName, 1, "", false, time.Now())
 	if !ok {
 		return taskID, false
 	}
-	// current_step 给排队一行可见文案（payload 键 current_step 空值省键，
-	// queued 帧必带）。
-	record.CurrentStep = "排队等待并发槽"
+	if isolated {
+		m.workspaceMu.Lock()
+		m.worktreeTaskIDs[taskID] = true
+		m.workspaceMu.Unlock()
+	}
+	// SUB-08 告警腿：非隔离（共享目录）任务与隔离子 agent 同回合并行时，把
+	// 工作区归属写进 current_step（验收「用户可看出任务的工作区归属」——非
+	// 隔离的并行写任务必须能从面板看出「我和谁共享目录」）。
+	step := "排队等待并发槽"
+	if !isolated && m.hasWorktreeTasksLocked() {
+		step += " · 共享主工作区（另有隔离子 agent 并行，本任务未隔离）"
+	}
+	record.CurrentStep = step
 	m.emitRecord(record)
 	return taskID, true
+}
+
+// hasWorktreeTasksLocked 本回合是否已有隔离子 agent 在册（跑/排队都算——
+// 排队中的隔离任务即将持有 worktree，共享目录任务与它并行同样有交织面）。
+func (m *agentCoreSubagentMirror) hasWorktreeTasksLocked() bool {
+	if m == nil {
+		return false
+	}
+	m.workspaceMu.Lock()
+	defer m.workspaceMu.Unlock()
+	return len(m.worktreeTaskIDs) > 0
 }
 
 // beginRun 拿到并发槽后 queued → started：journal start 行此刻才落（排队期
@@ -494,6 +534,10 @@ func (m *agentCoreSubagentMirror) finish(bridgeName, taskID, phase, summary stri
 	if m == nil || taskID == "" {
 		return
 	}
+	// SUB-08:任务退场清工作区台账(幂等;终态后不再参与告警判定)。
+	m.workspaceMu.Lock()
+	delete(m.worktreeTaskIDs, taskID)
+	m.workspaceMu.Unlock()
 	// 测量粒度下限：极快子 run（本地回环可亚毫秒）取整后为 0，payload
 	// builder 对 0 值省键——手机端就看不到耗时字段了，标 1ms 兜底。
 	ms := duration.Milliseconds()
@@ -1197,28 +1241,28 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 		// <subagents> 机制块（原生派发面 2026-11-09）。桥已不可直接注册，
 		// 逐桥前缀只会污染机制块的类型枚举。
 		bridges[name] = &agentCoreSubagentBridge{
-			client:         client,
-			mainModel:      mainModel,
-			defModel:       def.Model,
-			name:           name,
-			description:    desc,
-			body:           def.Body,
-			projectPath:     run.projectPath,
+			client:           client,
+			mainModel:        mainModel,
+			defModel:         def.Model,
+			name:             name,
+			description:      desc,
+			body:             def.Body,
+			projectPath:      run.projectPath,
 			worktreeIsolated: def.Worktree,
-			toolsWhitelist:  def.ToolsWhitelist,
-			env:            env,
-			approve:        approve,
-			logf:           logf,
-			mcpTools:       mcpFactory,
-			peerTools:      peerFactory,
-			bgTools:        bgFactory,
-			onToolCall:     onToolCall,
-			contextWindow:  run.contextWindow,
-			toolCeiling:    agentCoreSubagentToolCeiling(),
-			skillsBlock:    skillsBlock,
-			mirror:         mirror,
-			control:        control,
-			egressRow:      parentEgressRow,
+			toolsWhitelist:   def.ToolsWhitelist,
+			env:              env,
+			approve:          approve,
+			logf:             logf,
+			mcpTools:         mcpFactory,
+			peerTools:        peerFactory,
+			bgTools:          bgFactory,
+			onToolCall:       onToolCall,
+			contextWindow:    run.contextWindow,
+			toolCeiling:      agentCoreSubagentToolCeiling(),
+			skillsBlock:      skillsBlock,
+			mirror:           mirror,
+			control:          control,
+			egressRow:        parentEgressRow,
 		}
 		types = append(types, name)
 		descriptions[name] = desc
