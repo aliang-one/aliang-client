@@ -3087,3 +3087,50 @@ turn/completed 收口。主 run 路径的 steer/goal/binding/journal 全不接�
 **测试**:TestSubagent|TestWorktree|TestAgentCoreSubagent 全绿(签名变更的既有
 测试 9 处同步补参);vet 干净。**真机未验**——需要 222.1 装新版 + 一个 codex
 委派定义跑通目视;协议与生命周期由既有测试钉死。
+
+### 9.77 SUB-11 宿主侧并行调度——tasks[] 形态落地（2026-12-16）
+
+P2,M。alianggate `3af6b659`,master 已推。
+
+**验的**:SUB-11「一句话下达『调研 A、B、C 并汇总』,宿主能并行调度、等待并汇总。
+三个任务按并发上限执行且可单停,能看到各自阶段。重启恢复后,已完成的步骤不重跑;
+一支失败时可看到失败原因,并在人工确认后继续汇总或重试」。
+
+**现状对照(读码)**:模型在同回合手写 N 次 `task` 调用 = 「单回合临时编排」——
+派几个、怎么等、怎么合,全靠模型即兴,宿主没有编排话语权。但既有机器已经覆盖了
+验收的大半:
+- 「按并发上限执行」:`Parallelizable` 批 + `acquireRunQueued`(上限 4,
+  `agentCoreSubagentParallelLimit` 同源,超出的排队面板 queued 可见)✓
+- 「可单停」:L3 控制句柄 `control.register`/per-task stop ✓(SUB-03)
+- 「能看到各自阶段」:mirror 的 queued→started→progress→completed + SUB-02
+  实时文本 ✓
+- 「重启恢复后已完成的步骤不重跑」:`<interrupted-subagents>` 注入 +
+  `resume_task_id` 续跑(sidechain 简报)✓(L1/L3 既有)
+**缺的只是编排器本体的「等齐 → 汇总」**——模型手写 N 次调用时,汇总也是模型
+即兴的(每次 tool_result 回来后自己拼),没有结构化、没有「一支失败其余照跑」
+的保证。
+
+**实现**(`task` 路由器加 `tasks[]` 形态,与单 task 形态互斥——同时给时报错,
+模型混用两种形态通常是 schema 误解,静默取一边会让另一边凭空消失):
+- `parseOrchestrateTasks`:校验+规整。空数组/缺字段/未知类型**整批拒收**——
+  半批派发 = 部分子任务凭空消失,用户无从对账;
+- `executeOrchestrated`:N 个 `Execute` 同时发起(并发上限由桥的
+  `acquireRunQueued` 控制,不另设闸),等全部终态后组装结构化报告:每项
+  类型/任务摘要/终态/结果文本(截断 4000 rune——汇总回主对话,主 LLM 只要结论);
+- **一支失败不中断其余**:失败项进报告标原因,报告尾提示「是否重试失败项由
+  用户确认后用 `resume_task_id` 续跑或重新派发」(验收「人工确认后继续汇总或
+  重试」);整体不标 IsError(汇总本身是成功的交付)。
+
+**与 T3 的对照**(gap-multiagent 借鉴条目):借「journaled step」语义的一半——
+每个子任务的终态经既有 mirror/journal 机器落盘(重启后中断注入 + 续跑已在),
+本模块不另建持久层。完整的工作流引擎(durable wait / 幂等启动键 / 跨回合
+编排 / 深度=2 嵌套)**不在本批**——那是 2026-11-06 编排缺口 spec 的 R1 范围,
+且 Goal 相关全部搁置(用户指示)。
+
+**测试 5 条**:三任务并行 + 一支上游 503 失败(fake 上游按请求体区分,重试链
+耗尽)+ 汇总报告标「完成 2 / 失败 1」+ 失败原因可见 / 形态互斥 / 空数组 /
+缺字段 / 未知类型。子 agent 全组回归(`TestSubagent|TestWorktree|
+TestAgentCoreSubagent|TestOrchestrate`)绿。
+
+**真机未验**:需要 222.1 装新版 + 一句话派三个子任务目视(面板三项各自阶段 +
+汇总报告)。协议与状态机由 5 条单测钉死。
