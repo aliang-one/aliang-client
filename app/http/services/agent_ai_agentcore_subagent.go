@@ -1212,12 +1212,38 @@ func (r *agentCoreSubagentTaskRouter) InputSchema() map[string]interface{} {
 				"type":        "string",
 				"description": "可选：续跑一个上一回合被中断的子 agent（填 <interrupted-subagents> 里那条的 task_id）。系统会把它的逐回合进展作为前置简报注入，接着干而不是从头再来",
 			},
+			// SUB-11 一句话并行调度：tasks 数组形态 = 宿主编排（按并发上限派发
+			// → 等齐 → 汇总），替代模型在同回合手写 N 次 task 调用。单 task 形态
+			// 的既有语义完全不变（required 仍是 subagent_type+task，tasks 是
+			// 额外可选键——两者互斥，同时给时 tasks 优先并报错提示）。
+			"tasks": map[string]interface{}{
+				"type":        "array",
+				"description": "SUB-11：并行调度多个子任务。每项 {subagent_type, task, model?}；宿主按并发上限执行、等全部终态后汇总成一份报告返回。一支失败不中断其余，报告里标失败原因；需要人工决定是否重试",
+				"items": map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"subagent_type": map[string]interface{}{"type": "string"},
+						"task":          map[string]interface{}{"type": "string"},
+						"model":         map[string]interface{}{"type": "string"},
+					},
+					"required": []interface{}{"subagent_type", "task"},
+				},
+			},
 		},
 		"required": []interface{}{"subagent_type", "task"},
 	}
 }
 
 func (r *agentCoreSubagentTaskRouter) Execute(ctx context.Context, input map[string]interface{}, env *agentcore.ToolEnv) agentcore.ToolResult {
+	// SUB-11：tasks[] 形态 = 宿主并行调度（一句话「调研 A、B、C 并汇总」）。
+	// 与单 task 形态互斥：tasks 优先；同时给 subagent_type/task 时报错提示
+	//（模型把两种形态混用通常是 schema 误解，静默取一边会让另一边凭空消失）。
+	if rawTasks, ok := input["tasks"].([]interface{}); ok {
+		if strings.TrimSpace(remoteString(input, "task")) != "" {
+			return agentcore.ToolResult{Content: "tasks[] 与 subagent_type/task 互斥：多任务并行请只给 tasks[]", IsError: true}
+		}
+		return r.executeOrchestrated(ctx, rawTasks, env)
+	}
 	typ, _ := input["subagent_type"].(string)
 	typ = strings.TrimSpace(typ)
 	if typ == "" {
