@@ -1139,7 +1139,7 @@ disabled)。展示侧(诊断页逐条核对 + 前端渲染)待做。
 | NET-04 | 含在 NET-12 | 前端 |
 | NET-05 | P2 | 排在 SYNC-05/DEBT-05 后,15–20 人日 |
 | NET-06 | P1 | 8–10 人日,RN 侧为主 |
-| NET-07 | 后端闭环(list/kick/批量 kick 均接 handler) | 前端会话列表页 |
+| NET-07 | ✓ 后端 + 前端(LogsSettings 会话列表/kick/block/unblock,§9.73) | — |
 | NET-08 | ① 已做 | ②③ 真机验证(需服务端配合吊销) |
 | NET-09 | 后端数据面已交付 | 前端展示 + 逐条状态核对 |
 | NET-10 | 未动 | 3–4 人日;core(SYSTEM,`C:\ProgramData\Aliang\`)与 agent(用户态,`~/.aliang/`)身份文件路径不同,统一方案 + 存量迁移策略待确认 |
@@ -1453,7 +1453,7 @@ skipped=准入拒绝;not_reached=前序载体已打通;absent=未装配。
 | NET-04 | 含在 NET-12 |
 | NET-05 | P2,排在 SYNC-05/DEBT-05 后 |
 | NET-06 | P1,8-10 人日,RN 侧为主 |
-| NET-07 | 后端 ✓,前端会话列表页待做 |
+| NET-07 | ✓ 后端 + 前端(§9.73) |
 | NET-08 | ①② ✓,③ 待服务端配合吊销 |
 | NET-09 | ✓ 后端数据面 + 前端展示 |
 | NET-10 | 挂起(逻辑身份已统一,物理合并不动) |
@@ -2959,3 +2959,30 @@ tsc 干净。
 **RUN-10 状态**:两端代码闭环。**真机未验**——端到端「入队 → agent 跑完第一条 →
 第二条自动开跑 → 失败停住 → 继续」需要用户凭据(手机 WS 或 REST 的用户 JWT)+
 出包目视。协议与状态机由 PhoneServer 9 条 + RN 7 条单测钉死。
+
+### 9.73 NET-07 改判已完成——前端会话列表页早已在 LogsSettings,验收链路核实（2026-12-16）
+
+XS。无代码改动;本节是核对记录。
+
+§9.19/§9.26 的 NET 板块表把 NET-07 记为「前端会话列表页待做」——**过时了**。
+前端完整存在:`LogsSettings.vue`(日志与台账页,SettingsPage 挂载)的
+`data-pane="ingress-sessions"` 面板:
+
+- 在线列表(`data-ingress-active-list`,行带 `data-ingress-kick`)、在线徽标、
+  关闭历史(带 `Kicked` 徽标)、拒绝名单(解封入口);
+- 动作:`kickIngressSession`(confirm + 调 API + 刷新台账)、block/unblock
+  (`statusApi.js` 四个接口早已接好);破坏性动作走 window.confirm(仓库惯例);
+- 测试:`LogsSettings.test.js` 24 条,含「确认后调用踢出接口并刷新台账」
+  「拉黑后全表无拉黑按钮 + 徽标」等;本轮复跑全绿。
+
+**验收「撤销某一行的下一请求得 401」的链路核实(读码)**:
+- 踢出(`sshin.KickSession`)置 `Kicked`、落关闭历史、断开 SSH 连接——断的是
+  当前连接,客户端自动重连的新握手走认证门;
+- **拉黑**(`block` → `customer.ssh_ingress.blocked_fingerprints`)→ 认证门
+  `blockedNow` 读时求值(装配层闭包,变更即时生效)→ `return nil, "key blocked"`
+  → SSH 认证拒绝 = 客户端侧「下一请求 401 层」。
+- 即:**踢出 + 拉黑组合达成验收字面口径**,UI 上两个动作都在(踢出在行内,
+  拉黑在行内 + 名单面板)。单一「踢出」不断重连是设计语义(踢 = 断当前,
+  拉黑 = 拒后续),UI 文案已区分。
+
+**NET-07 状态:已完成(后端 + 前端 + 测试)**。余项表更新。
