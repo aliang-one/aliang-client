@@ -73,15 +73,47 @@ func worktreeCreate(projectPath, taskID string) (string, bool) {
 	wt := filepath.Join(root, worktreeSanitizeTaskID(taskID))
 	// 已存在（同 task 重派/上次清理失败）→ 先清，保证拿到干净副本。
 	worktreeRemove(projectPath, wt)
+	// 分支而非 detach（2026-12-17 真机实证的缺口）：detach 时子 agent 的
+	// commit 不在任何分支上，worktree remove --force 后成果随引用一起被 GC
+	// ——主工作区是干净了，但改动也没了。改为在专属分支 aliang-wt/<taskID>
+	// 上创建：子 agent 的 commit 留在分支上（worktree 目录清理后分支仍在），
+	// 报告给出分支名 + cherry-pick 指引，由用户决定是否合并。
+	branch := "aliang-wt/" + worktreeSanitizeTaskID(taskID)
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeCmdTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", projectPath, "worktree", "add", "--detach", wt, "HEAD")
+	cmd := exec.CommandContext(ctx, "git", "-C", projectPath, "worktree", "add", "-b", branch, wt, "HEAD")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		logger.Warn(fmt.Sprintf("subagent worktree create failed project=%s wt=%s: %v %s",
-			projectPath, wt, err, truncateAgentText(string(out), 200)))
+		logger.Warn(fmt.Sprintf("subagent worktree create failed project=%s wt=%s branch=%s: %v %s",
+			projectPath, wt, branch, err, truncateAgentText(string(out), 200)))
 		return "", false
 	}
 	return wt, true
+}
+
+// worktreeBranchOf 由 worktree 路径反推专属分支名（与 worktreeCreate 同一
+// 清洗函数——taskID 目录段就是分支名后缀）。
+func worktreeBranchOf(wt string) string {
+	base := filepath.Base(wt)
+	if base == "" || base == "." {
+		return ""
+	}
+	return "aliang-wt/" + base
+}
+
+// worktreeBranchSummary 汇总分支相对 HEAD 的提交（子 agent 的 commit 留存
+// 证据）：有提交 → 列出 hash+subject（截断 8 条）；无提交 → 返回空串。
+func worktreeBranchSummary(projectPath, branch string) string {
+	if branch == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), worktreeCmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", projectPath, "log", "--oneline", "-8", "HEAD.."+branch)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // worktreeDiff 返回 worktree 相对 HEAD 的变更摘要（stat 形态，不带内容——
@@ -113,17 +145,29 @@ func worktreeRemove(projectPath, wt string) {
 }
 
 // worktreeReportBlock 组装进子 run 报告尾部的隔离说明（有 worktree 时）。
-func worktreeReportBlock(wt string, diffStat string) string {
+// branchCommits 非空 = 子 agent 在专属分支上留了 commit（成果可追溯）；
+// 为空且 diffStat 非空 = 有未提交改动但没 commit——这些改动会随 worktree
+// 清理消失，报告必须明确说出来（2026-12-17 真机：主工作区干净但改动全丢，
+// 主 LLM 只能提议「重新派发」）。
+func worktreeReportBlock(wt, diffStat, branch, branchCommits string) string {
 	if wt == "" {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("\n\n---\n【工作区隔离】本任务在独立 git worktree 中执行（")
 	b.WriteString(wt)
-	b.WriteString("），主工作区未受影响；改动未合并回主分支，需人工确认后 cherry-pick。")
-	if diffStat != "" {
-		b.WriteString("\n变更摘要：\n")
+	b.WriteString("），主工作区未受影响。")
+	if branchCommits != "" {
+		b.WriteString("\n子任务的提交已留在分支 `")
+		b.WriteString(branch)
+		b.WriteString("`，需人工确认后合并：git merge ")
+		b.WriteString(branch)
+		b.WriteString("（或 git cherry-pick <hash>）。提交清单：\n")
+		b.WriteString(truncateAgentText(branchCommits, 1200))
+	} else if diffStat != "" {
+		b.WriteString("\n⚠️ 有未提交的改动但子任务未 commit——worktree 清理后这些改动**已丢失**（未提交内容不可恢复）。未提交变更摘要：\n")
 		b.WriteString(truncateAgentText(diffStat, 1200))
+		b.WriteString("\n若需保留成果，重派时明确要求子任务在 worktree 中 git commit。")
 	} else {
 		b.WriteString("\n（无文件变更）")
 	}

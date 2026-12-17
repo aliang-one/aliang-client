@@ -42,6 +42,24 @@ func TestWorktreeCreateAndIsolation(t *testing.T) {
 	if wt == "" || !strings.Contains(wt, ".aliang-wt") {
 		t.Fatalf("unexpected wt path %q", wt)
 	}
+	// 分支模型：专属分支存在，worktree 挂在它上面（成果留存面）。
+	branch := worktreeBranchOf(wt)
+	if branch != "aliang-wt/task-1" {
+		t.Fatalf("branch name = %q, want aliang-wt/task-1", branch)
+	}
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "--verify", branch).CombinedOutput()
+	if err != nil {
+		t.Fatalf("branch not created: %v %s", err, out)
+	}
+	// 子 agent 在 worktree 里 commit → 清理 worktree 目录后分支上的提交仍在。
+	runGit := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", wt}, args...)...)
+		o, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("git %v: %v %s", args, e, o)
+		}
+		return string(o)
+	}
 	// 隔离语义：在 worktree 改同名文件，主工作区不可见。
 	if err := os.WriteFile(filepath.Join(wt, "shared.txt"), []byte("changed in worktree\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -64,8 +82,20 @@ func TestWorktreeCreateAndIsolation(t *testing.T) {
 	if diff := worktreeDiff(repo, wt); !strings.Contains(diff, "shared.txt") {
 		t.Fatalf("diff stat missing shared.txt: %q", diff)
 	}
-	// 清理后主工作区仍干净、worktree 目录消失。
+	// 分支留存面：子 agent 在 worktree 里 commit → 清理目录后分支上的提交仍在。
+	runGit("add", "shared.txt")
+	runGit("commit", "-qm", "isolate change")
+	if summary := worktreeBranchSummary(repo, branch); !strings.Contains(summary, "isolate change") {
+		t.Fatalf("branch summary missing commit: %q", summary)
+	}
 	worktreeRemove(repo, wt)
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("worktree dir still exists after remove")
+	}
+	logOut, err := exec.Command("git", "-C", repo, "log", "--oneline", "-1", branch).CombinedOutput()
+	if err != nil || !strings.Contains(string(logOut), "isolate change") {
+		t.Fatalf("branch commit lost after worktree remove: %v %s", err, logOut)
+	}
 	if _, err := os.Stat(wt); !os.IsNotExist(err) {
 		t.Fatalf("worktree dir still exists after remove")
 	}
@@ -94,15 +124,26 @@ func TestWorktreeCreateFailureFallsBack(t *testing.T) {
 }
 
 func TestWorktreeReportBlock(t *testing.T) {
-	with := worktreeReportBlock("/x/.aliang-wt/t1", " shared.txt | 2 +-")
-	if !strings.Contains(with, "主工作区未受影响") || !strings.Contains(with, "shared.txt") {
-		t.Fatalf("report block missing parts: %q", with)
+	// 有 commit 留在分支：报告给分支名 + cherry-pick 指引 + 提交清单。
+	withBranch := worktreeReportBlock("/x/.aliang-wt/t1", "", "aliang-wt/t1", "abc1234 改了 shared.txt")
+	for _, marker := range []string{"主工作区未受影响", "aliang-wt/t1", "git merge aliang-wt/t1", "cherry-pick", "abc1234"} {
+		if !strings.Contains(withBranch, marker) {
+			t.Fatalf("branch report missing %q: %q", marker, withBranch)
+		}
 	}
-	empty := worktreeReportBlock("/x/.aliang-wt/t2", "")
+	// 有改动但没 commit：必须明确说改动已丢失（2026-12-17 真机缺口）。
+	noCommit := worktreeReportBlock("/x/.aliang-wt/t2", " shared.txt | 2 +-", "aliang-wt/t2", "")
+	for _, marker := range []string{"未 commit", "已丢失", "shared.txt", "git commit"} {
+		if !strings.Contains(noCommit, marker) {
+			t.Fatalf("no-commit warning missing %q: %q", marker, noCommit)
+		}
+	}
+	// 无改动无 commit。
+	empty := worktreeReportBlock("/x/.aliang-wt/t3", "", "aliang-wt/t3", "")
 	if !strings.Contains(empty, "无文件变更") {
-		t.Fatalf("empty diff note missing: %q", empty)
+		t.Fatalf("empty note missing: %q", empty)
 	}
-	share := worktreeReportBlock("", "")
+	share := worktreeReportBlock("", "", "", "")
 	if share != "" {
 		t.Fatalf("shared-dir run must not carry isolation note: %q", share)
 	}

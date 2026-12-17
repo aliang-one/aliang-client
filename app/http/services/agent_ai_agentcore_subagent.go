@@ -301,7 +301,24 @@ func (b *agentCoreSubagentBridge) subSystemWithProject(env *agentcore.ToolEnv) s
 	if env != nil && strings.TrimSpace(env.ProjectPath) != "" {
 		root = env.ProjectPath
 	}
-	return agentCoreSystemPrompt(root) + b.skillsBlock + "\n\n" + b.body
+	prompt := agentCoreSystemPrompt(root) + b.skillsBlock + "\n\n" + b.body
+	if b.worktreeIsolated {
+		prompt += worktreeCommitInstruction()
+	}
+	return prompt
+}
+
+// worktreeCommitInstruction SUB-08：隔离子 run 的成果留存指令。worktree 在
+// 专属分支 aliang-wt/<taskID> 上，子 agent 的 commit 留在分支（worktree
+// 目录清理后分支仍在，报告给出 cherry-pick 指引）；**不 commit 的改动随
+// worktree 清理永久丢失**（2026-12-17 真机：主工作区干净但改动全没了）。
+// 这段指令拼进子 run system prompt 尾部——只对 worktreeIsolated 的桥生效。
+func worktreeCommitInstruction() string {
+	return "\n\n[工作区隔离——成果留存]\n" +
+		"你正在一个独立的 git worktree 中工作（分支 aliang-wt/<taskID>）。" +
+		"完成文件改动后，必须在收尾前用 git add -A && git commit -m \"<简短说明>\" 提交你的改动。" +
+		"未提交的改动会随 worktree 清理永久丢失，用户将无法看到你的成果。" +
+		"提交后正常报告你改了什么即可——合并回主分支由用户决定，不要自行 merge。"
 }
 
 // truncateAgentCoreSubagentTask 把 task 入参封到 maxBytes 字节内（rune 安全：
@@ -997,9 +1014,13 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 	if wtPath != "" {
 		defer func() {
 			diffStat := worktreeDiff(b.projectPath, wtPath)
-			if text != "" || diffStat != "" {
-				text = strings.TrimSpace(text + worktreeReportBlock(wtPath, diffStat))
+			branch := worktreeBranchOf(wtPath)
+			branchCommits := worktreeBranchSummary(b.projectPath, branch)
+			if text != "" || diffStat != "" || branchCommits != "" {
+				text = strings.TrimSpace(text + worktreeReportBlock(wtPath, diffStat, branch, branchCommits))
 			}
+			// 清 worktree 目录但保留分支（分支上的 commit 是成果留存面）；
+			// worktree remove 只删工作目录与 admin 记录，分支引用不受影响。
 			worktreeRemove(b.projectPath, wtPath)
 		}()
 	} else if wtNote != "" {
