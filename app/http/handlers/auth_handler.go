@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -273,8 +275,15 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req models.LogoutRequest
-	if err := common.DecodeRequest(r, &req); err != nil {
-		if err != io.EOF {
+	// 空 body(无 Content-Length 的 POST)等价于 {}:登出不需要请求体,
+	// refresh_token 可选。只有非空且不是合法 JSON 才拒。
+	body, readErr := io.ReadAll(r.Body)
+	if readErr != nil {
+		common.ErrorBadRequest(w, "Invalid request format", nil)
+		return
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
 			common.ErrorBadRequest(w, "Invalid request format", nil)
 			return
 		}

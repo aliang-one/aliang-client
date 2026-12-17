@@ -65,6 +65,9 @@ func TestRemoteDashboardAccessMiddleware(t *testing.T) {
 		{"远程扫码登录初始化", http.MethodPost, "/api/auth/scan/init", "192.168.1.20:5555", nil, false, http.StatusOK},
 		{"远程扫码状态轮询", http.MethodGet, "/api/auth/scan/status", "192.168.1.20:5555", nil, false, http.StatusOK},
 		{"远程扫码激活", http.MethodPost, "/api/auth/scan/activate", "192.168.1.20:5555", nil, false, http.StatusOK},
+		// 登出不以持有凭据为前提:cookie 过期后用户要靠它走出死局。
+		{"远程无 cookie 登出放行", http.MethodPost, "/api/auth/logout", "192.168.1.20:5555", nil, false, http.StatusOK},
+		{"远程携带合法 cookie 登出放行", http.MethodPost, "/api/auth/logout", "192.168.1.20:5555", nil, true, http.StatusOK},
 
 		{"远程携带合法 cookie 放行", http.MethodGet, "/api/config/customer", "192.168.1.20:5555", nil, true, http.StatusOK},
 	}

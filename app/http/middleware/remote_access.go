@@ -36,6 +36,10 @@ import (
 // 管理面,仍走 cookie。
 var remotePreAuthAPIPaths = map[string]struct{}{
 	"/api/auth/login":          {},
+	// 登出是放弃凭据,不以持有凭据为前提——cookie 过期后用户恰恰需要它才能
+	// 走出「登录了却读不到状态、也登不出」的死局。handler 只清本地会话 +
+	// best-effort 远端吊销,无 cookie 时能泄出的只有「已登出」本身。
+	"/api/auth/logout":         {},
 	"/api/auth/refresh":        {},
 	"/api/auth/scan/init":      {},
 	"/api/auth/scan/status":    {},
