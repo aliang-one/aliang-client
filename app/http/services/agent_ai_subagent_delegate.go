@@ -86,7 +86,21 @@ func (b *agentCoreSubagentBridge) codexDelegateRun(
 		return "", err
 	}
 
-	_ = send(map[string]interface{}{"method": "initialize", "id": codexDelegateStartID, "params": map[string]interface{}{}})
+	// initialize 与主 run 的 codex 路径同形（2026-12-17 真机：缺 clientInfo
+	// 被新版 codex app-server 拒——"Invalid request: missing field clientInfo"；
+	// id 用 0 与 thread/start 的 1 不撞）。
+	_ = send(map[string]interface{}{
+		"method": "initialize",
+		"id":     0,
+		"params": map[string]interface{}{
+			"clientInfo": map[string]interface{}{
+				"name":    "alianggate",
+				"title":   "Aliang Agent",
+				"version": "0.1.0",
+			},
+			"capabilities": nil,
+		},
+	})
 	_ = send(map[string]interface{}{"method": "initialized", "params": map[string]interface{}{}})
 	_ = send(map[string]interface{}{
 		"method": "thread/start", "id": codexDelegateStartID,
@@ -97,18 +111,13 @@ func (b *agentCoreSubagentBridge) codexDelegateRun(
 			"sandbox":           codexSandboxMode(run.readOnly),
 		},
 	})
-	_ = send(map[string]interface{}{
-		"method": "turn/start", "id": codexDelegateTurnID,
-		"params": map[string]interface{}{
-			"clientUserMessageId": run.messageID + "-delegate",
-			"input":               []map[string]interface{}{{"type": "text", "text": task}},
-			"approvalPolicy":      "on-request",
-			"approvalsReviewer":   "user",
-		},
-	})
-
+	// turn/start 必须等 thread/start 的响应拿到 threadId 再发（2026-12-17 真机：
+	// 与 thread/start 同批发送撞 "missing field threadId"——主 run 路径的
+	// bindThread 同样在响应处理里）。threadId 在扫描循环的 id==1 响应里解析。
 	var outMu sync.Mutex
 	var final strings.Builder
+	threadID := ""
+	turnSent := false
 	completed := false
 	turnStatus := ""
 	var turnErr string
@@ -142,9 +151,30 @@ func (b *agentCoreSubagentBridge) codexDelegateRun(
 				continue
 			}
 		}
-		if idF := fmt.Sprint(msg["id"]); idF == fmt.Sprint(codexDelegateTurnID) || idF == fmt.Sprint(codexDelegateStartID) {
+		if idF := fmt.Sprint(msg["id"]); idF == "0" || idF == fmt.Sprint(codexDelegateTurnID) || idF == fmt.Sprint(codexDelegateStartID) {
 			if errObj, ok := msg["error"].(map[string]interface{}); ok {
 				return failed(errors.New("codex app-server: " + firstNonEmpty(remoteString(errObj, "message"), "error")))
+			}
+			if idF == fmt.Sprint(codexDelegateStartID) && !turnSent {
+				if result, ok := msg["result"].(map[string]interface{}); ok {
+					if thread, ok := result["thread"].(map[string]interface{}); ok {
+						threadID = remoteString(thread, "id")
+					}
+				}
+				if threadID == "" {
+					return failed(errors.New("codex app-server: thread/start response missing thread id"))
+				}
+				turnSent = true
+				_ = send(map[string]interface{}{
+					"method": "turn/start", "id": codexDelegateTurnID,
+					"params": map[string]interface{}{
+						"threadId":            threadID,
+						"clientUserMessageId": run.messageID + "-delegate",
+						"input":               []map[string]interface{}{{"type": "text", "text": task}},
+						"approvalPolicy":      "on-request",
+						"approvalsReviewer":   "user",
+					},
+				})
 			}
 			continue
 		}
@@ -199,9 +229,9 @@ func (b *agentCoreSubagentBridge) codexDelegateRun(
 func hasCodexApprovalID(id interface{}) bool {
 	switch v := id.(type) {
 	case float64:
-		return v != codexDelegateStartID && v != codexDelegateTurnID
+		return v != 0 && v != codexDelegateStartID && v != codexDelegateTurnID
 	case string:
-		return v != fmt.Sprint(codexDelegateStartID) && v != fmt.Sprint(codexDelegateTurnID)
+		return v != "0" && v != fmt.Sprint(codexDelegateStartID) && v != fmt.Sprint(codexDelegateTurnID)
 	default:
 		return false
 	}
