@@ -3175,3 +3175,28 @@ S–M。alianggate `6fe169a6`,222.1 **v1.1.270-local**(二进制 sha `8bcb205b`)
 **测试**:隔离用例补「worktree 里 commit → remove 后分支与提交仍在」断言;
 报告块用例改三分支;子 agent 全组回归绿(`TestWorktree|TestSubagent|
 TestAgentCoreSubagent|TestOrchestrate`,65s 含重试链)。
+
+### 9.79 SUB-09 真机闭环——两轮协议缺口(clientInfo / threadId 时序)（2026-12-17）
+
+S。alianggate `02a91885`,222.1 **v1.1.272-local**(二进制 sha `e2c84453`,
+codex-cli 0.174.0 在 `~/.nvm/.../bin`,`lookPathCLI` 的 nvm 扫描能找到——
+systemd 服务 PATH 不含它不是问题)。
+
+**真机两轮实证的协议缺口**(都是 §9.76 单测没覆盖的——fake 上游不校验
+JSON-RPC 握手形状):
+1. **`Invalid request: missing field clientInfo`**:委派器的 `initialize` 请求
+   缺 `clientInfo`,新版 codex app-server 直接拒。补齐与主 run 的 codex 路径
+   同形(`name/title/version` + `capabilities: nil`),`id` 用 0 与 thread/start
+   的 1 不撞(主 run 同款)。
+2. **`missing field threadId`**:`turn/start` 与 `thread/start` 同批发送,此时
+   threadId 未知。改为在扫描循环的 `id==1` 响应里解析 `result.thread.id`,
+   拿到 threadId 再发 `turn/start`——主 run 路径的 `bindThread` 同款时序。
+
+**修复后真机闭环**:帧序列 `queued → started → progress(userMessage×2 →
+reasoning×2 → agentMessage×2) → completed`;Codex 的回答(worktree vs clone
+的区别,准确)完整回主对话;主 LLM 自行对比「此前记忆中因协议不兼容必然失败」。
+
+**SUB-09 状态:验收通过**(agentcore→codex 方向;审批桥回父会话由 §9.76 的
+代码路径保证,本轮任务无需审批故未触发)。claudecode→codex 仍按设计不支持。
+**教训**:fake 上游测不出协议握手——真实子进程的 JSON-RPC 校验是单测的盲区,
+跨进程集成必须真机跑一遍。
