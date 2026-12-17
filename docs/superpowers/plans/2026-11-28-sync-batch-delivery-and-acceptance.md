@@ -3264,3 +3264,36 @@ REST 发 40 秒长命令 → 定时 kick → 查 operations 表 + agent 日志)�
 
 **已有覆盖**:agent 侧重连实证(kick → 2 秒 connected+registered_ack,§9.80)+
 §9.64 的 7 条单测(同进程重连不误标 interrupted)。缺的是回合侧端到端时序。
+
+### 9.82 NET-08 ③ 吊销验证——验法搭好,卡在「可牺牲的独立设备」（2026-12-17）
+
+S。无代码改动;本节是验法设计与阻塞说明。
+
+**吊销机制读码核实**(NET-08 ③ 的实现面):
+- `POST /api/devices/:id/unbind`(owner_unbind,`purgeData: true`)与
+  `POST /api/devices/logout`(`purgeData: false`)都走 `releaseDeviceBinding`
+  → `detachDeviceAgent(notifyAgent: true)` → agent 收 **`device.unbound` push
+  → sticky-disable 自己**(不再重连)。这就是「被吊销的设备不再能连上」。
+- 差别只在数据:`unbind` 清设备名下云端数据(会话/审批/事件/终端);
+  `logout` 保留(「a re-login resurrects the device」)。
+- 扫码恢复 = 重新 `start --token <新 JWT>` 注册(设备 `unique_code` 重配对)。
+
+**验法设计**(不碰 222.1 主实例数据):
+- 测试账号已建:`net08probe`(`user_Fcj-LGVXmkwCK9`,admin 创建,密码仅本次
+  验证用,验完删);登录拿 JWT 通(`ut_xWqT...`,51 字节,落 222.1
+  `/tmp/net08-token`)。
+- 原计划在 222.1 起第二实例(`ALIANG_HOME=/tmp/aliang-net08`)注册到测试账号
+  → 用测试 JWT 调 logout → 验 sticky-disable → 删实例。**被单实例锁挡住**:
+  `aliang is already running, exiting duplicate launch request`(§9.27 的
+  macOS 单实例守卫在 Linux 同样生效);`agent` 子命令是 user-mode 运行时
+  (依赖 core 的 56431 拿身份),不是独立注册路径。
+- 222.1 主实例不能用于 `unbind`(purgeData 清 86 个会话);`logout` 需用户 1
+  的 JWT(用户指示不换密码,拿不到)。
+
+**结论**:NET-08 ③ 需要一台**可牺牲的独立设备**(或用户 1 的 JWT)。两条路:
+1. 用户提供用户 1 的 JWT(或临时密码)→ 222.1 主实例走 `logout`(不清数据)
+   → 验 sticky-disable → 用户扫码恢复;
+2. 用户提供第三台设备(装 aliang,注册到 `net08probe`)→ 全程不碰 222.1。
+
+测试账号 `net08probe` 保留(验完删);222.1 上 `/tmp/net08-token` +
+`/tmp/aliang-net08-home` 是本次的残留,验完清。
