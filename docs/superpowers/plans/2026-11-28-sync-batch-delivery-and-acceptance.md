@@ -3134,3 +3134,44 @@ TestAgentCoreSubagent|TestOrchestrate`)绿。
 
 **真机未验**:需要 222.1 装新版 + 一句话派三个子任务目视(面板三项各自阶段 +
 汇总报告)。协议与状态机由 5 条单测钉死。
+
+### 9.78 SUB-08/11 真机验证 + worktree 分支模型修复——真机逼出的成果留存缺口（2026-12-17）
+
+S–M。alianggate `6fe169a6`,222.1 **v1.1.270-local**(二进制 sha `8bcb205b`)。
+
+**SUB-11 真机验证通过(v1.1.269)**:一句话让模型用 `tasks[]` 派三个 researcher。
+帧序列实证:三个 researcher(-1/-2/-3)全部派发,**`researcher-1` 完成后 `-3` 才
+`started`**——并发上限 2 在起作用(第三项排队,拿到槽才起跑);面板帧全程可见
+(queued→started→progress×N→completed);最终汇总三项结果完整(①文件数 ②系统
+时间 ③.conf 计数 28)。
+
+**SUB-08 真机验证(v1.1.269)——隔离语义通过,但暴露真实缺口**:
+- ✅ 隔离成立:面板帧带「工作区隔离: `.aliang-wt/agentcore-s08-...`」路径(归属
+  可见);主工作区 `shared.txt` 仍 `base-v1`、`iso-only.txt` 不存在、`git status`
+  干净、worktree 收尾已清理。
+- ❌ **成果随 worktree 一起销毁**:子 agent 没 commit,`worktree remove --force`
+  把改动全删了。主 LLM 自己指出:「修改本身是瞬态的……可以要求它在 worktree
+  中 commit(改动仍在分支上,可合并回来)」。**设计稿里写的「成果以 diff 摘要
+  回主对话」是错的**——diff 摘要只是文字,实际文件已销毁。
+
+**修复(`6fe169a6`)——detach → 专属分支模型**:
+- `worktreeCreate`:`--detach` → `-b aliang-wt/<taskID>`。子 agent 的 commit 留在
+  分支上,worktree 目录清理后分支仍在——成果可追溯;
+- `worktreeBranchSummary`:`HEAD..branch` 列出子任务的提交(≤8 条);
+- `worktreeReportBlock` 三分支:有 commit → 分支名 + `git merge`/`cherry-pick`
+  指引 + 提交清单;有改动无 commit → **明确告知「已丢失(未提交不可恢复)」** +
+  提示重派时要求 commit;无改动 → 无文件变更;
+- `subSystemWithProject`:隔离子 run 的 system prompt 拼入成果留存指令(必须
+  `git add -A && git commit`;不 commit 改动永久丢失;不要自行 merge)。
+
+**修复后真机闭环(v1.1.270)**:同一探针重跑。子 agent 报告「两项修改均已完成
+并 commit」(commit `5fcbb5a`);主 LLM 自行做了完整验证——主工作区两项均未
+受影响、worktree 目录已清理、**分支保留** `aliang-wt/agentcore-s08-...-wt-writer-1`、
+`git show 5fcbb5a` 可读(2 files changed)、「符合预期行为」。
+
+**教训**:真机验证的价值不在「通过」,在把设计稿里想当然的假设逼出来——
+「diff 摘要 = 成果留存」是文字与现实的错位,只有真跑一次才发现文件已经没了。
+
+**测试**:隔离用例补「worktree 里 commit → remove 后分支与提交仍在」断言;
+报告块用例改三分支;子 agent 全组回归绿(`TestWorktree|TestSubagent|
+TestAgentCoreSubagent|TestOrchestrate`,65s 含重试链)。
