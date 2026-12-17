@@ -3200,3 +3200,38 @@ reasoning×2 → agentMessage×2) → completed`;Codex 的回答(worktree vs clo
 代码路径保证,本轮任务无需审批故未触发)。claudecode→codex 仍按设计不支持。
 **教训**:fake 上游测不出协议握手——真实子进程的 JSON-RPC 校验是单测的盲区,
 跨进程集成必须真机跑一遍。
+
+### 9.80 admin 默认口令未改 + SYNC-06 ③ 活 agent 支的重连实证 + 222.1 并行会话冲突（2026-12-17）
+
+S。无代码改动;本节是实测记录与两条待用户决定的事项。
+
+**发现 1:PhoneServer admin 默认口令未改**。`ADMIN_WEB_PASSWORD` 走 zod
+default `'asd123456'`,pod env 未覆盖——`POST /api/admin/login` 用默认口令
+直接 200 拿到 `awt_` token。§9.68 说「没有 admin JWT」的前提过时了。**这是
+一条安全债**(与 DEBT-09「明文口令」同族,但 DEBT-09 是内部集群 PG 口令,
+用户说先不管;admin 控制台口令是公网可达面,建议单独定)。未改口令——改了
+会影响并行会话/用户的控制台登录,需用户决定。
+
+**发现 2:SYNC-06 ③ 活 agent 支——agent 侧重连实证通过,回合侧未测到**。
+admin kick(`POST /api/devices/:id/kick`,需 `x-admin-console:1` +
+`x-admin-token`)200 后,agent 日志:**13:21:50 kick → 13:21:53 connected +
+registered_ack,2 秒重连**。进程不死、连接断了又回来——正是验收的「agent 恢复
+可用后」时间口径。但回合侧没测到:探针连 `127.0.0.1:56431`(core 端口)扑空
+(见发现 3),`deltas=0`。§9.64 的 7 条单测已钉「同进程重连不误标 interrupted」,
+缺的仍是端到端时序。
+
+**发现 3:222.1 有并行会话在反复重启 aliang.service**。13:20 起 journal 记录
+**17 次 `Started Aliang core server`**,每次 `Stopping` 来自不同 systemd PID
+(2051/2309/2488/…)= 不同 SSH 登录会话;`NRestarts=0` + `Result=success`
+= 每次都是**外部显式 stop/start,不是崩溃循环**。core 启动后 `mTLS tunnel
+ready` 即被停,56431 从未稳定监听,agent 的 `adopt_from_owner` 持续
+`connection refused`。本会话最后一次重启是 13:1x(v1.1.272 装机),13:20 后的
+17 次不是本会话。`/tmp` 只有本会话的探针脚本,重启方疑为 MCP peer_exec
+(即用即断不留文件)。**本会话已停手**:继续在 222.1 上跑实验会互相干扰
+(本会话的 stop/start 也会打断它)。
+
+**待用户决定**:
+1. admin 控制台口令是否轮换(建议:轮换 + 存 secret;与 DEBT-09 分开);
+2. 222.1 上另一会话在做什么——若是在测 core 重启,本会话的 SUB-09/08/11
+   真机结论(§9.78/§9.79)不受影响(那些窗口在 13:20 之前);若是长期占用,
+   后续真机验证换 0.196 或等它结束。
