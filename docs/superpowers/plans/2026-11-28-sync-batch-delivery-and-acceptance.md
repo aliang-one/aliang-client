@@ -3297,3 +3297,50 @@ S。无代码改动;本节是验法设计与阻塞说明。
 
 测试账号 `net08probe` 保留(验完删);222.1 上 `/tmp/net08-token` +
 `/tmp/aliang-net08-home` 是本次的残留,验完清。
+
+### 9.83 NET-06 实施分片 1+2 落地——Nitro 钉扎模块两端原生编译通过,RN 接线完成,真机前置条件核实（2026-12-18）
+
+**分片 1 原生模块** `modules/aliang-tls-pinned`(RN 仓 `112093d`):
+- 规格用 `.nitro.ts` 定义四方法(connect/send/readAll/close),`nitrogen@0.35.9`
+  生成 C++/Swift/Kotlin 三端胶水(21 文件;CLI 版本钉死与 NitroModules 0.35.9 对齐)。
+- **iOS**:`NWConnection` + `sec_protocol_options_set_verify_block`,从 `SecTrustCopyCertificateChain`
+  取 leaf DER 算 SHA256 常量时间比对;自签证书不走系统信任,钉扎是唯一判据。
+  踩坑:`verifyBlock` 不在 `NWProtocolTLS.Options` 上(C API),`sec_trust_copy_ref` 是 Swift 侧
+  正确名(非 `sec_protocol_trust_get_ref`),`SecTrustGetCertificateAtIndex` 在 iOS 15+ 废弃要分支。
+- **Android**:`SSLSocket` + 只做钉扎的 `X509TrustManager`;`*Package.kt` 的 static 块调
+  nitrogen 生成的 `OnLoad` 注册 HybridObject。踩坑:RN CLI 靠 `*Package.kt` 识别模块
+  (没有它 `react-native config` 返回 `android: null`);`AndroidManifest.xml` 也是必需;
+  Gradle autolinking 缓存只看 lockfile sha,加原生文件后要清 `build/generated/autolinking`。
+- 两端原生编译均通过(Xcode 26 iphonesimulator / Gradle 9.3.1 Kotlin+CMake NDK)。
+
+**分片 2 RN 接线**(同提交):
+- `lanDirectDownload.ts`:`lanDirectDialAvailable` 改为探测原生模块;新增 `dialAndFetch`
+  (connect → hello `{token,transfer_id}\n` → readAll → 拆首行元数据 JSON,剩余即文件 base64)。
+- `fileDownloadSave.ts`:`saveLanDirectBytes`——base64 原样写盘(不经 utf8 转码,二进制不损坏),
+  Android 落 DownloadDir,iOS 落 CacheDir + Share.open + 清理。
+- store `ActiveDownload.lanCandidate`,REST reconcile 路径解析后透传;`FileBrowserScreen`
+  ready 时有合法候选且拨号腿可用 → 先直连,任一步失败(含钉扎不符)回落 COS url。
+- `getTlsPinnedClient` 惰性 require:顶层 import `react-native-nitro-modules` 会让 Jest 里
+  一加载就抛 Invariant,把 fileDownload 全部套件拖红。
+- 测试:lanDirectDownload 10 用例 + saveLanDirectBytes 3 用例;fileDownload/FileBrowser 相关
+  6 套件 64 用例全绿;tsc 干净(仅基线既有 agentTranscript 一处)。
+
+**分片 3 真机前置条件核实**(在 222.1 上实证,无需改代码):
+- agent advertise 地址:`net.Interfaces()` 顺序实测 `ens160 172.16.222.1` 排第一(idx=2),
+  docker 网桥(idx 3-6)在后不干扰;手机能路由到该地址。
+- 222.1 高端口从局域网可达(临时 `:0` listener 在 40847 被本机 nc 拨通),
+  防火墙不拦 agent 的随机端口 listener。
+- 服务端协商条件:222.1 capabilities 含 `peer_path_v1`,`remote_connected=true`,
+  `netInterfaces` 走 WS hello 上报,`addr_not_in_source_subnets` 闸可过。
+- 222.1 当前 bound/registered/remote_connected 全 true(v1.1.273-local,登录后已恢复)。
+
+**分片 3 待做**(需用户在场:iPhone + 222.1 同 Wi-Fi):
+1. 手机下载一个文件 → PhoneServer 日志确认 `phone_negotiated` 候选下发;
+   222.1 日志确认 `[AGENT-PEER-LAN] listening` + 一条连接被服务;
+2. 故意改错指纹 → 手机回落 COS,222.1 日志 `handshake failed`(宁拒不同);
+3. Android 真机:本轮不验,记为未验。
+
+**顺带发现**(非本批):本机 macOS agent 的 mesh-roster 同步在 401 退避
+(`agent server endpoint .../mesh-roster is backing off after repeated 401`),
+aliangboard MCP `device_list` 报 `user authorization is empty`——本机 agent 上游凭据
+可能已失效,待单独排查。
