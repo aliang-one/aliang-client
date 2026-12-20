@@ -3344,3 +3344,43 @@ S。无代码改动;本节是验法设计与阻塞说明。
 (`agent server endpoint .../mesh-roster is backing off after repeated 401`),
 aliangboard MCP `device_list` 报 `user authorization is empty`——本机 agent 上游凭据
 可能已失效,待单独排查。
+
+### 9.84 NET-06 分片 3 真机闭环打通——两个时序缺口,单测测不出（2026-12-20/21）
+
+**闭环日志**(iPhone 12 + 222.1 同 Wi-Fi,PhoneServer + 222.1 两侧实证):
+```
+[lan] getStatus        state=ready url=yes          ← 二次对账命中 ready 态
+[lan] phone negotiate  proceed  caps=36             ← 协商放行
+[AGENT-PEER-LAN] listening addr=172.16.222.1:41585 ← 222.1 起一次性 TLS listener
+[AGENT-PEER-LAN] served  path=…/README.zh-CN.md bytes=16570 err=<nil>
+                                                     ← 手机拨进来,钉扎通过,文件传完
+```
+手机从 222.1 局域网直连拉到完整文件,**未走 COS**。NET-06 分片 3 iOS 真机验收通过。
+
+**真机逼出的两个缺口**(分片 2 的 80 用例全绿,但 fake 上游测不出时序):
+
+1. **save 闸早于对账**:WS 的 ready 事件比 REST 对账先到,`FileBrowserScreen` 的 save
+   effect 在 `lanCandidate` 进 store 前就跑掉 → 白走 COS。修法:`ActiveDownload.
+   lanCandidateResolved`,`resolveAutoSaveTarget` 要求它为 true 才放行。
+2. **候选永远 none**:`direct_candidates` 只进 status GET,而 `getStatus` 只在 **ready 态**
+   协商;手机唯一一次 status GET 发生在 `startDownload` 紧跟 202 时(uploading 态)
+   ——协商从未被触发。修法:`handleFileDownloadEvent` 收到 ready 且候选未定时主动再对账
+   一次,这次 `getStatus` 命中 ready 态 → `phone negotiate` → 候选随响应回来。
+   `lanReconcileInFlight` 守卫防 ready→对账→ready 循环。对账失败只在 ready 态放行闸。
+3. **诊断残留清理**:RN 侧 Toast 诊断 / corrupt-pin 开关 / `/api/devices` 探测全部拆除;
+   PhoneServer 侧 `getStatus` 入口与 `upload start/rpc done` 诊断拆除,**保留**协商三个
+   early return 的 warn(device_not_found / no_peer_path_cap / agent_offline)——协商此前
+   静默退出只落审计表,排查「候选为什么没下发」要靠部署诊断版才能定位。
+
+**提交**:RN `ea57ff5`(80 用例全绿,tsc 干净);PhoneServer `45a4a02` + `32ac6b1`
+(干净版镜像 `aliang-20261221-net06-45a4a02` 已上线,诊断版已下线)。
+
+**排查方法论(值得记)**:Metro 控制台拿不到(并行会话接管 stdout)、`idevicesyslog` 没有
+RN 日志、`--console` 接不到 JS console——最后靠 **Toast 把决策因子弹到手机上** +
+**PhoneServer 部署诊断版** 两头夹,才把「候选 none」从「原生模块没加载」一路缩小到
+「getStatus 只在 ready 态协商」。中间踩的坑:222.1 的 agent_server 是 `terminal-20m.aliang.one`
+而手机连 `ws-vb-phone.aliang.one`,三个域名三个 IP——但 ingress 实证同一个 service,
+不是分流问题。
+
+**剩余**:宁拒验证(`fingerprint_mismatch` → 回落 COS)未在真机跑,corrupt-pin 开关
+已随诊断代码一并拆除,需重加;Android 真机按设计本轮不验。
