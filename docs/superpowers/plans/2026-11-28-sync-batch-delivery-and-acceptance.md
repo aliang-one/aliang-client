@@ -3431,3 +3431,36 @@ POST /api/auth/logout (222.1 本机,回环免 cookie)
 
 **顺带修正**:§9.82 把 RUN-10/SUB-17 的真机验证记为「需 222.1 绑定账号的密码」——
 实际不需要,手机已登录 liangsqrt,直接在手机 UI 发消息即可。之前想复杂了。
+
+### 9.87 NET-06 宁拒验证通过——「宁拒不同」真机实证,安全模型闭环（2026-12-21）
+
+**验法**:RN 侧临时加 `__NET06_CORRUPT_PIN` 开关(进文件浏览器时置位,`dialAndFetch` 把
+候选指纹末位翻转),手机从 222.1 下载文件。预期:原生钉扎拒绝 → 握手失败 → 回落 COS。
+
+**222.1 agent.log 两次独立实证**:
+```
+14:40:09  [AGENT-PEER-LAN] listening addr=172.16.222.1:39579 transfer_id=dl_VrOyFPXOyRvZ ttl=30s
+14:40:09  [AGENT-PEER-LAN] handshake failed: remote error: tls: unknown certificate
+14:45:06  [AGENT-PEER-LAN] listening addr=172.16.222.1:39529 transfer_id=dl_PBQeHemB09uw ttl=30s
+14:45:06  [AGENT-PEER-LAN] handshake failed: remote error: tls: unknown certificate
+```
+listener 正常起、手机拨进来、**钉扎在 TLS 层拒绝**(`unknown certificate` = 客户端不认这张
+证书),agent 侧零字节泄露;文件经 COS 回落落盘成功(用户两次都下载到了)。
+
+**NET-06 安全模型闭环**:
+| 场景 | 结果 |
+|---|---|
+| 正确指纹 | 直连成功,16570 字节经局域网传输,未走 COS(§9.84) |
+| 错误指纹 | 握手拒绝,零泄露,回落 COS(本节) |
+| 原生模块缺席 | `lanDirectDialAvailable()=false`,直接走 COS |
+
+JS 侧拿不到绕过口:钉扎在原生 `connect()` 里,指纹不符立即关闭并抛 `fingerprint_mismatch`,
+JS 只能看到异常并回落。
+
+**临时开关已全部拆除**,RN 仓工作区回到 `ea57ff5`(无新提交)。
+
+**顺带发现**(运维,非本批):222.1 的 `aliang-agent.service` 会 `inactive`/`activating`
+反复——`aliang agent` 子命令被 systemd 以 `ExecStart` 拉起后立刻退出(status=0),
+systemd auto-restart。§9.85 记的「重启风暴」同根。不影响功能(core 的 WS 连接与
+LAN listener 都在 agent 进程里,但 core 会在需要时 `ensure_started` 拉起 agent),
+但日志会被刷。待单独排查 systemd unit 的 `ExecStart` 应该是什么。
