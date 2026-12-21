@@ -480,5 +480,21 @@ func (m *agentAIManager) setCodexSteerControl(sessionID string, runSeq int, cont
 	m.mu.Unlock()
 }
 
+// clearCodexSteerControl 把会话上的 codex steer 通道摘掉（runSeq 仍匹配才动，
+// 与 setCodexSteerControl 对称：迟到的旧 pass 不能拆掉新回合的通道）。
+//
+// 为什么不留给 clearRunning：clearRunning 要等 runCLI 返回才跑，而远程观察
+// （observeRemoteTurn）可能持续 30min；期间 session.codexSteer 若还指着已 close
+// 的 control，steer() 会走到 enqueue 撞 closed → ack "send_failed"，而不是
+// spec 2026-12-20 §4.3 定策 (b) 要的 "unsupported"（三个 control 全 nil 才走
+// steer() 的 unsupported 分支）。诚实失败的前提是通道真的摘干净。
+func (m *agentAIManager) clearCodexSteerControl(sessionID string, runSeq int) {
+	m.mu.Lock()
+	if session := m.sessions[sessionID]; session != nil && session.runSeq == runSeq {
+		session.codexSteer = nil
+	}
+	m.mu.Unlock()
+}
+
 // runUserMessage 在 session 上派发一轮新的 AI run。message()（用户消息）与
 // optionResponse()（用户方案选择续接）共用。调用者须已确认 session 存在且当前未在跑。

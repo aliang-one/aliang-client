@@ -655,7 +655,7 @@ func isStringPrefix(s, full string) bool {
 	return len(s) <= len(full) && full[:len(s)] == s
 }
 
-func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, writeJSON agentTerminalWriter) agentAIRunOutcome {
+func (m *agentAIManager) runCodexAppServer(ctx context.Context, run *agentAIRun, writeJSON agentTerminalWriter) agentAIRunOutcome {
 	path, err := lookPathCLI("codex")
 	if err != nil {
 		_ = writeJSON(agentAIErrorPayload(run.sessionID, run.messageID, fmt.Errorf("AI CLI %q was not found in PATH", "codex")))
@@ -705,7 +705,7 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 		}
 		return nil
 	}
-	steerControl := newAgentAICodexSteerControl(run, send, writeJSON)
+	steerControl := newAgentAICodexSteerControl(*run, send, writeJSON)
 	m.setCodexSteerControl(run.sessionID, run.runSeq, steerControl)
 
 	model := normalizeAgentAIModel(run.model)
@@ -738,7 +738,10 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 				"title":   "Aliang Agent",
 				"version": "0.1.0",
 			},
-			"capabilities": nil,
+			// thread/queue/* 是 experimental 方法,不声明 experimentalApi 则 -32600
+			// (spec 2026-12-20 §2 E9);schema 无 additionalProperties:false,老版本
+			// 忽略未知键,对现有 resume/turn 路径零影响。
+			"capabilities": map[string]interface{}{"experimentalApi": true},
 		},
 	})
 	_ = send(map[string]interface{}{"method": "initialized", "params": map[string]interface{}{}})
@@ -773,6 +776,11 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	// 撞锁分支等 queue/add 响应的接缝（与上面的 send 对称）：只能在 scanner 建好
+	// 之后声明，传给 codexQueueToExternalThread 的 await 形参。
+	await := func(wantID int) (map[string]interface{}, bool) {
+		return codexAwaitResponse(scanner, wantID, codexQueueAwaitTimeout)
+	}
 	limiter := &agentAIOutputLimiter{meter: newOutputMeter(agentAIOutputRateWindow, agentAIOutputRateBytes, int64(agentAIOutputCapBytes))}
 	var outMu sync.Mutex
 	var output strings.Builder
@@ -815,6 +823,9 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 	completed := false
 	resumeMissing := false
 	threadBusy := false
+	// queuedRemote 标记本轮消息已经 thread/queue/add 投进外部线程队列(撞锁分支
+	// 内联投递成功),done: 块据此返回 agentAIRunQueuedRemote。
+	queuedRemote := false
 	turnStatus := ""
 	fileChangesByID := map[string]json.RawMessage{}
 	commandsByID := map[string]string{}
@@ -829,7 +840,7 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 		turnParams := map[string]interface{}{
 			"threadId":            threadID,
 			"clientUserMessageId": run.messageID,
-			"input":               codexTurnInput(run),
+			"input":               codexTurnInput(*run),
 			"approvalPolicy":      "on-request",
 			"approvalsReviewer":   "user",
 		}
@@ -893,10 +904,49 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 						goto done
 					}
 					if isAgentAICodexWriterConflict(detail) {
-						// 线程单写者冲突（2026-11-25 手机 resume VS Code 活会话事故）：
-						// 不在此处发 ai.error——驱动层拿 agentAIRunThreadBusy 先问
-						// 用户是否 fork（默认不 fork），询问不可用时才落
-						// codex_thread_busy 终态。terminalErr 仅留作降级文案底稿。
+						// 线程单写者冲突（2026-11-25 手机 resume VS Code 活会话事故；
+						// 2026-12-20 远程遥控改造）：锁 ≠ 回合忙——锁在客户端整个存活期
+						// 持有，与有没有回合在跑无关（spec §1）。此前直接交驱动层询问
+						// fork；现在先把本轮消息经 thread/queue/add 投进 codex 共享队列，
+						// 由持有方原地跑（态 B/E 空闲直投 / 态 D 顺延）。
+						//
+						// 必须在此处内联发出（spec §4.2 CRITICAL）：done: 块在返回前就
+						// Kill 子进程，出了这个 scan 循环 stdin 不可写、也等不到响应。
+						// 只对 thread/resume 投递：fork 二趟撞锁走 thread_busy.go 的压平
+						// 历史 fresh 兜底，语义不变。
+						//
+						// steer 通道先摘再关（spec §4.3 定策 b）：远程回合无法实时注入，
+						// 已排队未发出的插话立即 ack unsupported/unsupported_provider，
+						// 后续 steer 走 steer() 的 unsupported 分支——诚实失败优于假装成功。
+						//
+						// 为什么不是 not_running/turn_ended（终审 Fix C，MAJOR）：not_running
+						// 在 PhoneServer aiRun.ts 的 ai.steer.ack 处理里是「agent 丢了 run」
+						// 的信号，触发 steer-recovery——interruptTurnPipeline + markIdle + 把
+						// run 置 cancelled，再把插话改发成新 ai.message 开新 runId。而撞锁
+						// 窗口（setCodexSteerControl 到这里 0.5–3s）里排队的插话所对应的
+						// run 活着、马上要被远程观察：被它一取消，新 run 与观察器争同一会话。
+						// unsupported 在 PhoneServer 只落一条「Steer failed」事件（不碰 run
+						// 状态）；RN controlCenterStore / 网页 useAliangChat 同样只把插话标
+						// 失败并恢复输入（spec §4.3 b），三者均不对 unsupported 做 recovery。
+						// 顺序：clear 在前、close 在后——二者之间到达的 steer() 若捕获到
+						// 已清掉的 session.codexSteer（nil）就直接 unsupported；旧顺序
+						// （先 close 再 clear）让这个窗口里的 steer 捕获到 closed 的 control
+						// → enqueue 撞 closed → ack "send_failed"，不是 spec (b) 要的
+						// unsupported。steer() 自身是「捕获后解锁」，固有窗口两种顺序都
+						// 消不掉，这里只是把它收窄到 clear/close 两条语句之间。
+						m.clearCodexSteerControl(run.sessionID, run.runSeq)
+						steerControl.close("unsupported", "codex thread is held by an external client; steer unavailable", "unsupported_provider")
+						if threadMethod == "thread/resume" {
+							if queued, ok := codexQueueToExternalThread(*run, remoteString(threadParams, "threadId"), send, await); ok {
+								run.applyRemoteQueue(queued)
+								queuedRemote = true
+								goto done
+							}
+						}
+						// queue 投递不可用/被拒/超时 → 原路径：驱动层拿
+						// agentAIRunThreadBusy 先问用户是否 fork（默认不 fork），询问
+						// 不可用时才落 codex_thread_busy 终态。terminalErr 仅留作降级
+						// 文案底稿。
 						threadBusy = true
 						terminalErr = fmt.Sprintf("Codex app-server %s failed: %s", threadMethod, detail)
 						goto done
@@ -921,7 +971,7 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 				if method == "item/fileChange/requestApproval" {
 					fileChanges = fileChangesByID[remoteString(params, "itemId")]
 				}
-				result, errorCode, err := m.handleCodexAppServerRequest(ctx, run, writeJSON, method, params, fileChanges)
+				result, errorCode, err := m.handleCodexAppServerRequest(ctx, *run, writeJSON, method, params, fileChanges)
 				if err != nil {
 					if errorCode == 0 {
 						errorCode = -32000
@@ -957,7 +1007,7 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 					out := dedup.process(remoteString(params, "itemId"), remoteString(params, "delta"))
 					// Suppressed replays are neither emitted nor captured, so they
 					// never reach the backend or the stored assistant history.
-					if out != "" && !emitAIDelta(out, run, "assistant", writeJSON, limiter, capture) {
+					if out != "" && !emitAIDelta(out, *run, "assistant", writeJSON, limiter, capture) {
 						if run.cancel != nil {
 							run.cancel()
 						}
@@ -977,7 +1027,7 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 				}
 			case "thread/tokenUsage/updated":
 				if params, ok := msg["params"].(map[string]interface{}); ok {
-					emitCodexThreadUsage(run, writeJSON, params)
+					emitCodexThreadUsage(*run, writeJSON, params)
 				}
 			case "thread/goal/updated":
 				if params, ok := msg["params"].(map[string]interface{}); ok {
@@ -993,7 +1043,7 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 				}
 			case "turn/plan/updated":
 				if params, ok := msg["params"].(map[string]interface{}); ok {
-					emitCodexPlan(run, writeJSON, params)
+					emitCodexPlan(*run, writeJSON, params)
 				}
 			case "item/plan/delta":
 				if params, ok := msg["params"].(map[string]interface{}); ok {
@@ -1077,7 +1127,7 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 				// the prose channel.
 				if params, ok := msg["params"].(map[string]interface{}); ok {
 					if item, ok := params["item"].(map[string]interface{}); ok {
-						emitCodexThinkingIfPresent(run, writeJSON, item)
+						emitCodexThinkingIfPresent(*run, writeJSON, item)
 					}
 				}
 				// fileChange: seed the approval map (started) and emit ai.file_change
@@ -1085,14 +1135,14 @@ func (m *agentAIManager) runCodexAppServer(ctx context.Context, run agentAIRun, 
 				if fcItemID, fcChanges := extractCodexFileChangeItem(msg); fcItemID != "" && fcChanges != nil {
 					fileChangesByID[fcItemID] = fcChanges
 					if isCompleted {
-						emitCodexFileChangeEvents(run, writeJSON, fcItemID, fcChanges)
+						emitCodexFileChangeEvents(*run, writeJSON, fcItemID, fcChanges)
 					}
 				}
 			case "turn/completed":
 				completedParams, _ := msg["params"].(map[string]interface{})
 				var turnErr string
 				turnStatus, turnErr = codexTurnResult(completedParams)
-				emitCodexUsageIfPresent(run, writeJSON, completedParams)
+				emitCodexUsageIfPresent(*run, writeJSON, completedParams)
 				if turnStatus == "failed" && turnErr != "" {
 					terminalErr = firstNonEmpty(turnErr, "codex turn failed")
 				}
@@ -1243,6 +1293,11 @@ done:
 	if resumeMissing {
 		return agentAIRunResumeMissing
 	}
+	if queuedRemote {
+		// 与 resumeMissing/threadBusy 同形：pass 内不发终态帧——回合还没跑，
+		// 它将在外部客户端里跑。驱动层（runCLI）据 outcome 进入 observeRemoteTurn。
+		return agentAIRunQueuedRemote
+	}
 	if threadBusy {
 		// 与 resumeMissing 同形：不在 pass 内发终态帧，驱动层决定询问 fork
 		// （默认否）还是直接落 codex_thread_busy。
@@ -1357,6 +1412,180 @@ done:
 	}
 	_ = writeJSON(donePayload)
 	return agentAIRunDone
+}
+
+// codexQueueAddRequestID 是 thread/queue/add 的 JSON-RPC 请求 id。本 pass 的 id
+// 分配：0 initialize / 1 thread/start|resume|fork / 2 turn/start / 3,4,5 goal /
+// 6 queue/add。撞锁分支自己等这个 id 的响应（codexAwaitResponse），不会回到
+// 外层 scan 循环的 response switch，所以那里不需要加 case。
+const codexQueueAddRequestID = 6
+
+// codexQueueAwaitTimeout 是撞锁分支等 queue/add 响应的上限。queue/add 只是写
+// 一行 sqlite，正常毫秒级返回；超时说明 app-server 卡死，回落原 threadBusy
+// 路径比让回合挂到 L3 stale 扫描器（5min）才死要好。
+const codexQueueAwaitTimeout = 10 * time.Second
+
+// codexQueuedRemote 是「消息已投进外部线程队列」的回执，撞锁分支据此回填 run
+// （remoteQueuedID/remoteBehindTurn/remoteRolloutPath/remoteRolloutOffset）。
+type codexQueuedRemote struct {
+	queuedSubmissionID string
+	behindTurn         bool
+	rolloutPath        string
+	rolloutOffset      int64
+}
+
+// applyRemoteQueue 把投递回执回填到 run 的四个 remote* 字段。撞锁分支拿的是
+// *agentAIRun：字段改在原 run 上才会被驱动层 observeRemoteTurn 看到（run 按值
+// 传递时改在副本上会丢）。
+func (r *agentAIRun) applyRemoteQueue(q codexQueuedRemote) {
+	r.remoteQueuedID = q.queuedSubmissionID
+	r.remoteBehindTurn = q.behindTurn
+	r.remoteRolloutPath = q.rolloutPath
+	r.remoteRolloutOffset = q.rolloutOffset
+}
+
+// codexRolloutTurnProbe 是投递前的「该线程有没有回合在跑」探针：返回 rollout
+// 路径、当时的文件字节偏移（size）与 running 判定（判定规则见
+// agent_ai_codex_rollout.go）。
+//
+// 为什么记字节偏移而不是 ordinal：观察层用 codexRolloutTail 按文件 offset 增量
+// 读（agent_ai_codex_rollout.go 尾段），从「投递那一刻的 size」起只回放之后新增
+// 的行——撞锁前的回合历史不回放，而投递后持有方写入的每一行（含我们回合的
+// task_started）都在。ordinal 是行号，喂给 offset-tail 语义不对。
+//
+// var 是单测注入点（与 agentAIExternalCLIProbe 同一手法）：codexQueueToExternalThread
+// 的单测不依赖 ~/.codex 下真有 rollout 文件。home 走 agentHome() 而非
+// externalTUIHome()：后者文档语义是 Claude stop/precheck 的 home，而 ~/.codex
+// 的既有读口（collectCodexVibeSessions / agent_detail）一律用 agentHome()。
+var codexRolloutTurnProbe = func(threadID string) (path string, offset int64, running bool) {
+	home := agentHome()
+	if home == "" || strings.TrimSpace(threadID) == "" {
+		return "", 0, false
+	}
+	path = codexRolloutGlobPath(home, threadID)
+	if path == "" {
+		// 找不到 rollout（导入会话/桌面版私有目录）→ 按 idle 乐观投递（spec §4.1
+		// 解析容错口径：无法判定一律视为 idle，走 queue）。
+		return "", 0, false
+	}
+	if info, err := os.Stat(path); err == nil {
+		offset = info.Size()
+	}
+	// 判定出错（打开/读取失败）同样按 idle 乐观：真错了会在 queue/add 上报错。
+	running, _, _ = codexRolloutTurnState(path)
+	return path, offset, running
+}
+
+// codexAwaitResponse 在撞锁分支里等指定 id 的 JSON-RPC 响应，返回命中的整条消息。
+//
+// 为什么另起 goroutine：bufio.Scanner 阻塞读没有超时原语，超时只能靠 select
+// 计时 + 读侧 goroutine。超时返回 false 后调用方走原 threadBusy 路径 goto done
+// → Kill 子进程 → stdout 管道 EOF → 读 goroutine 自然退出；此后外层 scan 循环
+// 已退出、无人再碰 scanner，不构成数据竞争。非目标行（通知/其他 id 的响应）在
+// 此窗口直接丢弃：撞锁后 app-server 已无事可做，这段至多 10s 的窗口不会丢掉
+// 有用帧——撞锁路径根本没发 turn/start，不会有 turn/started 需要处理。
+//
+// 超时路径上读 goroutine 可能仍阻塞在 Scan：这里依赖 done: 块里 Kill 先于 Wait
+// 的顺序——Kill 让子进程的 stdout 写端关闭（EOF），Wait 再按 os/exec StdoutPipe
+// 契约关闭读端（closeAfterWait），Unix 上 poll.FD.Close 会把阻塞中的 Read 踢出
+// （返回 ErrClosed），即便有孙进程仍攥着写端读 goroutine 也不会泄漏。这也是
+// 为什么 await goroutine 在 done: 之后绝不能再碰 scanner。
+func codexAwaitResponse(scanner *bufio.Scanner, wantID int, timeout time.Duration) (map[string]interface{}, bool) {
+	type awaited struct {
+		msg map[string]interface{}
+		ok  bool
+	}
+	ch := make(chan awaited, 1)
+	go func() {
+		want := fmt.Sprint(wantID)
+		for scanner.Scan() {
+			var msg map[string]interface{}
+			if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
+				continue
+			}
+			if codexAppServerResponseID(msg) == want {
+				ch <- awaited{msg: msg, ok: true}
+				return
+			}
+		}
+		ch <- awaited{ok: false}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case got := <-ch:
+		return got.msg, got.ok
+	case <-timer.C:
+		return nil, false
+	}
+}
+
+// codexQueueToExternalThread 把本轮消息经 thread/queue/add 投进 codex 共享队列
+// （~/.codex/queue_1.sqlite），由持有该线程的外部 app-server 进程（TUI/VS Code/
+// daemon）轮询消费、在持有方原地跑回合（spec §2 E1–E3/E7）。只能在撞锁分支、
+// 子进程仍活着的 scan 循环内调用——done: 块返回前就 Kill 子进程。
+//
+// send/await 是接缝：send 写 stdin（与 initialize 同一条管道；同一子进程的
+// initialize 已声明 experimentalApi，否则 thread/queue/* 是 -32600）；await 等
+// 指定 id 的响应（生产接 codexAwaitResponse，单测注入假实现）。
+//
+// 返回 ok=false 的情形：threadID 为空、发送失败、等待超时/EOF、响应带 error、
+// 响应缺 queuedSubmission.id——调用方一律回落原 threadBusy 路径（兜底询问卡）。
+// 每条失败路径都记 ai.codex.queue-add: Warn（此前只有「响应带 error」与「缺 id」
+// 两条有日志，空 threadID/send 失败/await 超时或 EOF 全程静默——操作员看到的是
+// 回落后的 thread_busy 询问卡，却无从知道是投递失败还是真 busy）；成功记 Info，
+// 让操作员看得见队列路径被走到（Task 6 的观察层只在进入观察时记，不记队列本身）。
+func codexQueueToExternalThread(run agentAIRun, threadID string, send func(map[string]interface{}) error, await func(wantID int) (map[string]interface{}, bool)) (codexQueuedRemote, bool) {
+	started := time.Now()
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		logger.Warn(fmt.Sprintf("ai.codex.queue-add: session=%s runSeq=%d thread id empty, nothing to deliver", run.sessionID, run.runSeq))
+		return codexQueuedRemote{}, false
+	}
+	// 先探针再投递：rolloutOffset 必须是投递那一刻的文件 size，观察层从这里之后
+	// 增量 tail、以「队行消失后的第一个 task_started」识别我们的回合（spec §4.2
+	// 第 7 条）。
+	rolloutPath, rolloutOffset, behindTurn := codexRolloutTurnProbe(threadID)
+	if err := send(map[string]interface{}{
+		"method": "thread/queue/add",
+		"id":     codexQueueAddRequestID,
+		"params": map[string]interface{}{
+			"threadId":            threadID,
+			"clientUserMessageId": run.messageID,
+			// input 与 turn/start 同形（text + image{url}/localImage{path}）。队列
+			// 消息用线程自身 model/effort（spec §2 关键推论），故不带二者。
+			"input": codexTurnInput(run),
+		},
+	}); err != nil {
+		logger.Warn(fmt.Sprintf("ai.codex.queue-add: session=%s runSeq=%d thread=%s send failed: %v", run.sessionID, run.runSeq, threadID, err))
+		return codexQueuedRemote{}, false
+	}
+	msg, ok := await(codexQueueAddRequestID)
+	if !ok {
+		// ok=false 同时覆盖 EOF（app-server 退出）与 codexQueueAwaitTimeout 到点，
+		// 耗时是区分二者的唯一线索。
+		logger.Warn(fmt.Sprintf("ai.codex.queue-add: session=%s runSeq=%d thread=%s no response after %s (timeout or app-server exit)", run.sessionID, run.runSeq, threadID, time.Since(started).Round(time.Millisecond)))
+		return codexQueuedRemote{}, false
+	}
+	if detail, isErr := codexAppServerResponseError(msg); isErr {
+		logger.Warn(fmt.Sprintf("ai.codex.queue-add: session=%s runSeq=%d thread=%s rejected: %s", run.sessionID, run.runSeq, threadID, detail))
+		return codexQueuedRemote{}, false
+	}
+	// queuedSubmission.id 是删行（thread/queue/delete）唯一认的 id，不是
+	// clientUserMessageId（spec E12）。
+	result := mapIf(msg["result"])
+	queuedID := strings.TrimSpace(remoteString(mapIf(result["queuedSubmission"]), "id"))
+	if queuedID == "" {
+		logger.Warn(fmt.Sprintf("ai.codex.queue-add: session=%s runSeq=%d thread=%s response has no queuedSubmission.id", run.sessionID, run.runSeq, threadID))
+		return codexQueuedRemote{}, false
+	}
+	logger.Info(fmt.Sprintf("ai.codex.queue-add: session=%s runSeq=%d thread=%s queued=%s behindTurn=%v", run.sessionID, run.runSeq, threadID, queuedID, behindTurn))
+	return codexQueuedRemote{
+		queuedSubmissionID: queuedID,
+		behindTurn:         behindTurn,
+		rolloutPath:        rolloutPath,
+		rolloutOffset:      rolloutOffset,
+	}, true
 }
 
 // codexSteerInput 是 turn/steer 的 input 数组：文本 + 随插话一起发的图片。

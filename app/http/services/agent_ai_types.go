@@ -418,6 +418,20 @@ type agentAIRun struct {
 	// session.originSocket，从不构造 run）；空串=旧调用方（TUI/测试内部
 	// 路径），fan-out 无 origin 去重。
 	originSocketID string
+	// 以下四字段是 codex 远程遥控（spec 2026-12-20 §4.2）的「已投递到外部线程
+	// 队列」凭证，由 runCodexAppServer 撞锁分支经 *agentAIRun 回填（run 按值
+	// 传递时字段改在副本上会丢），驱动层 observeRemoteTurn 据此进入远程观察：
+	//   - remoteQueuedID：thread/queue/add 响应的 queuedSubmission.id。删行
+	//     （thread/queue/delete）唯一认它，**不是** clientUserMessageId（spec E12）。
+	//   - remoteBehindTurn：投递时 rollout 判定线程有回合在跑（态 D），观察层
+	//     据此选 notice 码且不设 45s 消费超时。
+	//   - remoteRolloutPath/remoteRolloutOffset：撞锁时线程 rollout 文件与当时的
+	//     文件字节 size，观察层从这里之后增量 tail，以「队行消失后的第一个
+	//     task_started」识别「我们的回合」（spec §4.2 第 7 条）。
+	remoteQueuedID      string
+	remoteBehindTurn    bool
+	remoteRolloutPath   string
+	remoteRolloutOffset int64
 }
 
 // agentAIAttachment 是一条随消息下发的素材。线上是 JSON，但解析走 remoteString
