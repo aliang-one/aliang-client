@@ -4,6 +4,7 @@ import { useNavigation } from './useNavigation';
 import { slashProviderFor } from '../utils/chatProvider';
 import { applyConversationTitle, canRenameConversation, normalizeConversationTitle } from '../utils/chatTitle';
 import { showErrorDialog } from './useErrorDialog';
+import { agentRunNoticeText } from './agentRunNotice';
 import { noteChatFirstText, noteChatSubsequentText, configureChatTimingSender } from '../utils/chatTiming';
 import { useAuthStore } from '../stores/auth';
 import { uploadChatAttachment } from '../services/agentApi';
@@ -1568,24 +1569,6 @@ export function wireChatSocketRecovery(doc, win, recover) {
     doc.removeEventListener('visibilitychange', onVisible);
     win.removeEventListener('online', onOnline);
   };
-}
-
-// ai.run.notice code → 文案键（Task 5）；未知 code 返回空（调用方忽略——协议
-// 向后兼容，服务端新增 code 不炸旧前端）。模块级导出供单测；composable 内只做
-// t() 查表。tui_waiting_in_terminal（SYNC-12）：TUI 在终端里等人处理审批 / 提问。
-export function agentRunNoticeKey(code) {
-  switch (code) {
-    case 'resume_missing':
-      return 'chat_noticeResumeMissing';
-    case 'history_restore_failed':
-      return 'chat_noticeHistoryRestoreFailed';
-    case 'tool_timeout':
-      return 'chat_noticeToolTimeout';
-    case 'tui_waiting_in_terminal':
-      return 'chat_noticeTuiWaitingInTerminal';
-    default:
-      return '';
-  }
 }
 
 export function useAliangChat() {
@@ -3748,11 +3731,9 @@ export function useAliangChat() {
     saveToStorage();
   }
 
-  // ai.run.notice code → 用户文案（Task 5）；未知 code 返回空（调用方忽略）。
-  function agentRunNoticeText(code) {
-    const key = agentRunNoticeKey(code);
-    return key ? t(key) : '';
-  }
+  // ai.run.notice code → 用户文案：映射表在 ./agentRunNotice.js（SYNC-12 的
+  // agentRunNoticeKey 与 2026-12-20 codex 远程遥控 4 个 code 合并于此，便于单测）；
+  // 未知 code 返回空（调用方忽略）。
 
   // --- 图片附件（spec 2026-11-05-chat-image-pipeline §3.6） ---
 
@@ -4937,7 +4918,7 @@ export function useAliangChat() {
         // 信息性帧：resume/历史降级的事实说明，不阻断输入、不进错误气泡。
         // 未知 code 忽略（协议向后兼容——服务端新增 code 不炸旧前端）。
         // ③ 兜底时带「来自会话 X」前缀（评审折叠项）。
-        const noticeText = agentRunNoticeText(e.code);
+        const noticeText = agentRunNoticeText(e.code, t);
         if (noticeText) {
           conv.messages.push({
             role: 'assistant',

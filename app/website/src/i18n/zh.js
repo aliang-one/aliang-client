@@ -387,6 +387,11 @@ export default {
   chat_approvalBlockHint: '有待审批请求，请先处理后再发送',
   chat_noticeResumeMissing: '原生会话不存在，已按新会话继续',
   chat_noticeHistoryRestoreFailed: '历史恢复失败，已按空会话继续',
+  // codex 远程遥控（2026-12-20）：线程被别的客户端持有，消息经 codex 队列投递
+  chat_noticeCodexQueuedRemote: '原会话在其他 Codex 客户端中打开，消息已投递到该会话，等待执行',
+  chat_noticeCodexQueuedBehindTurn: '原会话正在跑一个回合，这条消息会在它结束后自动执行',
+  chat_noticeCodexQueuedUnconsumed: '原会话未接收这条消息（可能被 ChatGPT 桌面版持有），可选择复制会话继续',
+  chat_noticeCodexRemoteTurnIrreversible: '回合已在原客户端执行，这里无法停止；如需中断请到该客户端操作',
   // 文案修正（症状1同批 2026-11-26）：事实=命令已中止、run 不终止、模型自
   // 重试——旧文案「已终止」+「扫到受保护目录」让用户把继续运行的回合误读为
   // 失败（截图红泡误读的直接诱因之一），且目录归因是无因果依据的猜测。
