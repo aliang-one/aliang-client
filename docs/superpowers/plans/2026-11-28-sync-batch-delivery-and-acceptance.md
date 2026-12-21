@@ -3384,3 +3384,34 @@ RN 日志、`--console` 接不到 JS console——最后靠 **Toast 把决策因
 
 **剩余**:宁拒验证(`fingerprint_mismatch` → 回落 COS)未在真机跑,corrupt-pin 开关
 已随诊断代码一并拆除,需重加;Android 真机按设计本轮不验。
+
+### 9.85 NET-08 ③ 吊销验证——真机闭环,「卡点」是假命题（2026-12-20/21）
+
+**§9.82 说「卡在需可牺牲设备或用户 1 的 JWT」——这是假命题。** 真实的用户登出链路
+本身就是吊销触发器,不需要任何额外凭据:
+
+```
+POST /api/auth/logout (222.1 本机,回环免 cookie)
+  → core teardownLocalSessionAfterLogout
+  → dispatchDeviceRelease: POST {PhoneServer}/api/v1/agent/devices/release (带 agent 自己的用户 JWT)
+  → PhoneServer releaseDeviceBinding(reason=logout, purgeData=false)
+  → agent 收 device.unbound → sticky-disable
+```
+
+**四步实证**(222.1 liang-dev, v1.1.273-local):
+
+| 步骤 | 结果 |
+|---|---|
+| 1. 基线 | `enabled=true bound=true registered=true remote_connected=true` |
+| 2. 吊销(logout) | 5 秒内翻成全 false,`reg_state=unregistered conn_state=disconnected status=disabled`;日志 `remote_connection force_close reason=logout` → `auth_disable applied reason=logout` → `device_released endpoint=…/devices/release` |
+| 3. sticky 语义 | 60s 内零重连尝试;且**真实时间尺度上 18 小时**未自愈(12-20 16:35 吊销 → 12-21 11:00 登录,期间 222.1 重启过仍保持登出态:`state_load complete enabled=false registered=false has_device=false`) |
+| 4. 登录恢复 | 登录后 `enabled/bound/registered/remote_connected` 全 true,设备 ID 不变(`dev-78671e4e…`),`purgeData:false` 保住了全部会话数据 |
+
+**顺带发现**(非本批,但值得记):
+- 222.1 的 `aliang-agent.service` 在 12-21 11:00–11:02 有重启风暴(`foreground_runtime
+  another_instance_running exiting: another user-agent instance holds the lock` 每 3 秒一次),
+  systemd 在 agent 撞单实例锁时反复拉起。这是运维侧问题,不影响功能,但会刷日志。
+- 222.1 的 PhoneServer 日志只保留到 12-20 16:24,pod 重启后历史丢失——
+  生产排障若依赖 PhoneServer 日志,需要接集中日志。
+
+**结论**:NET-08 ③ 验收通过。吊销后设备不重连、不恢复、需人工登录才复活,数据不丢。
