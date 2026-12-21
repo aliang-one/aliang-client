@@ -46,9 +46,22 @@ type agentAIActivity struct {
 	// stdout (sync mode: no frames between launch and completion).
 	activeSubagents       atomic.Int64
 	subagentWaitStartedAt atomic.Int64
-	runStart              time.Time
-	killReasonMu          sync.RWMutex
-	killReason            string
+	// remoteObserving 标记「远程回合观察期」：回合在别的 codex 进程里跑（撞锁后经
+	// thread/queue/add 投递，持有方消费），本进程只 tail rollout 回传，静默期可长
+	// 达 30min（ALIANG_AI_CODEX_REMOTE_TURN_MAX）。所有「本地无活动」判死判据——
+	// idle_timeout/no_progress/hard_ceiling（走 idlePaused）与 L3 stale 扫描器
+	// （走 staleDeathReason，5min 阈值且不调 idlePaused）——必须同时豁免，缺一处
+	// 远程回合就会在半路被判死。不借 setAwaitingApproval：awaiting()==true 会翻转
+	// L2 tool_wait_timeout 的 !awaiting() 门并把 staleDeathReason 引进 24h
+	// 审批分支——对远程回合是错误语义，审批钟只该属于真有人工决策在等的回合。
+	// 清零出口两处：observeRemoteTurn 顶部的 defer（函数返回时），以及回落 fork
+	// 询问前显式的 endExemption()——fork 二趟是同一 activity 上的本地 runCodexAppServer
+	// 回合，豁免必须在交接前撤下（Task 4 评审 I1）。activity 按回合新建，clearRunning
+	// 无需改。
+	remoteObserving atomic.Bool
+	runStart        time.Time
+	killReasonMu    sync.RWMutex
+	killReason      string
 }
 
 func newAgentAIActivity() *agentAIActivity {
@@ -214,7 +227,7 @@ func (a *agentAIActivity) idlePaused() bool {
 	if a == nil {
 		return false
 	}
-	return a.awaiting() || a.pendingToolUses.Load() > 0 || a.activeSubagents.Load() > 0
+	return a.awaiting() || a.pendingToolUses.Load() > 0 || a.activeSubagents.Load() > 0 || a.remoteObserving.Load()
 }
 
 // staleDeathReason 判定这个 run 是否已经「无响应死」，返回原因码与结论。
@@ -225,12 +238,20 @@ func (a *agentAIActivity) idlePaused() bool {
 //     所以「审批 + 子代理同时活跃」的收敛上界是 approvalTimeout。
 //   - 工具/子代理等待态（非审批）：不按 stale 阈值判死，只服各自天花板——
 //     toolCeiling、subagentCeiling。
+//   - 远程回合观察期（remoteObserving）：任何本地判据都不生效——回合在持有方
+//     进程里跑，本进程只有 rollout tail，静默是常态；观察上限另行兜底。
 //   - 非等待态：lastActivityAt 距今超过 staleThreshold → stalled。activity 只由
 //     真实事件帧/审批帧/steer ack 刷新，ai.run.progress 心跳不参与（否则心跳
 //     会把一切判死判据击穿）。
 
 func (a *agentAIActivity) staleDeathReason(staleThreshold, approvalTimeout, toolCeiling, subagentCeiling time.Duration) (string, bool) {
 	if a == nil {
+		return "", false
+	}
+	// 远程回合观察期：整段拦在最前面，下面所有本地分支整体关掉
+	// （口径见上方 staleDeathReason 注释）；时长上界由 observeRemoteTurn 的
+	// ALIANG_AI_CODEX_REMOTE_TURN_MAX 负责。
+	if a.remoteObserving.Load() {
 		return "", false
 	}
 	if a.awaiting() {
@@ -443,6 +464,8 @@ func agentAIWatchdogLoop(ctx context.Context, activity *agentAIActivity, cancel 
 			// approval hook fires): approval waits are bounded separately by
 			// agentAIApprovalTimeout, so skipping the kill while a human
 			// decision is pending is always safe.
+			// 不走 idlePaused：remoteObserving 不豁免它——远程观察期
+			// 这两口钟本就不臂起，留着给回落 fork 二趟的本地回合当后备。
 			if toolWaitCeiling > 0 && !activity.awaiting() && activity.toolWaitFor() > toolWaitCeiling {
 				activity.setKillReason("tool_wait_timeout")
 				cancel()
@@ -454,6 +477,8 @@ func agentAIWatchdogLoop(ctx context.Context, activity *agentAIActivity, cancel 
 			// hung) but never this one, so an endlessly-progressing subagent is
 			// still bounded. Old CC (no task_* frames) leaves the count at zero
 			// and this guard stays inert.
+			// 不走 idlePaused：remoteObserving 不豁免它——远程观察期
+			// 这两口钟本就不臂起，留着给回落 fork 二趟的本地回合当后备。
 			if subagentCeiling > 0 && activity.subagentWaitFor() > subagentCeiling {
 				activity.setKillReason("subagent_wait_timeout")
 				cancel()

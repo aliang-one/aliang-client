@@ -274,6 +274,64 @@ func TestStaleScannerSparesHealthyToolWait(t *testing.T) {
 	}
 }
 
+// TestStaleScannerSparesRemoteObservingRun 是 TestStaleScannerKillsNonWaitingRunEvenWithHeartbeat
+// 的对称用例：同一现场（lastActivityAt 回拨 10min、只有 ai.run.progress 心跳在流），
+// 仅多一个 remoteObserving=true，L3 stale 扫描器就必须放行。
+//
+// 为什么必须单独钉：scanStaleRuns 走 staleDeathReason 而不调 idlePaused，所以只在
+// idlePaused 里加豁免对它无效——评审 CRITICAL 抓到的正是这个「只进 idlePaused 不够」
+// 的半截修法，远程回合 5min 就会被判死（spec 2026-12-20 §4.2 第 9 条）。
+func TestStaleScannerSparesRemoteObservingRun(t *testing.T) {
+	// 与 Kills 用例同一套夹具参数：宽限压到 20ms，让「若被误杀」在 100ms 内就以
+	// 终态帧 + 会话复位落地，而不是等 30s 默认宽限。
+	oldGrace := agentAIKillGrace
+	agentAIKillGrace = 20 * time.Millisecond
+	t.Cleanup(func() { agentAIKillGrace = oldGrace })
+
+	// 常驻扫描器已在 TestMain 关闭（agentAIStaleScannerEnabled=false），这里写
+	// 包级 var 不构成竞争；显式设置是为了不受 ambient ALIANG_AI_STALE_RUN 影响。
+	oldThreshold := agentAIStaleRunThreshold
+	agentAIStaleRunThreshold = 5 * time.Minute
+	t.Cleanup(func() { agentAIStaleRunThreshold = oldThreshold })
+
+	m, session, guard, rec := newGuardTestManager(t)
+	// kill() 是判死的唯一入口且同步调 cancel：包一层计数，拿到不依赖宽限期的
+	// 「有没有被判死」信号。
+	oldCancel := guard.cancel
+	cancels := int32(0)
+	guard.cancel = func() { atomic.AddInt32(&cancels, 1); oldCancel() }
+
+	// 远程回合观察期：lastActivityAt/lastProgressAt 回拨 10min（相对 5min 阈值 2 倍
+	// 余量），心跳不经 activity。与 Kills 用例的唯一差别就是 remoteObserving。
+	guard.activity.remoteObserving.Store(true)
+	guard.activity.lastActivityAt.Store(time.Now().Add(-10 * time.Minute).UnixNano())
+	guard.activity.lastProgressAt.Store(time.Now().Add(-10 * time.Minute).UnixNano())
+
+	m.scanStaleRuns()
+
+	// 先睡过压小的宽限期再做全部断言：若 kill 曾被调用，强拆会在此窗口内复位会话
+	// 并投递终态帧，失败信息里能一次看全副作用；同时也保证失败路径上的
+	// t.Cleanup 回写 agentAIKillGrace 不会与已臂起的计时器构成竞争。
+	time.Sleep(100 * time.Millisecond)
+
+	if got := atomic.LoadInt32(&cancels); got != 0 {
+		t.Fatalf("stale scanner killed a remote-observing run (cancel called %d times)", got)
+	}
+	if reason := guard.activity.killReasonOr(""); reason != "" {
+		t.Fatalf("remote-observing run was judged dead, reason=%q", reason)
+	}
+	if got := len(rec.snapshot()); got != 0 {
+		t.Fatalf("remote-observing run was killed (payloads=%d)", got)
+	}
+	m.mu.Lock()
+	stillAttached := m.sessions[session.id].guard == guard
+	stillRunning := m.sessions[session.id].cancel != nil
+	m.mu.Unlock()
+	if !stillAttached || !stillRunning {
+		t.Fatalf("session torn down by stale scanner (guard attached=%t, running=%t)", stillAttached, stillRunning)
+	}
+}
+
 func TestStaleDeathReasonApprovalOverflow(t *testing.T) {
 	a := newAgentAIActivity()
 	a.setAwaitingApproval(true)
