@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -360,6 +361,8 @@ func NewAgentService() *AgentService {
 	}
 	s.tunnel = tunnel.NewManager(s.emitTunnelStatus)
 	s.ai.service = s
+	// 订阅快照构建离读循环(快赢 #5):生产连接上读 journal 不再卡住 WS 读循环。
+	s.ai.enableSnapshotBuildOffLoop()
 	// 网页终端保险箱(Task 5 接线):onLock 在构造期一次性注入(早于任何
 	// 流量,评审指令),Lock/Reset/闲置回收联动 closeAll 活终端;回收循环
 	// 恰在此启动一次(构造期不启,测试零 goroutine)。core 侧副本不刷新
@@ -539,6 +542,33 @@ func (s *AgentService) VibeSessionDetail(sessionID string, limit int, beforeMess
 		return models.AgentVibeSession{}, errors.New("vibe session not found")
 	}
 	session.Transcript = summarizeVibeTranscriptForDisplay(session.Transcript, agentVibeAssistantSummaryRunes)
+	// RUN-01/RUN-09:上一回合因 agent 重启中断时,在最新页末尾补一条系统消息说明
+	// 原因——仪表盘重开只装 journal,且重启窗口里错过了终态帧(2026-12-06 真机:
+	// 没有这条,用户只看到「!」)。翻旧页(before 非空)不注入;同一说明已在尾部
+	// 时不重复。新回合起跑时标记清除(见 addInflightRun)。
+	// RUN-04/09:顶层带「中断说明是否激活 + 链计数」——网页的中断对账据此判定本次
+	// 中断的说明已到位(说明行持久化后,只看转录会被旧说明满足,243 真机)。
+	if marker, ok := InterruptedMarkerFor(sessionID); ok {
+		session.InterruptedActive = true
+		session.InterruptedCount = marker.Count
+		if beforeMessageID == "" {
+			last := models.AgentVibeMessage{}
+			if n := len(session.Transcript); n > 0 {
+				last = session.Transcript[n-1]
+			}
+			if !(strings.EqualFold(last.Role, "system") && last.Content == marker.Reason) {
+				session.Transcript = append(session.Transcript, models.AgentVibeMessage{
+					ID:             "interrupted-" + strconv.FormatInt(marker.At.UnixNano(), 36),
+					Role:           "system",
+					Content:        marker.Reason,
+					Timestamp:      marker.At.UTC().Format(time.RFC3339),
+					InterruptCount: marker.Count,
+				})
+			}
+		}
+	} else if c := InterruptedChainCount(sessionID); c > 0 {
+		session.InterruptedCount = c
+	}
 	return session, nil
 }
 
@@ -1035,12 +1065,11 @@ func (s *AgentService) SyncNowWithUserContext(authHeader string, userKey string)
 	s.mu.Unlock()
 	if authChanged {
 		s.PushSessionRefresh()
-		// OpenViking 托管接线补跑(2026-11-26 默认开翻转):boot 挂点
-		// (agentruntime/server.go)早于 owner 推送凭据,user-agent 首个登录
-		// 周期内 boot ensure 必然空手而归;凭据落地后补一次,「出厂即接线」
-		// 才对从未手动保存过卡片的设备成立。只 Warn 不阻断 sync;幂等
-		// (ensure 注册表对齐,managed 铸 key lazy-mint 铸一次存一次)。
-		go EnsureOpenVikingMatchesConfig()
+		// OpenViking 托管接线补跑(2026-11-26 默认开翻转):boot 挂点早于 owner
+		// 推送凭据,首个登录周期内 boot 首试必然空手而归;凭据落地后唤醒自愈
+		// 循环立即重试(批次 1 spec §5.1:补跑改为唤醒,归零退避)。非阻塞,不
+		// 阻断 sync;幂等。
+		wakeOpenVikingHeal(openVikingWakeExternal)
 	}
 	if !registered || !enabled {
 		logger.Info(fmt.Sprintf("[AGENT-BOOT] sync_now complete remote_connection=skipped reason=not_registered_or_disabled device_id=%s registered=%t enabled=%t", deviceID, registered, enabled))

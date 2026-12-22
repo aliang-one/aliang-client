@@ -112,7 +112,7 @@ func TestReconcileUnifiedIngressBindingRebindsOnSSHIngressSwitch(t *testing.T) {
 // 的语义反转点:mesh 开 + ssh 关时组网在新模型下本就不生效
 // (MeshEffectivelyEnabled 恒 false),旧判据(mesh 开 → 0.0.0.0)下这个
 // 组合会白绑 0.0.0.0 白暴露 HTTP 代理面;新判据把它收回回环。
-func TestReconcileUnifiedIngressBindingNarrowsLoopbackWhenMeshOnSSHOff(t *testing.T) {
+func TestReconcileUnifiedIngressBindingStaysWideWhenMeshOnSSHOff(t *testing.T) {
 	probe := &ingressBindingProbe{}
 	probe.install(t)
 	probe.running = true
@@ -120,10 +120,12 @@ func TestReconcileUnifiedIngressBindingNarrowsLoopbackWhenMeshOnSSHOff(t *testin
 
 	ReconcileUnifiedIngressBinding(meshConfigForBinding(boolPtrForBinding(true)))
 
-	if got := atomic.LoadInt32(&probe.stops); got != 1 {
-		t.Fatalf("mesh 开 + ssh 关应收窄回环并重绑,stop 次数 = %d", got)
+	// DEBT-03:mesh 开即绑 0.0.0.0(对端要拨入),不再因 ssh 关收窄回环。
+	// 地址一致 → 不重绑(stop 0 次),与 NoopWhenAddrMatches 同语义。
+	time.Sleep(50 * time.Millisecond) // 给可能的异步起口留窗口,再断言为零
+	if got := atomic.LoadInt32(&probe.stops); got != 0 {
+		t.Fatalf("mesh 开 + ssh 关不应收窄回环,stop 次数 = %d", got)
 	}
-	probe.waitStarts(t, 1)
 }
 
 // TestReconcileUnifiedIngressBindingNoopWhenAddrMatches 地址一致时绝不抖动:

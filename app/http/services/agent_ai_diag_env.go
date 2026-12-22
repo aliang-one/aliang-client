@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"aliang.one/nursorgate/app/agentcore"
 	"aliang.one/nursorgate/processor/config"
 )
 
@@ -123,6 +124,9 @@ func agentChildProcessEnv() []string {
 	// macOS/Linux：注入登录 shell PATH 快照，让 AI 子进程看到用户终端同款
 	// 工具链（node/npm 等）。Windows 探针恒失败，走上面的注册表合并通道。
 	base = augmentEnvWithLoginShellPath(base)
+	// RUN-03:内核 CLI 子进程树打上 owner=本 agent pid 的环境标记(子孙继承),
+	// 下一进程启动时据此清理上一进程被 SIGKILL 后遗留的孤儿树。
+	base = agentcore.MarkHostedEnv(base)
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {
 		return base

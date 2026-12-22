@@ -635,6 +635,13 @@ func (m *agentAIManager) handleClaudeApprovalHook(ctx context.Context, sessionID
 		// raw 传入边界判定:Claude auto-memory carve-out 需要 transcript_path
 		// 在 slug 编码漂移时精确锁定本会话的 memory 目录。
 		rawDecision, rawMatchedID := hookSvc.evaluateApprovalDecisionForHook(toolName, toolInput, run.projectPath, raw)
+		// MCP 默认门(RUN-07 三内核一致,判定与 agentcore 同源):无显式规则命中
+		// 的 mcp__* 一律 require——此前只有 agentcore 有这道门,切到 Claude 即按
+		// 策略默认放行。放在模式覆盖之前:bypass_all 仍放过、ask_all 照 require。
+		if gated := mcpDefaultGateDecision(rawMatchedID, toolName, rawDecision); gated != rawDecision {
+			logger.Info(fmt.Sprintf("approval-hook: MCP default gate require_approval tool=%s session=%s matched=none (hook)", toolName, sessionID))
+			rawDecision = gated
+		}
 		overridden := applyApprovalModeOverride(run.approvalMode, rawDecision, toolName)
 		if overridden != rawDecision {
 			logger.Info(fmt.Sprintf("approval-hook: MODE-OVERRIDE mode=%s %s→%s tool=%s session=%s (hook)", run.approvalMode, rawDecision, overridden, toolName, sessionID))

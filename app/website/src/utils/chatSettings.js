@@ -177,11 +177,17 @@ export function sessionSourceBadge(session) {
 // claudecode（与 sessionCreatePayload 的缺省一致）。
 // agent-core/agent_core 是 AliangCode 内核的别名拼写（与 chatProvider.js
 // 的判定同源）——漏认会被归成 claudecode，让 AliangCode 会话被误过滤掉。
+// opencode / gemini / pi 是「仅检测上报、不能发起对话」的内核（DEBT-11）：保留
+// 自身 id，让能力矩阵把它判成不可发起并在 composer 灰掉；归成 claudecode 会让
+// 一个 OpenCode 会话被当成 Claude Code 续聊。
 export function normalizeDeviceProvider(provider) {
   const p = typeof provider === 'string' ? provider.trim().toLowerCase() : '';
   if (p === 'claude' || p === 'claudecode') return 'claudecode';
   if (p === 'codex') return 'codex';
   if (p === 'agentcore' || p === 'agent-core' || p === 'agent_core') return 'agentcore';
+  if (p === 'opencode' || p === 'open-code' || p === 'open_code') return 'opencode';
+  if (p === 'gemini' || p === 'gemini-cli' || p === 'gemini_cli' || p === 'gemini cli') return 'gemini';
+  if (p === 'pi') return 'pi';
   return 'claudecode';
 }
 

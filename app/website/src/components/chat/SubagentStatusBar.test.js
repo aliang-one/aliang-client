@@ -26,12 +26,13 @@ function sub(overrides = {}) {
   };
 }
 
-function mount(subagents) {
+function mount(subagents, stopping = false) {
   const el = document.createElement('div');
   const events = [];
   const app = createApp({
     render: () => h(SubagentStatusBar, {
       subagents,
+      stopping,
       onOpen: () => events.push('open'),
     }),
   });
@@ -67,7 +68,25 @@ describe('SubagentStatusBar', () => {
     const m = mount([sub({ phase: 'completed' }), sub({ phase: 'failed' })]);
     const btn = m.el.querySelector('button[data-testid="chat-subagent-entry"]');
     expect(btn.querySelector('.animate-pulse')).toBeNull();
-    expect(m.el.textContent).toContain(t('chat_subagentEntryDone', { n: 2 }));
+    // SUB-16:失败不再算成「已完成」——完成 1、失败 1 分开计。
+    expect(m.el.textContent).toContain(t('chat_subagentEntryDone', { n: 1 }));
+    expect(m.el.textContent).toContain(t('chat_subagentEntryFailed', { n: 1 }));
+    expect(m.el.textContent).not.toContain(t('chat_subagentEntryDone', { n: 2 }));
+  });
+
+  it('SUB-16:中断单独计数,不被算成完成或失败', () => {
+    const m = mount([sub({ phase: 'interrupted' }), sub({ phase: 'completed' })]);
+    expect(m.el.textContent).toContain(t('chat_subagentEntryInterrupted', { n: 1 }));
+    expect(m.el.textContent).toContain(t('chat_subagentEntryDone', { n: 1 }));
+    expect(m.el.textContent).not.toContain(t('chat_subagentEntryFailed', { n: 1 }));
+  });
+
+  it('SUB-16:停止已受理且仍有运行中条目 → 显示「停止中」,无运行中条目则不显示', () => {
+    const stopping = mount([sub({ phase: 'progress' })], true);
+    expect(stopping.el.textContent).toContain(t('chat_subagentEntryStopping'));
+    expect(stopping.el.textContent).not.toContain(t('chat_subagentEntryRunning', { n: 1 }));
+    const settled = mount([sub({ phase: 'interrupted' })], true);
+    expect(settled.el.textContent).not.toContain(t('chat_subagentEntryStopping'));
   });
 
   it('空数组 → 不渲染任何内容（父层挂载守卫的双保险）', () => {

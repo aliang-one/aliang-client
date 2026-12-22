@@ -11,7 +11,7 @@
     <!-- 遮罩：移动全屏态打底，桌面 drawer 点击空白处关闭 -->
     <div
       data-testid="chat-subagent-panel-backdrop"
-      class="fixed inset-0 z-[940] bg-black/50"
+      class="fixed inset-0 z-[940] bg-black/50 md:hidden"
       @click="emit('close')"
     ></div>
 
@@ -70,8 +70,9 @@
               <span v-if="rowDescription(s)" class="block truncate text-xs text-slate-500 dark:text-slate-400">{{ rowDescription(s) }}</span>
             </span>
             <span class="shrink-0 text-right text-[11px] leading-tight text-slate-400 dark:text-slate-500">
-              <span v-if="formatSubagentDuration(s.durationMs)" class="block">{{ formatSubagentDuration(s.durationMs) }}</span>
+              <span v-if="rowElapsed(s)" class="block" :data-testid="`chat-subagent-elapsed-${s.taskId}`">{{ rowElapsed(s) }}</span>
               <span v-if="formatSubagentTokens(s.totalTokens)" class="block">{{ formatSubagentTokens(s.totalTokens) }}</span>
+              <span v-else-if="isRunning(s)" class="block opacity-80">{{ t('chat_subagentTokensUnavailable') }}</span>
             </span>
           </button>
         </div>
@@ -90,7 +91,7 @@
             <span class="material-symbols-outlined text-base leading-none">arrow_back</span>
             {{ t('chat_subagentPanelBack') }}
           </button>
-          <SubagentDetail :subagent="selected" />
+          <SubagentDetail :subagent="selected" :now="now" :controllable="controllable" :control-subagent="controlSubagent" />
         </div>
       </div>
     </section>
@@ -101,21 +102,51 @@
 // 面板（列表+详情壳）。选中真值存本组件 selectedTaskId，详情对象按 taskId
 // 从 props.subagents 派生（computed）——详情重拉整体换数组引用后同 taskId
 // 自动跟住新对象（报告/时间线补齐即显），选中不丢、不重复发 select。
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch, watchEffect } from 'vue';
 import { useI18n } from '../../i18n';
 import {
   subagentPhaseMeta,
   formatSubagentDuration,
   formatSubagentTokens,
+  subagentElapsedMs,
 } from '../../utils/subagentPanel';
 import SubagentDetail from './SubagentDetail.vue';
 
 const props = defineProps({
   open: { type: Boolean, default: false },
   subagents: { type: Array, default: () => [] },
+  // 快赢 #9:子 agent 单停 / 追加指令入口(能力矩阵 + agentcore 会话门控),
+  // 透传给 SubagentDetail。
+  controllable: { type: Boolean, default: false },
+  controlSubagent: { type: Function, default: null },
 });
 const emit = defineEmits(['close', 'select']);
 const { t } = useI18n();
+
+// SUB-15:运行中行显示已用时(终态用内核的 durationMs)。有「运行中且起点可知」
+// 的行才起秒级定时器(OperationPanel 同款 watchEffect + onCleanup);门控不读
+// now,避免每秒重跑 effect 重建定时器。
+const now = ref(Date.now());
+function isRunning(s) {
+  return subagentPhaseMeta(s?.phase).tone === 'running';
+}
+function hasStart(s) {
+  const raw = s?.startedAt;
+  if (typeof raw === 'number') return raw > 0;
+  return Number.isFinite(Date.parse(typeof raw === 'string' ? raw : ''));
+}
+const hasLiveElapsed = computed(() => (props.subagents || []).some(
+  s => s && isRunning(s) && hasStart(s)
+));
+watchEffect(onCleanup => {
+  if (!hasLiveElapsed.value) return;
+  now.value = Date.now();
+  const timer = setInterval(() => { now.value = Date.now(); }, 1000);
+  onCleanup(() => clearInterval(timer));
+});
+function rowElapsed(s) {
+  return formatSubagentDuration(subagentElapsedMs(s, now.value));
+}
 
 const RUNNING_TONE_CLASSES = {
   running: 'text-primary',
@@ -131,6 +162,13 @@ function rowToneClass(s) {
 
 function rowDescription(s) {
   const d = s?.description;
+  // SUB-16:终态行优先显示收口原因(为什么结束比任务描述更可扫),没有原因
+  // 回落任务描述;运行中行仍显示任务描述。
+  const phase = subagentPhaseMeta(s?.phase).tone;
+  if ((phase === 'done' || phase === 'failed' || phase === 'interrupted') &&
+      typeof s?.statusDetail === 'string' && s.statusDetail.trim()) {
+    return s.statusDetail.trim();
+  }
   return typeof d === 'string' && d ? d : '';
 }
 

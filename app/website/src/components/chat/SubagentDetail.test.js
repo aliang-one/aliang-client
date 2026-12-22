@@ -44,9 +44,79 @@ function mount(subagent) {
   return { el, events, app };
 }
 
+// 快赢 #9:带控制入口的挂载(controllable + controlSubagent 下传)。
+function mountControlled(subagent, control, controllable = true) {
+  const el = document.createElement('div');
+  const app = createApp({
+    render: () => h(SubagentDetail, { subagent, controllable, controlSubagent: control, onBack: () => {} }),
+  });
+  app.mount(el);
+  return { el, app };
+}
+
 describe('SubagentDetail', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  // SUB-02:运行中条目带实时文本(≤1s 一帧的尾部)时渲染「正在写」块;终态不渲染。
+  it('运行中带实时文本渲染 live 块;终态与无文本不渲染', () => {
+    const live = mount(entry({ text: '正在调研第一段结论,接下来核对' }));
+    expect(live.el.querySelector('[data-testid="chat-subagent-detail-live"]')?.textContent).toContain('正在调研第一段结论');
+    const done = mount(entry({ phase: 'completed', summary: '结论', text: '残留不应显示' }));
+    expect(done.el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
+    const none = mount(entry());
+    expect(none.el.querySelector('[data-testid="chat-subagent-detail-live"]')).toBeNull();
+  });
+
+  // SUB-19:条目带 turns(详情 API 专供)时渲染可展开的「逐回合内容」,按回合序;
+  // 无 turns 不渲染该区。
+  it('逐回合内容:有 turns 渲染 N 条(含思考过程折叠);无 turns 不渲染', () => {
+    const m = mount(entry({
+      phase: 'completed',
+      summary: '结论',
+      turns: [
+        { turn: 1, text: '第一回合正文', thinking: '先想一下', tokens: 120, ts: '' },
+        { turn: 2, text: '第二回合正文', thinking: '', tokens: 0, ts: '' },
+      ],
+    }));
+    const section = m.el.querySelector('[data-testid="chat-subagent-detail-turns"]');
+    expect(section).not.toBeNull();
+    expect(section.querySelectorAll('[data-testid="chat-subagent-detail-turn"]')).toHaveLength(2);
+    expect(section.textContent).toContain('第一回合正文');
+    expect(section.textContent).toContain('第二回合正文');
+    expect(section.textContent).toContain(t('chat_subagentTurnThinking'));
+    const none = mount(entry({ phase: 'completed', summary: 'x' }));
+    expect(none.el.querySelector('[data-testid="chat-subagent-detail-turns"]')).toBeNull();
+  });
+
+  // 快赢 #9 / SUB-03:运行中且可控制时渲染「停止此任务」与追加指令;终态不渲染。
+  it('子 agent 单停 / 追加指令:运行中渲染并调用 controlSubagent;终态不渲染', async () => {
+    const calls = [];
+    const control = vi.fn(async (taskId, action, content) => {
+      calls.push({ taskId, action, content });
+      return { result: action === 'stop' ? 'stopping' : 'queued', error: '', code: '' };
+    });
+    const running = mountControlled(entry({ phase: 'progress' }), control);
+    expect(running.el.querySelector('[data-testid="chat-subagent-detail-controls"]')).not.toBeNull();
+    running.el.querySelector('[data-testid="chat-subagent-stop"]').click();
+    await nextTick();
+    expect(calls[0]).toEqual({ taskId: 'ta_1', action: 'stop', content: undefined });
+    expect(running.el.querySelector('[data-testid="chat-subagent-control-msg"]')?.textContent).toContain(t('chat_subagentStopping'));
+
+    const input = running.el.querySelector('[data-testid="chat-subagent-steer-input"]');
+    input.value = '先核对再继续';
+    input.dispatchEvent(new Event('input'));
+    await nextTick();
+    running.el.querySelector('[data-testid="chat-subagent-steer-send"]').click();
+    await nextTick();
+    expect(calls[1]).toMatchObject({ taskId: 'ta_1', action: 'steer', content: '先核对再继续' });
+
+    const done = mountControlled(entry({ phase: 'completed', summary: 'x' }), control);
+    expect(done.el.querySelector('[data-testid="chat-subagent-detail-controls"]')).toBeNull();
+    const uncontrollable = mountControlled(entry({ phase: 'progress' }), null, false);
+    expect(uncontrollable.el.querySelector('[data-testid="chat-subagent-detail-controls"]')).toBeNull();
+    running.app.unmount(); done.app.unmount(); uncontrollable.app.unmount();
   });
 
   it('状态头：名称/描述/状态徽标/当前步骤/最近工具/工具次数/耗时/token 字段齐全', () => {

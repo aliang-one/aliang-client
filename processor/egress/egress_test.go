@@ -454,12 +454,11 @@ func assertGoesDirect(t *testing.T, cfg *config.Config) {
 
 // TestPlatformClientDelegateGateVariantsBlockMesh 出口链路门控变体:
 // Enable=false / next_hop 空 / next_hop 不指向任何 peer / peer 未钉扎 /
-// mesh 总开关显式 false / SSH 入口依赖降级——任一不满足即纯 direct。
-// 各变体让被测条件成为唯一关闸条件(SSH 入口显式开的变体注明;依赖降级
-// 变体则显式关 ssh)。
+// mesh 总开关显式 false——任一不满足即纯 direct。各变体让被测条件成为
+// 唯一关闸条件(SSH 入口显式开)。「SSH 入口关」不再是关闸条件(DEBT-03,
+// 2026-12-05),其正面用例见 TestPlatformClientDelegateSSHIngressOffStillRoutesViaMesh。
 func TestPlatformClientDelegateGateVariantsBlockMesh(t *testing.T) {
 	sshIn := func() *config.SSHIngressConfig { return &config.SSHIngressConfig{Enable: boolPtr(true)} }
-	sshOff := func() *config.SSHIngressConfig { return &config.SSHIngressConfig{Enable: boolPtr(false)} }
 	pinnedPeer := func() []config.MeshPeer {
 		return []config.MeshPeer{{DeviceID: "dev-b", LANAddrs: []string{"192.168.1.9:56432"}, HostKey: "SHA256:AAAA"}}
 	}
@@ -505,15 +504,36 @@ func TestPlatformClientDelegateGateVariantsBlockMesh(t *testing.T) {
 			SSHIngress: sshIn(),
 		}})
 	})
-	t.Run("SSH入口依赖降级", func(t *testing.T) {
-		assertGoesDirect(t, &config.Config{Customer: &config.CustomerConfig{
-			Mesh: &config.MeshConfig{
-				Peers:    pinnedPeer(),
-				Fallback: delegateSelfConfig().Customer.Mesh.Fallback,
-			},
-			SSHIngress: sshOff(),
-		}})
+}
+
+// TestPlatformClientDelegateSSHIngressOffStillRoutesViaMesh DEBT-03(2026-12-05):
+// 组网与通用 SSH 入口解耦——只开 mesh、关掉通用 SSH 入口时,出口链路照常
+// 经 B 出网(mesh-exit channel 仍到达假 sshd)。此前的门控把 ssh 关当作
+// 「依赖降级」直接回落 direct,用户为了用组网被迫开着通用入口。
+func TestPlatformClientDelegateSSHIngressOffStillRoutesViaMesh(t *testing.T) {
+	clearProxyEnv(t)
+	keyPEM, identity := testIdentityKeyPEM(t)
+	sshd := startMeshTestSSHD(t, identity.PublicKey(), true)
+	cfg := delegateSelfConfig()
+	cfg.Customer.SSHIngress = &config.SSHIngressConfig{Enable: boolPtr(false)}
+	setGlobalConfigForTest(t, cfg)
+	setPeerSourceForTest(t, func() mesh.Dialer {
+		return newTestExitPeer(t, keyPEM, sshd.Addr(), sshd.HostKeyPinned(), false, nil)
 	})
+
+	client := PlatformClient(5 * time.Second)
+	resp, err := client.Get("http://platform.test/v1/ping")
+	if err != nil {
+		t.Fatalf("get via mesh with ssh ingress off: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("resp = %d/%q, want 200/ok", resp.StatusCode, body)
+	}
+	if got := waitSSHDLastPayload(t, sshd); !bytes.Contains(got, []byte(`"h":"platform.test"`)) {
+		t.Fatalf("payload = %s, want 携带 platform.test", got)
+	}
 }
 
 // TestPlatformClientDelegateFailureErrorChain 委托拨号失败(中继载体注入

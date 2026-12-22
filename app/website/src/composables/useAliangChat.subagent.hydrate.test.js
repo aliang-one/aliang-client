@@ -149,6 +149,54 @@ describe('openDeviceSession 历史装配（详情 subagents → 面板状态，�
   });
 });
 
+describe('reconcileRestoredActiveDraft 子 agent 装配（SUB-05）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    FakeWebSocket.instances.length = 0;
+    globalThis.WebSocket = FakeWebSocket;
+  });
+
+  it('重开的本地草稿(终态):面板状态是瞬态,重开时从详情装配一次,入口条才有得点', async () => {
+    const chat = useAliangChat();
+    const sid = 'sess-local-reopen';
+    const conv = {
+      id: 'c-local',
+      title: '本机发起',
+      provider: 'agentcore',
+      aiSessionId: sid,
+      running: false,
+      messages: [
+        { role: 'user', content: '问', status: 'done', ts: 1, messageId: 'm-u1' },
+        { role: 'assistant', content: '答', status: 'done', ts: 2 },
+      ],
+    };
+    chat.conversations.value.push(conv);
+    chat.activeId.value = conv.id;
+    getAgentSessionDetail.mockResolvedValue(historyDetail(sid));
+    expect(chat.subagentsBySession[sid]).toBeUndefined();
+
+    chat.reconcileRestoredActiveDraft();
+    await flushMicrotasks();
+
+    expect(getAgentSessionDetail).toHaveBeenCalledWith(sid);
+    expect(chat.subagentsBySession[sid]).toHaveLength(1);
+    expect(chat.subagentsBySession[sid][0]).toMatchObject({ taskId: 't1', phase: 'completed' });
+    // 转录对账不走(本地稿已是全量),messages 不被详情覆写。
+    expect(conv.messages.map((m) => m.content)).toEqual(['问', '答']);
+  });
+
+  it('无 aiSessionId 的草稿不发详情请求;设备壳不走本路径', async () => {
+    const chat = useAliangChat();
+    const conv = { id: 'c-nosess', title: '', provider: 'agentcore', messages: [{ role: 'user', content: 'x', status: 'done', ts: 1 }] };
+    chat.conversations.value.push(conv);
+    chat.activeId.value = conv.id;
+    chat.reconcileRestoredActiveDraft();
+    await flushMicrotasks();
+    expect(getAgentSessionDetail).not.toHaveBeenCalled();
+  });
+});
+
 describe('WS 断线重连自愈（重连成功 → 已订阅会话补一次子agent详情刷新）', () => {
   beforeEach(() => {
     vi.clearAllMocks();

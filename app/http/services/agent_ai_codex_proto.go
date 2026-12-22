@@ -1562,6 +1562,13 @@ func (m *agentAIManager) codexAppServerApprovalResult(ctx context.Context, run a
 	if codexSvc != nil {
 		toolName, toolInput := codexPolicyToolHint(method, params, fileChanges)
 		rawDecision, rawMatchedID := codexSvc.evaluateApprovalDecision(toolName, toolInput, run.projectPath)
+		// MCP 默认门(RUN-07 三内核一致,判定同源):Codex app-server 现只对命令
+		// 执行 / 文件改动 / 权限提升请求审批,mcp__* 调用不经本入口上报——本门
+		// 在该内核当前不可达(能力差异,见 RUN-07 记录);协议日后上报即自动生效。
+		if gated := mcpDefaultGateDecision(rawMatchedID, toolName, rawDecision); gated != rawDecision {
+			logger.Info(fmt.Sprintf("approval-hook: MCP default gate require_approval tool=%s session=%s matched=none (codex)", toolName, run.sessionID))
+			rawDecision = gated
+		}
 		overridden := applyApprovalModeOverride(run.approvalMode, rawDecision, toolName)
 		if overridden != rawDecision {
 			logger.Info(fmt.Sprintf("approval-hook: MODE-OVERRIDE mode=%s %s→%s tool=%s session=%s (codex)", run.approvalMode, rawDecision, overridden, toolName, run.sessionID))

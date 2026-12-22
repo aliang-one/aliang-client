@@ -49,6 +49,10 @@ type agentAISubagent struct {
 	DurationMs     int64
 	Summary        string
 	OutputFile     string
+	// Text SUB-02:子 run 实时输出的尾部(只进 progress 帧,finish 时清空——终态
+	// 以 summary/result 承载全文)。agentcore 子 run 的 text_delta 经 mirror 以
+	// ≤1 帧/秒节流写入;claude 子 agent 的文本到 agent 时已是整段,不流式。
+	Text           string
 	StartedAt      time.Time
 	LastProgressAt time.Time
 	EndedAt        time.Time
@@ -302,6 +306,48 @@ func (r *agentAISubagentRegistry) enrichUsage(toolUseID string, totalTokens, dur
 	}
 }
 
+// appendText SUB-02:把子 run 的一段实时输出追加到记录的 Text 尾部(只保留最近
+// capRunes 个 rune——实时预览不需要全文,全文在终态 result/summary)。delta 为空
+// 时只回读当前记录(节流定时器的补发用)。非 active 记录不写。
+func (r *agentAISubagentRegistry) appendText(id, delta string, capRunes int, now time.Time) (agentAISubagent, bool) {
+	if r == nil {
+		return agentAISubagent{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	toolUseID, ok := r.resolveLocked(id)
+	if !ok {
+		return agentAISubagent{}, false
+	}
+	record := r.byToolUseID[toolUseID]
+	if !record.active() {
+		return record, false
+	}
+	if delta != "" {
+		record.Text = tailRunes(record.Text+delta, capRunes)
+		// 文字产出即进度:首回合纯文本(无工具行)的子 run 否则一直停在 started 相。
+		record.Status = "progress"
+		if now.IsZero() {
+			now = time.Now()
+		}
+		record.LastProgressAt = now
+		r.byToolUseID[toolUseID] = record
+	}
+	return record, true
+}
+
+// tailRunes 保留字符串最后 max 个 rune(rune 安全,不断 UTF-8);max<=0 返回空串。
+func tailRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if n := len([]rune(s)); n <= max {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[len(runes)-max:])
+}
+
 func (r *agentAISubagentRegistry) finish(id, phase, summary string, now time.Time) (agentAISubagent, bool) {
 	if r == nil || (phase != "completed" && phase != "failed" && phase != "interrupted") {
 		return agentAISubagent{}, false
@@ -328,6 +374,7 @@ func (r *agentAISubagentRegistry) finish(id, phase, summary string, now time.Tim
 	}
 	record.Status = phase
 	record.EndedAt = now
+	record.Text = "" // SUB-02:实时尾部只属于 progress 帧,终态以 summary/result 承载
 	if summary != "" {
 		record.Summary = truncateForCloud(summary)
 	}
@@ -339,6 +386,13 @@ func (r *agentAISubagentRegistry) finish(id, phase, summary string, now time.Tim
 }
 
 func (r *agentAISubagentRegistry) finalize(now time.Time) []agentAISubagent {
+	return r.finalizeWithDetail(now, "")
+}
+
+// finalizeWithDetail 同 finalize,但给被收尾翻 interrupted 的行补一条可读的
+// status_detail(SUB-16:终态要带简短原因,手机/网页详情行直接显示)。已有
+// status_detail 的行不覆盖(内核自己写了更具体的说明时保留)。
+func (r *agentAISubagentRegistry) finalizeWithDetail(now time.Time, detail string) []agentAISubagent {
 	if r == nil {
 		return nil
 	}
@@ -360,6 +414,9 @@ func (r *agentAISubagentRegistry) finalize(now time.Time) []agentAISubagent {
 			continue
 		}
 		record.Status = "interrupted"
+		if record.StatusDetail == "" && detail != "" {
+			record.StatusDetail = detail
+		}
 		record.EndedAt = now
 		r.byToolUseID[id] = record
 		out = append(out, record)
@@ -597,6 +654,11 @@ func agentAISubagentPayload(sessionID string, record agentAISubagent) map[string
 	if record.OutputFile != "" {
 		payload["output_file"] = record.OutputFile
 	}
+	// SUB-02:实时输出尾部(仅 progress 帧;finish 已清空)。网页详情面板运行中
+	// 显示「正在写」;服务端 structured event 当前剥离未知字段,手机端暂不消费。
+	if record.Text != "" {
+		payload["text"] = record.Text
+	}
 	if !record.StartedAt.IsZero() {
 		payload["started_at"] = record.StartedAt.UTC().Format(time.RFC3339)
 	}
@@ -771,7 +833,8 @@ func synthesizeTerminalSubagent(run agentAIRun, taskID, toolUseID, phase string)
 // records flip), so calling it on paths that may not have subagents at all is
 // free.
 func finalizeRunSubagents(run agentAIRun, writeJSON agentTerminalWriter) {
-	for _, record := range run.subagents.finalize(time.Now()) {
+	detail := subagentInterruptStatusDetail(run)
+	for _, record := range run.subagents.finalizeWithDetail(time.Now(), detail) {
 		run.activity.endSubagent()
 		_ = writeJSON(agentAISubagentPayload(run.sessionID, record))
 	}
@@ -781,6 +844,27 @@ func finalizeRunSubagents(run agentAIRun, writeJSON agentTerminalWriter) {
 	for _, record := range run.subagents.drainUnsentTerminals() {
 		_ = writeJSON(agentAISubagentPayload(run.sessionID, record))
 	}
+}
+
+// subagentInterruptStatusDetail 把回合的死因翻成子 agent 行的可读原因
+// (SUB-16)。词表与 agentAIRunStoppedStatus 同源;没有 kill reason 说明是回合
+// 自然结束(或 done/error 先到)——还活着的子 agent 按「回合已结束」收口。
+func subagentInterruptStatusDetail(run agentAIRun) string {
+	switch run.activity.killReasonOr("") {
+	case "user_stop":
+		return "Stopped by user"
+	case "idle_timeout":
+		return fmt.Sprintf("Stopped: no output for %s", agentAIIdleWindow)
+	case "no_progress":
+		return fmt.Sprintf("Stopped: no meaningful progress for %s", agentAINoProgressWindow)
+	case "tool_wait_timeout":
+		return "Stopped: tool wait timed out"
+	case "subagent_wait_timeout":
+		return "Stopped: subagent wait timed out"
+	case "hard_ceiling":
+		return "Stopped: engine-active time limit"
+	}
+	return "Turn ended"
 }
 
 // subagentTailSummary extracts a display summary from the tail of a subagent

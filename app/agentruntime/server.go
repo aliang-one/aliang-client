@@ -34,11 +34,25 @@ func RunForeground(ctx context.Context) error {
 	defer lockFile.Close()
 
 	logger.Info("[AGENT-BOOT] foreground_runtime starting")
+	// RUN-03:启动第一件事——清掉上一进程被 SIGKILL 后遗留的托管进程树
+	// (工具 shell / 内核 CLI 孤儿还会继续改文件)。必须在起新回合之前,保证
+	// 「恢复可用后旧回合托管进程已停止」;systemd 托管时通常已由 cgroup 收走。
+	if n := services.ReapOrphanedHostedTrees(); n > 0 {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] reaped_orphaned_hosted_trees count=%d", n))
+	}
 	if err := StartLocalServer(); err != nil {
 		return err
 	}
 	<-ctx.Done()
 	logger.Info("[AGENT-BOOT] foreground_runtime stopping")
+	// RUN-01:退出前收尾在途回合,写终态并上报——否则服务端侧的 run 停在
+	// running,要等 stale 超时才被扫。killOnce 保证每回合只结算一次;
+	// 留 2s 窗口让终态帧经 WS 发出(StopLocalServer 会关掉本地 server,
+	// 但 WS 在 agent 进程内,此处先发再关)。
+	if n := services.GetSharedAgentService().ShutdownInflightRuns("agent_shutdown"); n > 0 {
+		logger.Info(fmt.Sprintf("[AGENT-BOOT] foreground_runtime finalized_inflight_runs count=%d", n))
+		time.Sleep(2 * time.Second)
+	}
 	return StopLocalServer()
 }
 
@@ -98,11 +112,10 @@ func StartLocalServer() error {
 	// 注册且 command 最新;关=确保注销)。只 Warn 不阻断启动;应用细节见
 	// services.EnsurePeerMCPMatchesConfig。
 	services.EnsurePeerMCPMatchesConfig()
-	// OpenViking 跨设备记忆面自愈(spec Phase2 §7.2):按 customer.openviking
-	// 对齐注册表+claude.json+codex 托管块。默认开(2026-11-26 产品拍板;
-	// 显式 false=清理对齐);managed 凭据端点未就绪时按增强层失败语义跳过
-	// 本 boot。只 Warn 不阻断启动。
-	services.EnsureOpenVikingMatchesConfig()
+	// OpenViking 跨设备记忆面自愈(批次 1 spec §5.1):独立退避循环,首试即做,
+	// 失败按 30s→10m 退避重试,登录/apply/purge/capture 401 唤醒立即重试。此前
+	// 是 boot 单次 ensure——失败一次即长期空转。循环体自带 recover,不阻断启动。
+	services.StartOpenVikingHeal()
 	// OpenViking 心跳拨测(spec Phase2 §7.5):每 10 分钟轻探 /health,连续
 	// 3 次失败置「不可达」状态(仪表盘卡消费)。进程级一次;不做自动关停。
 	services.StartOpenVikingProbe()
@@ -279,13 +292,16 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agent/fs/mkdir", agentHandler.HandleWebTerminalFSMkdir)
 	mux.HandleFunc("POST /api/agent/fs/rename", agentHandler.HandleWebTerminalFSRename)
 	mux.HandleFunc("POST /api/agent/fs/delete", agentHandler.HandleWebTerminalFSDelete)
-	// OpenViking 跨设备记忆面读点/apply(spec Phase2 §7.5/§7.7):状态/拨测/对齐
-	// 真身住本 runtime(boot 处 StartOpenVikingProbe/EnsureOpenVikingMatchesConfig
-	// 在此),core routes.go 侧同名注册只做 proxyIfNeeded 透传(handler 注释自证)。
-	// 0829febd 落地时漏了本侧注册=404 透传(双注册教训,2026-10-21 同族),parity
-	// 护栏 2026-11-21 坐实补齐。
+	// OpenViking 跨设备记忆面读点/apply/spec §6.3 云端 purge(spec Phase2
+	// §7.5/§7.7):状态/拨测/对齐真身住本 runtime(boot 处 StartOpenVikingProbe/
+	// StartOpenVikingHeal 在此),core routes.go
+	// 侧同名注册只做 proxyIfNeeded 透传(handler 注释自证)。0829febd 落地时漏
+	// 了本侧注册=404 透传(双注册教训,2026-10-21 同族),parity 护栏
+	// 2026-11-21 坐实补齐;purge 端点落地即带本侧注册(2026-11-27 评审 Critical,
+	// purge handler 亦走 proxyIfNeeded,缺本侧注册=core 代理 404)。
 	mux.HandleFunc("/api/agent/openviking/status", agentHandler.HandleOpenVikingStatus)
 	mux.HandleFunc("/api/agent/openviking/apply", agentHandler.HandleOpenVikingApply)
+	mux.HandleFunc("/api/agent/openviking/purge", agentHandler.HandleOpenVikingPurge)
 	// 聊天图片链路（spec §3.4）：上传+取图,双注册另一处 routes.go。
 	mux.HandleFunc("/api/agent/ai/attachment/upload", agentHandler.HandleAttachmentUpload)
 	mux.HandleFunc("/api/agent/ai/attachment", agentHandler.HandleAttachmentGet)
@@ -316,6 +332,9 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/agent/memory/{id}", agentMemoryHandler.HandleMemoryPut)
 	mux.HandleFunc("DELETE /api/agent/memory/{id}", agentMemoryHandler.HandleMemoryDelete)
 	mux.HandleFunc("GET /api/agent/memory/projects", agentMemoryHandler.HandleMemoryProjects)
+	// 记忆总开关 apply(OpenViking 批次 1 spec §5.3(b)):真身在本 runtime(capture
+	// 在此读总闸),挂 AgentHandler;core routes.go 侧同名注册只做 proxy 透传。
+	mux.HandleFunc("POST /api/agent/memory/apply", agentHandler.HandleAgentMemoryApply)
 	// 仪表盘数据面端点：核心进程会把这两个请求代理到本 runtime，缺注册会让
 	// 仪表盘 Agent 页的「远程终端」列表和「进行中」徽章永远拿不到数据
 	// （2026-10-21 liang-dev 实测 404 透传）。

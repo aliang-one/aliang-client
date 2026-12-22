@@ -71,6 +71,12 @@ type agentAIManager struct {
 	backgroundShells *agentBackgroundShellRegistry
 	// scanOnce 保证 stale 扫描器每个 manager 只启动一条。
 	scanOnce sync.Once
+	// snapshotBuildOffLoop / snapshotJobs:订阅快照构建的离读循环队列(快赢 #5,
+	// 见 buildAndSubscribeSnapshot)。默认关闭——测试与直构路径同步建;生产接线
+	// 处 enableSnapshotBuildOffLoop 一次性开启。构造期写、运行期只读。
+	snapshotBuildOffLoop bool
+	snapshotJobs         chan agentAISnapshotJob
+	snapshotWorkerOnce   sync.Once
 }
 
 // activeVibeSessionsSnapshot 只返回活跃(运行中)会话——RuntimeSessions API 的
@@ -305,6 +311,9 @@ type agentAIMessage struct {
 	MessageID string
 	Content   string
 	CreatedAt time.Time
+	// InterruptCount RUN-09:持久化的中断说明行(role=system)携带的链计数;
+	// 非说明行为 0。
+	InterruptCount int
 	// Seq 是 journal 写侧分配的会话级单调序号（2026-11-10 聊天记录身份化）。
 	// 读侧原样透传到快照/详情 wire，供前端确定性排序与幂等合并；0 = 无该
 	// 字段（内存新消息、旧文件），调用方按既有数组序回落。

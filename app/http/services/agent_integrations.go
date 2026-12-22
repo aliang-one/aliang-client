@@ -120,8 +120,21 @@ func collectAgentIntegrations(home string) AgentIntegrationsReport {
 		if ov.ProbeFails >= openVikingProbeFailMax {
 			report.Notes = append(report.Notes, fmt.Sprintf("OpenViking 不可达：拨测连续 %d 次失败（不自动关停）。", ov.ProbeFails))
 		}
-		if ov.ByoDetected {
-			report.Notes = append(report.Notes, "检测到用户自有 OpenViking 配置，平台未接管；可在「接入模式」手工切换。")
+		// 批次 1 spec §5.10 三条:默认开但未接线时此前该节照常输出、却没有任何
+		// Note;BYO 提示改为指向卡片的接管出口;记忆总闸关闭时写明已暂停。
+		st := openVikingBuildStatus(home)
+		switch {
+		case st.ByoSurface != "":
+			report.Notes = append(report.Notes, "检测到自带 OpenViking 配置，平台未接管；可在 OpenViking 卡接管。")
+		case st.Enabled && (st.WiringState == openVikingWiringFailed || st.WiringState == openVikingWiringIdle):
+			reason := st.LastError
+			if reason == "" {
+				reason = "尚未完成接线"
+			}
+			report.Notes = append(report.Notes, "OpenViking 未接线："+reason)
+		}
+		if st.CapturePausedByMemory {
+			report.Notes = append(report.Notes, "OpenViking 已暂停：记忆总开关关闭。")
 		}
 	}
 	return report
@@ -131,7 +144,7 @@ func collectAgentIntegrations(home string) AgentIntegrationsReport {
 // 检测时返回 nil(报告中省略该节)。
 func openVikingIntegrationsView() *AgentIntegrationOpenViking {
 	cfg := config.GetGlobalConfig()
-	byo := openVikingByoDetected.Load()
+	byo := openVikingRecordLoad().byoSurface != ""
 	registered := false
 	for name, e := range aliangMCPEnabledEntries(mcpRegistryHome()) {
 		if name == openVikingManagedServerName && e.enabled() {

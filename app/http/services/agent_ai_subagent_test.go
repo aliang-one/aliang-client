@@ -288,6 +288,55 @@ func TestFinalizeRunSubagentsEmitsInterrupted(t *testing.T) {
 	}
 }
 
+// SUB-16:被收尾翻 interrupted 的子 agent 行要带可读原因——用户停 / 看门狗 /
+// 自然结束各有文案;内核已写的 status_detail 不被覆盖。
+func TestFinalizeRunSubagentsCarriesStatusDetail(t *testing.T) {
+	mkRun := func(kill string) agentAIRun {
+		run := agentAIRun{sessionID: "s1", messageID: "m1", activity: newAgentAIActivity(), subagents: newAgentAISubagentRegistry()}
+		if kill != "" {
+			run.activity.setKillReason(kill)
+		}
+		return run
+	}
+	collect := func(run agentAIRun) map[string]interface{} {
+		if _, ok := run.subagents.start("task-a", "tool-a", "msg-1", "A", "general", 1, "local_agent", false, time.Now()); !ok {
+			t.Fatal("start failed")
+		}
+		var got map[string]interface{}
+		finalizeRunSubagents(run, func(v interface{}) error {
+			if p, ok := v.(map[string]interface{}); ok {
+				got = p
+			}
+			return nil
+		})
+		return got
+	}
+	if got := collect(mkRun("user_stop")); got["status_detail"] != "Stopped by user" {
+		t.Fatalf("user_stop status_detail = %v, want Stopped by user", got["status_detail"])
+	}
+	wantNoProgress := fmt.Sprintf("Stopped: no meaningful progress for %s", agentAINoProgressWindow)
+	if got := collect(mkRun("no_progress")); got["status_detail"] != wantNoProgress {
+		t.Fatalf("no_progress status_detail = %v, want %q", got["status_detail"], wantNoProgress)
+	}
+	if got := collect(mkRun("")); got["status_detail"] != "Turn ended" {
+		t.Fatalf("natural status_detail = %v, want Turn ended", got["status_detail"])
+	}
+	// 内核已写的更具体说明保留,不被收尾文案覆盖。
+	run := mkRun("user_stop")
+	run.subagents.start("task-b", "tool-b", "msg-1", "B", "general", 1, "local_agent", false, time.Now())
+	run.subagents.progress("task-b", time.Now(), agentAISubagentProgress{StatusDetail: "kernel: context exhausted"})
+	var detail interface{}
+	finalizeRunSubagents(run, func(v interface{}) error {
+		if p, ok := v.(map[string]interface{}); ok && p["task_id"] == "task-b" {
+			detail = p["status_detail"]
+		}
+		return nil
+	})
+	if detail != "kernel: context exhausted" {
+		t.Fatalf("existing status_detail = %v, want kernel text preserved", detail)
+	}
+}
+
 func TestAgentAISubagentRegistryQueuedLifecycle(t *testing.T) {
 	// 审计修复（2026-11-10 ③）：并发闸排队态三段生命周期——startQueued 登记
 	// queued（非 active，不污染 watchdog/finalize 活跃口径）→ beginQueued 翻

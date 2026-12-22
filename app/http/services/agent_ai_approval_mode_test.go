@@ -96,6 +96,31 @@ func TestWriteFamilyAgentAITool(t *testing.T) {
 	}
 }
 
+// mcpDefaultGateDecision 三内核共用判定钉死:无显式规则命中的 mcp__* 一律 require,
+// 显式规则(含放行)优先,非 mcp 工具不受影响。
+func TestMCPDefaultGateDecision(t *testing.T) {
+	cases := []struct {
+		name     string
+		matched  string
+		tool     string
+		in, want policyDecision
+	}{
+		{"无规则_mcp_autoApprove→require", "", "mcp__srv__tool", decisionAutoApprove, decisionRequireApproval},
+		{"无规则_mcp_require原样", "", "mcp__srv__tool", decisionRequireApproval, decisionRequireApproval},
+		{"无规则_mcp_autoDeny护栏", "", "mcp__srv__tool", decisionAutoDeny, decisionRequireApproval},
+		{"显式规则放行优先", "mcp-explicit-allow", "mcp__srv__tool", decisionAutoApprove, decisionAutoApprove},
+		{"非mcp工具不受影响", "", "Bash", decisionAutoApprove, decisionAutoApprove},
+		{"mcp前缀但大小写不同不误判", "", "MCP__srv__tool", decisionAutoApprove, decisionAutoApprove},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mcpDefaultGateDecision(tc.matched, tc.tool, tc.in); got != tc.want {
+				t.Fatalf("gate(%q,%q,%v) = %v, want %v", tc.matched, tc.tool, tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestApprovalModeSkipsSessionMemory(t *testing.T) {
 	if approvalModeSkipsSessionMemory("") {
 		t.Fatal("默认模式不应跳过会话记忆")

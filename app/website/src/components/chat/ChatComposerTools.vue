@@ -89,13 +89,16 @@
         type="button"
         data-testid="chat-composer-effort"
         class="flex min-h-[28px] items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 font-semibold text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-        :disabled="settingsDisabled"
+        :disabled="settingsDisabled || !effortCap.supported"
+        :title="effortCap.supported ? undefined : effortCap.reason"
+        :data-cap-unsupported="effortCap.supported ? undefined : 'true'"
         :aria-expanded="openPanel === 'effort' ? 'true' : 'false'"
         :aria-label="t('chat_settingsEffort')"
         @click="togglePanel('effort')"
       >
         <span class="material-symbols-outlined text-sm leading-none">speed</span>
         <span>{{ effortLabel }}</span>
+        <span v-if="!effortCap.supported" class="text-[10px] font-normal opacity-70">· {{ t('chat_capUnsupported') }}</span>
         <span class="material-symbols-outlined text-xs leading-none">expand_more</span>
       </button>
       <div
@@ -129,6 +132,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from '../../i18n';
 import { isComposingEvent } from '../../composables/useAliangChat';
+import { useProviderCapabilities } from '../../composables/useProviderCapabilities';
 import {
   AGENTCORE_MODEL_OPTIONS,
   APPROVAL_MODES,
@@ -159,6 +163,8 @@ function togglePanel(name) {
 }
 
 const approvalMode = computed(() => normalizeApprovalMode(props.conversation?.approvalMode));
+// RUN-08:推理力度按内核能力矩阵判定;不支持时 chip 禁用、title 给原因。
+const effortCap = computed(() => useProviderCapabilities().capability(props.conversation?.provider, 'effort'));
 const bypassActive = computed(() => approvalMode.value === 'bypass_all');
 
 const modeLabel = computed(() => {

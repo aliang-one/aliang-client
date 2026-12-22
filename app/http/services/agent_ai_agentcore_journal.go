@@ -658,6 +658,34 @@ func (j *agentCoreJournal) appendMsg(sessionID, role, messageID, text, ts string
 	j.markWrittenLocked(key)
 }
 
+// appendInterruptedNote RUN-09:把回合中断说明作为 role=system 的 msg 行落 journal
+// (message_id 固定 interrupted- 前缀,带链计数)。续跑后重开,详情/快照读回这行,
+// 「上一回合中断」的记录不随本地视图替换而丢失;展示读侧只放行这一种 system 行,
+// 模型上下文读侧不喂。message_id 由计数与时刻确定,重放(重复上报)天然去重。
+func (j *agentCoreJournal) appendInterruptedNote(sessionID, messageID, text, ts string, count int) {
+	if j == nil || j.dir == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(messageID) == "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	key := sessionID + "\x00system\x00" + messageID
+	if _, dup := j.written[key]; dup {
+		return
+	}
+	row := map[string]interface{}{
+		"kind":            "msg",
+		"role":            "system",
+		"message_id":      messageID,
+		"text":            text,
+		"ts":              ts,
+		"interrupt_count": count,
+	}
+	if !j.appendLineLocked(sessionID, row) {
+		return
+	}
+	j.markWrittenLocked(key)
+}
+
 // markWrittenLocked 记「该消息已落盘」并维护 FIFO 淘汰队列；调用方必须持有
 // j.mu（appendMsg 在持锁路径上调用）。
 func (j *agentCoreJournal) markWrittenLocked(key string) {
@@ -800,13 +828,17 @@ func (j *agentCoreJournal) appendTool(sessionID, tool, summary string, isError b
 // 自带回合 messageID 消歧。task=派发任务文本截断（调用方 rune 安全截断）——
 // 崩溃后主 LLM 仍知道当时在做什么（中断注入 feat/subagent-interrupted-injection）；
 // 旧行无此键，读侧容忍缺失。守卫与 appendTool 同款；写失败 Warn 吞掉。
-func (j *agentCoreJournal) appendSubagentStart(sessionID, taskID, name, description, task string) {
+// appendSubagentStart 落子 run 的 start 行。messageID 是派发它的父回合
+// assistant message id（SUB-05）：task_id 里虽然嵌着它，但客户端 id 可含
+// 「-」、桥名也可含「-」，读侧拆不可靠；显式落键，详情聚合才能把「同一次派发
+// 属于哪个父回合」原样给网页 / 手机。空值不落键（旧形状不变）。
+func (j *agentCoreJournal) appendSubagentStart(sessionID, taskID, name, description, task, messageID string) {
 	if j == nil || j.dir == "" || strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.appendLineLocked(sessionID, map[string]interface{}{
+	row := map[string]interface{}{
 		"kind":        "subagent",
 		"event":       "start",
 		"task_id":     taskID,
@@ -814,7 +846,11 @@ func (j *agentCoreJournal) appendSubagentStart(sessionID, taskID, name, descript
 		"description": description,
 		"task":        task,
 		"ts":          time.Now().UTC().Format(time.RFC3339),
-	})
+	}
+	if messageID = strings.TrimSpace(messageID); messageID != "" {
+		row["message_id"] = messageID
+	}
+	j.appendLineLocked(sessionID, row)
 }
 
 // agentCoreSubagentInterrupted 是一条未终态子 agent 的对账摘要（中断注入用）。
@@ -1288,6 +1324,26 @@ func (j *agentCoreJournal) seqBaselineLocked(sessionID string) int64 {
 		count++
 	}
 	return count
+}
+
+// journalRowPositiveInt 读行内正整数键（JSON 数字反序列化为 float64）；缺失/非
+// 正数视为无。
+func journalRowPositiveInt(raw interface{}) (int64, bool) {
+	switch v := raw.(type) {
+	case float64:
+		if v > 0 {
+			return int64(v), true
+		}
+	case int64:
+		if v > 0 {
+			return v, true
+		}
+	case int:
+		if v > 0 {
+			return int64(v), true
+		}
+	}
+	return 0, false
 }
 
 // journalRowSeq 读行内 seq（JSON 数字反序列化为 float64）；缺失/非正数视为无 seq。

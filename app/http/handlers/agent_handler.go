@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -883,6 +884,25 @@ func (h *AgentHandler) HandleAgentIntegrations(w http.ResponseWriter, r *http.Re
 	common.Success(w, h.service.AgentIntegrations())
 }
 
+// HandleAgentCapabilities RUN-08:内核 × 操作的能力矩阵(网页 / 手机同一份)。内核
+// 语义是代码常量,外部 CLI 可用性看 PATH——本进程即可回答,不走数据面代理。
+func (h *AgentHandler) HandleAgentCapabilities(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		common.Error(w, http.StatusMethodNotAllowed, "Method not allowed", nil)
+		return
+	}
+	if provider := strings.TrimSpace(r.URL.Query().Get("provider")); provider != "" {
+		pc, ok := h.service.AgentProviderCapabilities(provider)
+		if !ok {
+			common.Error(w, common.CodeBadRequest, "unsupported AI provider", map[string]interface{}{"provider": provider})
+			return
+		}
+		common.Success(w, pc)
+		return
+	}
+	common.Success(w, h.service.AgentCapabilities())
+}
+
 // HandleVibeSessions returns local AI coding sessions as summaries. When this
 // process is not the user-agent runtime and the runtime is unreachable, an
 // empty list is returned so the page can show an empty state instead of an error.
@@ -1062,8 +1082,11 @@ func (h *AgentHandler) HandleOpenVikingStatus(w http.ResponseWriter, r *http.Req
 	common.Success(w, h.service.OpenVikingStatus())
 }
 
-// HandleOpenVikingApply POST 显式 apply(spec §6 双通道):开关切换后即对齐
-// 三处,不必等下个 boot。失败原因原样透出(spec 诚实回显)。
+// HandleOpenVikingApply POST 显式 apply(批次 1 spec §5.3):开关切换后即对齐三处,
+// 不必等下个 boot。请求体可选:带 openviking 段=载荷即真相(同步进 runtime 内存
+// 后接线),带 take_over=跳过 BYO 判定;不带=读 runtime 内存配置(混版兼容)。
+// 载荷非法 400;接线结果 failed 500 + 原因(状态已记录,前端刷新照常渲染);
+// partial / byo 仍 200,卡片琥珀呈现。
 func (h *AgentHandler) HandleOpenVikingApply(w http.ResponseWriter, r *http.Request) {
 	if h.proxyIfNeeded(w, r) {
 		return
@@ -1072,11 +1095,73 @@ func (h *AgentHandler) HandleOpenVikingApply(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := h.service.ApplyOpenVikingNow(); err != nil {
+	body, err := io.ReadAll(io.LimitReader(r.Body, services.OpenVikingApplyMaxBytes))
+	if err != nil {
+		common.ErrorBadRequest(w, "Invalid request body", nil)
+		return
+	}
+	status, err := h.service.ApplyOpenVikingNow(body)
+	if err != nil {
+		var ae *services.OpenVikingApplyError
+		if errors.As(err, &ae) && ae.Status == http.StatusBadRequest {
+			common.ErrorBadRequest(w, ae.Text, nil)
+			return
+		}
 		common.Error(w, http.StatusInternalServerError, err.Error(), nil)
 		return
 	}
-	common.Success(w, h.service.OpenVikingStatus())
+	common.Success(w, status)
+}
+
+// HandleAgentMemoryApply POST /api/agent/memory/apply(批次 1 spec §5.3(b)):把
+// 「记忆」总开关同步进 runtime 内存。必须挂在 AgentHandler 上经 proxyIfNeeded
+// 转发到 runtime,不挂无状态的 AgentMemoryHandler——它没有代理面,core 侧会
+// 直接本地应答,只改 core 进程的内存,而 capture 在 runtime。
+func (h *AgentHandler) HandleAgentMemoryApply(w http.ResponseWriter, r *http.Request) {
+	if h.proxyIfNeeded(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, agentCoreMemoryRequestMaxBytes)
+	var body struct {
+		MemoryEnabled *bool `json:"memory_enabled"`
+	}
+	if err := common.DecodeRequest(r, &body); err != nil {
+		common.ErrorBadRequest(w, "Invalid request body", nil)
+		return
+	}
+	common.Success(w, map[string]interface{}{
+		"memory_enabled_effective": h.service.ApplyAgentMemoryEnabled(body.MemoryEnabled),
+	})
+}
+
+// HandleOpenVikingPurge POST 云端记忆全量删除(spec 2026-11-27 §6.3):
+// BYO 激活态 400(服务层闸),云端状态码透传,超时本地合成 504。
+func (h *AgentHandler) HandleOpenVikingPurge(w http.ResponseWriter, r *http.Request) {
+	if h.proxyIfNeeded(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := h.service.OpenVikingPurge(); err != nil {
+		var pe *services.OpenVikingPurgeStatusError
+		if errors.As(err, &pe) {
+			// 必须用 SendError 直写状态码(common.SendError 带 deprecated 标注,
+			// 此处刻意用之:直写 pe.Status 是本契约的全部意义):common.Error
+			// 会把 code 走 ErrorCodeToHTTPStatus 映射(common/errors.go:61),
+			// 400/502/504 全落 default→500,破坏 spec §7 透传契约。
+			common.SendError(w, pe.Text, pe.Status, nil)
+			return
+		}
+		common.Error(w, http.StatusInternalServerError, err.Error(), nil)
+		return
+	}
+	common.Success(w, map[string]interface{}{"purged": true})
 }
 
 // HandleFileAccess GET 读取「文件访问授权」状态快照。

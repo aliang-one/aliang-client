@@ -80,6 +80,7 @@
               @save="emitSave"
             />
             <OpenVikingSettings
+              ref="openVikingCard"
               :config="config"
               :loading="loading"
               :saving="saving"
@@ -112,6 +113,7 @@
               :error="error"
               :success-message="successMessage"
               @save="emitSave"
+              @applied="onMemoryApplied"
             />
             <CustomEnvSettings
               :config="config"
@@ -219,6 +221,15 @@ export default {
   methods: {
     emitSave(payload) {
       this.$emit('save', payload);
+    },
+    // 跨卡刷新(OpenViking 批次 1 spec §5.6):「记忆」卡的开关 apply 成功后刷新
+    // OpenViking 卡的状态——「已暂停」徽标取自 OpenViking status 里的记忆总闸
+    // 现值,不刷新的话卡片要等到下一次保存或重进页面才翻。不做轮询。
+    onMemoryApplied() {
+      const card = this.$refs.openVikingCard;
+      if (card && typeof card.loadStatus === 'function') {
+        card.loadStatus();
+      }
     }
   }
 };

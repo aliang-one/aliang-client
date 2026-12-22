@@ -80,16 +80,16 @@ func (m *agentAIManager) runUserMessage(session *agentAISession, runID, messageI
 		prompt = content
 	}
 	run := agentAIRun{
-		sessionID:               session.id,
-		runID:                   runID,
-		messageID:               messageID,
-		runSeq:                  session.runSeq,
-		mode:                    session.mode,
-		projectPath:             session.projectPath,
-		provider:                provider,
-		model:                   session.model,
-		effort:                  session.effort,
-		approvalMode:            session.approvalMode,
+		sessionID:    session.id,
+		runID:        runID,
+		messageID:    messageID,
+		runSeq:       session.runSeq,
+		mode:         session.mode,
+		projectPath:  session.projectPath,
+		provider:     provider,
+		model:        session.model,
+		effort:       session.effort,
+		approvalMode: session.approvalMode,
 		// [1m] 后缀自动推导:手机没显式给窗口时,模型自带 1M 窗口就是上限
 		// (否则内核 200k 兜底,1M 模型 150k 就开始压缩)。显式滑杆恒优先。
 		contextWindow:           agentCoreContextWindowFor(session.model, session.contextWindow),
@@ -155,13 +155,12 @@ func (m *agentAIManager) runUserMessage(session *agentAISession, runID, messageI
 		return nil
 	}
 
-	// Best-effort sync of the device approval policy before the run starts, so a
-	// just-changed policy (or a fresh process with only the built-in default)
-	// picks up the current rules. Never blocks beyond a short timeout or errors
-	// the turn; failures keep the cached/built-in policy.
-	if svc := m.approvalService(); svc != nil {
-		svc.ensurePolicyBeforeRun(ctx, session.projectPath)
-	}
+	// Best-effort sync of the device approval policy for the run (快赢 #4 /
+	// SYNC-07):此前在读循环里同步等 ≤3s,期间连点停止都要排队。改后台刷新:
+	// 回合用缓存/内置策略立即起跑,刷新落地后对本回合后续审批即时生效(审批钩子
+	// 每次决策都读当前生效策略)。失效/降级语义不变:每路径节流、拉取失败保留
+	// 缓存、内置兜底。
+	m.kickPolicySyncBeforeRun(ctx, session.projectPath)
 	run.guard = m.attachRunGuard(run, emitter.emit)
 	m.startAIWatchdog(ctx, activity, cancel)
 	m.mu.Lock()

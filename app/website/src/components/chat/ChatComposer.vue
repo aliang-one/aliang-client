@@ -23,6 +23,16 @@
     >
       {{ t('chat_approvalBlockHint') }}
     </div>
+    <!-- 内核整体不可发起（DEBT-11）：矩阵把该内核判成 available=false（OpenCode /
+         Gemini / Pi 仅检测上报，装了 CLI 也不能远程发起）→ 输入与发送键同源禁用，
+         原因常驻；停止键不受拦（运行中的自救出口）。矩阵缺席按可用，不锁 UI。 -->
+    <div
+      v-if="providerBlock"
+      data-testid="chat-provider-block-hint"
+      :class="HINT_BAR_CLASS"
+    >
+      {{ providerBlock }}
+    </div>
     <!-- 撤回编辑态 banner（Task 13）：截断警告 + 取消出口；编辑态下发送键位
          换「确认重发」（label 由 useAliangChat.sendButtonLabel 单源切换），点击
          经 recall-confirm 走 sendRecall；禁用语义与发送键同源（sendDisabled——
@@ -95,9 +105,10 @@
             type="button"
             data-testid="chat-attach-button"
             :aria-label="t('chat_attachAdd')"
-            :title="t('chat_attachAdd')"
-            :disabled="disabled"
-            class="mb-0.5 flex h-10 shrink-0 items-center justify-center rounded-xl px-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-primary md:h-9 dark:hover:bg-slate-700"
+            :title="imageCap.supported ? t('chat_attachAdd') : imageCap.reason"
+            :disabled="disabled || !imageCap.supported"
+            :data-cap-unsupported="imageCap.supported ? undefined : 'true'"
+            class="mb-0.5 flex h-10 shrink-0 items-center justify-center rounded-xl px-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 md:h-9 dark:hover:bg-slate-700"
             @click="fileInputEl && fileInputEl.click()"
           >
             <span class="material-symbols-outlined text-[18px] leading-none">attach_file</span>
@@ -117,7 +128,7 @@
             v-model="inputModel"
             rows="1"
             :placeholder="placeholder"
-            :disabled="disabled"
+            :disabled="inputDisabled"
             class="chat-composer-field min-h-[36px] min-w-0 w-full flex-1 resize-none bg-transparent px-2 py-2 text-sm text-slate-700 outline-none placeholder:text-slate-400 dark:text-slate-100 dark:placeholder:text-slate-500"
             @input="onInput"
             @keydown="onInputKeydown"
@@ -146,8 +157,9 @@
           <button
             v-else
             type="button"
+            data-testid="chat-send-button"
             class="mb-0.5 h-10 shrink-0 rounded-xl bg-primary px-3.5 text-sm font-semibold text-white transition hover:bg-primary/90 md:h-9 md:px-4"
-            :disabled="disabled"
+            :disabled="inputDisabled"
             @click="onSendAction"
           >{{ label }}</button>
         </div>
@@ -162,6 +174,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { useI18n } from '../../i18n';import { isComposingEvent } from '../../composables/useAliangChat';
+import { useProviderCapabilities } from '../../composables/useProviderCapabilities';
 import ChatRecallBanner from './ChatRecallBanner.vue';
 
 // 自增高上限：144px ≈ 6 行（行高 20px + 上下 padding）。
@@ -174,6 +187,8 @@ const HINT_BAR_CLASS = 'mb-2 rounded-lg border border-slate-200 bg-slate-100 px-
 const props = defineProps({
   modelValue: { type: String, default: '' },
   disabled: { type: Boolean, default: false },
+  // provider:当前会话内核(RUN-08 能力矩阵按内核禁用不支持的控件并给原因)。
+  provider: { type: String, default: 'agentcore' },
   label: { type: String, default: '' },
   placeholder: { type: String, default: '' },
   // running（会话级并集判定：本地流式气泡 OR 设备壳清单/快照 running）→
@@ -202,6 +217,15 @@ const props = defineProps({
   addAttachmentFiles: { type: Function, default: null },
   removePendingAttachment: { type: Function, default: null },
 });
+
+// RUN-08:图片附件按内核能力矩阵判定;不支持时按钮禁用、title 给原因。
+const imageCap = computed(() => useProviderCapabilities().capability(props.provider, 'image_input'));
+// DEBT-11:内核整体不可发起(矩阵 available=false)→ 输入/发送同源禁用并给原因。
+const providerBlock = computed(() => {
+  const info = useProviderCapabilities().providerInfo(props.provider);
+  return info.known && !info.available ? info.unavailableReason : '';
+});
+const inputDisabled = computed(() => props.disabled || !!providerBlock.value);
 
 const emit = defineEmits([
   'update:modelValue',
@@ -242,6 +266,7 @@ function onFilesPicked(event) {
 // 发送动作分流（Task 13）：编辑态下按钮点击与 Enter 都改发 recall-confirm，
 // ChatPage 侧路由到 sendRecall；常规路径原样 emit('send')。
 function onSendAction() {
+  if (providerBlock.value) return;
   if (props.recallActive) {
     emit('recall-confirm');
     return;

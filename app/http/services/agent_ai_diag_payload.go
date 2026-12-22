@@ -418,6 +418,17 @@ func agentAIApprovalRequestPayload(req agentAIApprovalRequest) map[string]interf
 	if req.PolicyVersion > 0 {
 		payload["policy_version"] = req.PolicyVersion
 	}
+	// SUB-04:子 run 内工具审批带任务身份(主层审批不带)——卡片显示
+	// 「哪个子 agent / 哪个任务」在等。
+	if req.SubagentTaskID != "" {
+		payload["subagent_task_id"] = req.SubagentTaskID
+	}
+	if req.SubagentType != "" {
+		payload["subagent_type"] = req.SubagentType
+	}
+	if req.SubagentDescription != "" {
+		payload["subagent_description"] = req.SubagentDescription
+	}
 	return payload
 }
 

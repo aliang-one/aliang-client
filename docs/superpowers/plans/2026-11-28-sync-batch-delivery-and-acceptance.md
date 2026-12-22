@@ -1135,7 +1135,7 @@ disabled)。展示侧(诊断页逐条核对 + 前端渲染)待做。
 |---|---|---|
 | NET-01 | 已收口 | — |
 | NET-02 | 验收①②③④ 全通 | — |
-| NET-03 | ①② 通过(9.18) | ③④ 阻塞:piko 中继链路未就位(`piko_ok=0`,PhoneServer 未下发 `piko_upstream_url`) |
+| NET-03 | ①②③④ 全通(9.18/9.24) | 前端路径展示待做(`last_dial` 数据面已就绪) |
 | NET-04 | 含在 NET-12 | 前端 |
 | NET-05 | P2 | 排在 SYNC-05/DEBT-05 后,15–20 人日 |
 | NET-06 | P1 | 8–10 人日,RN 侧为主 |
@@ -1387,4 +1387,1059 @@ LAN 恢复即切回,piko 回到 not_reached。「界面可核对实际路径」�
 
 **NET-03 四条验收状态**:① 不填参数自动组网 ✓(9.18) ② LAN 直连不经
 云端 ✓(9.18) ③ 中继互访 ✓ ④ 直连恢复自动切回 ✓。前端路径展示待做。
-ingress + frps)当前环境未部署。需要服务端侧确认 piko 链路后再验 ③④。
+
+### 9.25 三项低风险决策落地（2026-12-04）
+
+**1. 配置写入审计**——提交 af27c656,0.196 升 **v1.1.199-local**
+
+`SaveConfigToFile` 此前只有 Debug 日志,`fallback.enable` 被覆盖时生产
+看不到。写文件前对比旧配置,只看影响数据面的字段(mesh 四开关、fallback
+两字段、peers 数量、ssh_ingress.enable),有变化打 Info 并带
+`runtime.Caller` 的调用方文件:行。旧文件缺失/损坏静默跳过。
+下次 `fallback.enable` 再被改,日志会直接给出写入源。
+
+**2. NET-11 令牌 TTL 3600→86400**——PhoneServer deployment
+`ALIANG_TUNNEL_TOKEN_TTL_SECONDS=86400`,滚动更新完成(新 pod
+`5f5f844745-4klxf` 确认)。续期从每小时一次变成每天一次,1 小时内不再
+断连。代价是 token 有效期变长,但 token 是 HMAC 签的、绑定设备 ID,
+泄露也只能冒充那一台。piko 的 token 热替换(`Upstream.Token` 是 string,
+并发写撕裂)不做——投入大收益小。
+
+**3. DEBT-08 简单版**——提交 f95bb855
+
+Unix socket 从 0666(所有本机用户可读写)收到:非 root 部署 0600、root
+部署保持 0666。此前任何本机进程都能连上执行 `start_http`/`shutdown`/
+`sync_agent_auth` 等 IPC 操作。Windows 管道的 `AU` 保持不变——那是
+SYSTEM 服务 + 用户态 agent 的必要配置,换 `IU` 会断掉服务账号形态。
+root 形态的组权限方案待需要时再做。
+
+**未动的**(按方案排序,等条件):
+- DEBT-03 组网与 SSH 入口解耦:跟 NET-12 组网页面一起做
+- NET-08 ③ 吊销验证:放一轮测试最后,会破坏 0.196 登录态
+- NET-10 / DEBT-02 进一步收敛 / NET-05:按前述判断不做或延后
+
+### 9.26 NET-12 第一块——mesh 诊断区块真机渲染（2026-12-05）
+
+提交 `08173042`,0.196 升 **v1.1.200-local**。`MeshSettings` 卡片加只读
+诊断区,同时是 NET-09「为什么没用这条路径」的展示面和 NET-11④「界面可
+核对实际路径」的数据呈现。
+
+**真机渲染**(临时 portproxy 15643→56431 暴露管理口,验完即删):
+
+```
+最近一次 mesh 拨号                          [刷新]
+每个候选载体的实际结果。used=本次承载;failed=尝试后失败;
+skipped=准入拒绝;not_reached=前序载体已打通;absent=未装配。
+中继拨号器 [已接线]
+  lan   [已使用]
+  udp   [未尝试]  earlier carrier succeeded
+  piko  [未尝试]  earlier carrier succeeded
+```
+
+三行与 `/api/mesh/diag` 的 `last_dial` 逐字段对应;`relay_wired` 徽标
+在 piko 恒 absent 时能区分「缝没接」与「接了但 proxy url 未下发」。
+
+实现:`agentApi.getMeshDiag()` + `MeshSettings.vue` 的 `loadMeshDiag`/
+`dialRows`/`dialStatusClass` + i18n 12 个键(zh/en 键集相等,i18n 守卫
+测试通过)。358 个前端测试全绿,build 通过。
+
+**NET 板块最终状态**
+
+| 条目 | 状态 |
+|---|---|
+| NET-01 | ✓ 收口 |
+| NET-02 | ✓ ①②③④ 全通 |
+| NET-03 | ✓ ①②③④ 全通,前端路径展示 ✓(9.26) |
+| NET-04 | 含在 NET-12 |
+| NET-05 | P2,排在 SYNC-05/DEBT-05 后 |
+| NET-06 | P1,8-10 人日,RN 侧为主 |
+| NET-07 | 后端 ✓,前端会话列表页待做 |
+| NET-08 | ①② ✓,③ 待服务端配合吊销 |
+| NET-09 | ✓ 后端数据面 + 前端展示 |
+| NET-10 | 挂起(逻辑身份已统一,物理合并不动) |
+| NET-11 | gzip ✓ + 令牌 TTL 86400 ✓ + 路径展示 ✓ |
+| NET-12 | 诊断区块 ✓(第一块),设备页/下一跳页/拓扑/流量策略待做 |
+
+### 9.27 NET-12 覆盖盘点 + RUN-06 分析（2026-12-05）
+
+**NET-12 六页覆盖**(细化稿 §7)
+
+| 页面 | 状态 | 说明 |
+|---|---|---|
+| 设备页 | ✓ | 在线状态(状态条)+ 当前链路与候选路径(诊断区块)+ 允许组网(`enable`/`auto_peers`)+ 允许被访问(`forward_enable`);「允许对话直传」依赖 NET-05 |
+| 下一跳页 | ✓ | 可达出口设备列表(LAN 发现)+ 一键搭桥 + 状态 + 一键入号 + 全量出口开关 |
+| 出口设备页 | ✓ | 允许被搭桥(`forward_enable`)+ 待批准项(`bridgeInbox`)+ 撤销 + 本机指纹 |
+| 拓扑页 | 部分 | 有画布(拖拽/规则条数徽标),缺「边上标载体和延迟」——需要 per-peer 探测数据,当前 `last_dial` 是全局单条,约 1-2 人日 |
+| 流量策略页 | ✗ | NET-04:五类流量默认链路 + 按设备例外。需要统一策略模型 + 改路由引擎,约 3-4 人日 |
+| 诊断 | ✓ | 9.26 |
+
+**RUN-06「有进展的长回合不因 6 小时被中断」**
+
+agent 侧墙钟已于 2026-10-28 移除(`agentcore/loop.go` 只剩无进展守卫:
+重复工具签名/连续错误)。6 小时上限在 PhoneServer 侧:
+`ALIANG_AI_MAX_RUN_DURATION_MS` 默认 21600000,注释写明「fires regardless
+of activity」——防的是真实事故(僵尸 run 刷 filler `echo` 11 小时)。
+
+与 D7(有进展可继续)的冲突点:当前判据不看进展。要改需要先定义「有效
+进展」——PhoneServer 只看到事件流,看不到工具签名,判据比 agent 侧难。
+约 1-2 人日,PhoneServer 仓,待你定判据后做。
+
+**配置一致性**:PhoneServer 仓内 `deploy/k8s/deployment.yaml` 的
+`ALIANG_TUNNEL_TOKEN_TTL_SECONDS` 已同步为 86400(提交 `10b026f`,未推送,
+该仓有并行会话的脏文件),避免下次 yaml 部署把线上值覆盖回 3600。
+
+### 9.28 NET-12 拓扑边标——载体与延迟真机渲染（2026-12-05）
+
+提交 `ccfc638c`,0.196 升 **v1.1.201-local**。
+
+后端:`DialTrace` 加 `Elapsed`(含 SSH 握手的总耗时,失败路径为 0);
+`processor/tcp` 加 per-peer 记录(`meshDialByPeer` map,同 peer 覆盖为
+最近一次,空 deviceID/空载体不记),`/api/mesh/diag` 新增 `dial_by_peer`。
+前端:拓扑连线 badge 下方标「carrier · Nms」,无记录不渲染不占位。
+
+**真机渲染**(恢复 peers 后,临时 portproxy 验完即删):
+
+```
+  dev-78671e4e (172.16.222.1:56442) 在线
+         │
+         ● 1          ← 规则条数徽标
+      lan · 12ms      ← 边标(新增)
+         │
+  本机 dev-6480f6bc 在线
+```
+
+后端实测 `dial_by_peer={carrier:"lan", elapsed_ns:16649800, attempts:[...]}`
+——16.6ms 是载体拨号+SSH 握手+开 channel 的总耗时。
+
+**NET-12 六页最终状态**:设备页 ✓ 下一跳页 ✓ 出口设备页 ✓ 拓扑页 ✓
+诊断 ✓,流量策略页(NET-04)待做。
+
+**附**:为验拓扑边标恢复了 0.196 的手填 peers(222.1 一条)。NET-03 ①
+「不填参数」的验收记录在 9.18,恢复手填是生产状态,不影响已验结论。
+
+### 9.29 NET-12 流量策略页(只读)——六页覆盖完整（2026-12-05）
+
+提交 `ef08ca6f`,0.196 升 **v1.1.202-local**。
+
+后端 `/api/mesh/diag` 新增 `traffic` 字段,从现有配置推导五类流量:
+
+| 类 | 判据 | 0.196 实测 |
+|---|---|---|
+| 控制面 | 恒 cloud(agent WS 不可配) | cloud |
+| 业务消息流 | AI 默认 toAliang | cloud |
+| 设备互访 | proxy_rules 有无 `mesh:` 尾段 | direct |
+| 文件传输 | punch_enable | direct |
+| 出口流量 | fallback.enable + next_hop | next_hop |
+
+前端 MeshSettings 加流量策略区块:类名 + 链路徽标(云端蓝/直连绿/下一跳
+紫/未启用灰)+ 判据说明。真机渲染五行全对。
+
+**NET-12 六页全部覆盖**:设备页 ✓ 下一跳页 ✓ 出口设备页 ✓ 拓扑页 ✓
+诊断 ✓ 流量策略页 ✓(只读)。
+
+**NET-04 的可配部分未做**:当前链路判据从 proxy_rules/punch/fallback 推导,
+改链路仍走既有入口。要做「策略页直接改某一类的默认链路」需要统一的
+策略模型(五类 × 链路 + 按设备例外)并改路由引擎,约 3-4 人日,待你确认
+模型后做。NET-04 是 P2,当前只读视图已能满足「看到每类流量走什么」。
+
+**NET 板块 Go 仓侧收口**。剩余:NET-04 可配(P2,待模型)、NET-05(P2,
+15-20 人日)、NET-06(RN 侧)、NET-08 ③(需服务端配合吊销)、NET-10
+(挂起)。
+
+### 9.30 RUN-03——MCP server 子进程接入进程树治理（2026-12-05）
+
+提交 `e0993b42`,0.196 升 **v1.1.203-local**。
+
+**P0 缺口**:MCP server(`agentCoreMCPDial` 的 `CommandTransport` 分支)此前
+用裸 `exec.Command`,agent 退出时只杀直接子进程,孙进程(如 `npx`→`node`)
+会孤儿并继续写文件。RUN-03 验收要求「恢复可用后 5 秒内旧回合托管进程已
+停止写入;独立启动的同名进程和系统服务继续运行」。
+
+**修法**:agentcore 加两个导出函数封装平台差异——
+`PrepareManagedCommand(cmd)`(Windows 配 HideWindow + Job Object,POSIX 配
+Setpgid)与 `KillManagedCommand(cmd, tree)`(Windows TerminateJobObject
+树杀 + Release,POSIX 先 kill 直接子进程防 pid 复用误杀、再 kill(-pid)
+组杀)。MCP 在 Connect 返回后 Attach,关闭函数里 KillManagedCommand。
+
+Windows 的 `KILL_ON_JOB_CLOSE` 是关键兜底:agent 异常退出(崩溃/被杀)没走
+到显式关闭时,Job 句柄由内核回收,树内进程连带终止。这满足「5 秒内停止
+写入」且不误杀独立启动的同名进程(Job 按 PID 树,不按名字)。
+
+**RUN 板块其他条目**:RUN-11 ✓(9.22)、RUN-12 观察期、RUN-06 待判据
+(9.27),其余(RUN-01/02/04/05/07/08/09/10)待过审。
+
+### 9.31 阶段收口（2026-12-05）
+
+两台真机统一 **v1.1.203-local**(222.1 Linux / 0.196 Windows),master 推到
+`a3a664ed`。
+
+**RUN 板块依赖分析**(为什么剩下的不适合现在动)
+
+| 条目 | 阻塞 |
+|---|---|
+| RUN-01(P0, 9.5 人日) | 核心大活:崩溃/重启终态 + 云端重启感知 + 前端续跑,需分片设计 |
+| RUN-02/04/05/09 | 全部依赖 RUN-01 |
+| RUN-06 | PhoneServer 侧定义「有效进展」+ agent 侧子 agent 上报进展(依赖 SUB-06) |
+| RUN-07(4 人日) | 需先约定「哪些操作需要审批」,产品决策 |
+| RUN-08(7.5 人日) | 大活,能力可用性建模 |
+| RUN-10(P2) | 依赖 RUN-08 + SYNC-07 |
+
+**全量测试**:Go 全仓两个失败 `TestAgentServiceRegisterAndSyncUsesLoggedInSession`
+/`TestRequestUserAgentSyncAfterAuthRequestsLocalUserAgentWithUserAuthorization`,
+单独跑均 PASS(26s/0s)——services 包已知 flake(测试间干扰),非本批回归。
+前端 1663 个测试全绿。
+
+**本阶段累计提交**(2026-12-04 09:00 → 12-05 02:00,约 40 个):
+NET-03 四条验收、NET-08 ①②、NET-09 后端+前端、NET-11 gzip+TTL、
+NET-12 六页、DEBT-07 门禁、DEBT-08 简单版、DEBT-02 方案一、RUN-03、
+RUN-11、配置审计、PhoneServer yaml 同步。
+
+### 9.32 RUN-01 第一片——agent 正常退出前收尾在途回合（2026-12-05）
+
+提交 `41b39203`,0.196 升 **v1.1.204-local**。
+
+**缺口**:`RunForeground` 收到 SIGTERM/SIGINT 后只 `StopLocalServer`,在途
+回合的 guard 没被取消、终态没写——服务端侧的 run 停在 running,要等
+stale 超时才被扫。RUN-01 验收要求「agent 恢复可用后 60 秒内,不能继续的
+回合显示中断及原因」,正常退出路径此前连终态都没有。
+
+**修法**:services 加 `ShutdownInflightRuns(reason)`——遍历挂 guard 的会话
+逐个 kill,`killOnce` 保证每回合只结算一次,无 guard 的会话不受影响。
+`RunForeground` 在 `StopLocalServer` 前调,留 2s 让终态帧经 WS 发出。
+
+**本片不覆盖的**:崩溃/被杀路径(没走到 ctx.Done)——那需要持久化在途
+回合 + 重启恢复,以及服务端的重启感知(RUN-01 的其余部分,约 8 人日)。
+当前崩溃路径靠 PhoneServer 的 `ALIANG_AI_MAX_RUN_DURATION_MS`(6h)兜底。
+
+**真机验证待做**:需要有在途回合时停 agent,看日志
+`finalized_inflight_runs count=N`。当前改动在无在途回合时零影响(不打印、
+不延迟退出),204 已装机运行正常。
+
+### 9.33 RUN-01 剩余工作量定位（2026-12-05）
+
+两台真机统一 **v1.1.204-local**,master 推到 `6e1cc265`。
+
+**崩溃路径的缺口在服务端**:PhoneServer 只有 stale-run sweeper
+(`ALIANG_AI_STALE_RUN_TIMEOUT_MS` 默认 600s),没有 agent 重连时的即时
+清理——agent 崩溃后 run 要等 10 分钟才被标记中断,RUN-01 要求 60 秒内。
+
+**完整解需要三件事**:
+1. agent 侧持久化在途回合(run 开始写、结束删,重启后读)——约 1 人日;
+2. agent 重连时上报「这些 run 中断了」——需要新协议事件或复用
+   `ai.status`,约 0.5 人日 + 契约测试更新;
+3. PhoneServer 侧识别同 device 的新连接并即时清理旧 run——约 1 人日,
+   **该仓有并行会话在动,需协调**。
+
+前两件可以独立做,第三件跨仓。建议等 PhoneServer 并行会话空闲时一起做。
+
+**其他待拍板项**(不变):
+- RUN-06「有效进展」判据
+- DEBT-03 SSH 入口解耦的安全边界
+- NET-04 可配的策略模型
+
+### 9.34 fallback.enable 覆盖源分析（2026-12-05）
+
+`SaveConfigToFile` 的三个调用点:
+1. `customer_config_service.go:162` —— customer 配置提交(API 触发)
+2. `core_config_service.go:126` —— core 配置提交(API 触发)
+3. `system_service.go:693` —— 托管系统服务安装时持久化当前配置
+
+`syncPeerMCPConfigInMemory`(peer MCP 改配置)只动内存不落盘,排除。
+17:34 的 config 是 2 空格缩进(`json.MarshalIndent` 格式),说明是程序写的
+而非手动编辑(PowerShell 写入是对齐格式)——三个调用点之一。
+
+**审计已就位**(af27c656):`[CONFIG-WRITE]` 带 `runtime.Caller` 的调用方
+文件:行,下次复现直接定位。本次未能复现(21:57 改回 true 后未再被覆盖)。
+
+嫌疑排序:并行会话的 API 提交(1/2) > 服务安装路径(3,0.196 已装服务,
+17:34 无重装记录)。
+
+### 9.35 RUN-01 第二片——在途回合持久化与重启上报（2026-12-05）
+
+提交 `83073c04`,0.196 升 **v1.1.205-local**。
+
+**做掉的(agent 侧)**:
+- `agent_ai_inflight_store.go`:run 起跑登记(`attachRunGuard` 锁外)、
+  终态注销(`markDone`/`forceFinalize`),原子写(tmp+rename)到
+  `~/.aliang/agent/inflight_runs.json`;
+- 启动时读入上一进程遗留 → `pendingReport`;
+- WS 建立后 `reportInterruptedRuns` 发 `ai.status{status:"interrupted",
+  reason:"agent_restart"}`,take 后清空,重连不重复。
+
+**还没做的(PhoneServer 侧)**:识别 `status:"interrupted"` 并把对应 run
+从 running 收敛。当前服务端会忽略未知 status,不影响连接——所以本片
+单独上线是安全的,只是「60 秒内显示中断」要等服务端补上才成立。
+
+**真机状态**:205 已装机,两个进程健康。`inflight_runs.json` 在无在途
+回合时不创建(首次登记才建),符合设计。
+
+**RUN-01 累计**:第一片(正常退出收尾)+ 第二片(崩溃持久化+上报)已落地,
+剩服务端的重连清理约 1 人日,等 PhoneServer 并行会话空闲时补。
+
+### 9.36 DEBT-03 真机验证 + NET-04 可配往返验证（2026-12-05）
+
+两台真机统一 **v1.1.209-local**(222.1 Linux sha256 `84e8851d…` / 0.196
+Windows)。
+
+**DEBT-03 组网与通用 SSH 入口解耦**——提交 `6d9130e9`,真机验证通过
+
+六个解耦点:`MeshEffectivelyEnabled` 去 SSH 依赖并补 `Mesh==nil` 守卫;
+`UnifiedIngressListenAddrFor` 判据改 `ssh ∨ mesh`;`ReconcileSSHIngressFromConfig`
+在 ssh 关但 mesh 开时构造 `Enable=false` 副本启动 Server;`RunConfig.BareAuthDisabled`
+零值放行;`publicKeyCallback` 在 Disabled 时跳过 `AuthorizedKeys`;
+`ValidateMeshDependency` 去掉硬拒。
+
+222.1 真机:关闭 `ssh_ingress` 后统一入口 56442 照常监听;通用 SSH 客户端拿到
+`Permission denied (publickey)`(bare 认证已关);mesh 连接 `sshing-1` 正常
+建立。验证后恢复 `ssh_ingress=true`。
+
+**NET-04 可配**——提交 `4e6717cf` → `4c5cbe5a` → `9910dd71`
+
+策略页「设备互访」行加切换按钮。`togglePeerMeshLink`(`MeshSettings.js`,
+纯函数,4 个单测):direct = 给每个已配置 peer 补 catch-all
+`ip-cidr,0.0.0.0/0,mesh:<id>`;cloud = 只删 catch-all,保留用户手填的精确
+mesh 规则。保存后 `successMessage` 钩子补 `loadMeshDiag()` 重拉徽标。
+
+0.196 真机往返:cloud→direct 加 catch-all(`mesh_rules=["ip-cidr,0.0.0.0/0,
+mesh:dev-78671e4e-…"]`)、direct→cloud 删 catch-all 徽标即时刷新
+(`link_after=cloud`)、再切回 direct(`link_after=direct`)。
+
+**收尾**:0.196 恢复原状态(精确规则 `ip-cidr,172.16.222.1/32,mesh:dev-78671e4e-…`,
+`config.json` 原地字面替换、无 BOM、服务重启生效);临时 portproxy 15643 已删;
+222.1 升 209 后 mesh 链路重连(5 条 `sshing` 连接经 56442 建立)。
+
+**NET 板块终态**:NET-01 ✓、NET-02 ①②③④ ✓、NET-03 ①②③④ ✓、NET-04 只读+可配 ✓、
+NET-07 后端 ✓、NET-08 ①② ✓、NET-09 ✓、NET-11 gzip+TTL ✓、NET-12 六页 ✓。
+余:NET-08 ③ 吊销验证(需用户在场扫码恢复)、NET-05(P2 15–20 人日)、
+NET-06(RN 侧 8–10 人日)。
+
+### 9.37 RUN-01 服务端片 + RUN-02 + RUN-06 落地并上线（2026-12-05）
+
+PhoneServer 并行会话已空闲(工作树净、`origin/main...HEAD` 0/0),按规矩看过
+git status 后动手。main 推到 `da75b16`,线上 **v1.0.114**(v1.0.112 指向未部署的
+中间提交 `6839f56`;v1.0.113 = `c5da123` 先上了一轮,SUB-06 补上后 v1.0.114 =
+`8371587` 跟上)。
+
+**RUN-01 服务端片**(`6839f56`)——agent 侧第二片(83073c04)的对端
+
+根因有两层:v2 设备的 run 帧族缺 `event_seq` 会被 `ai_run_metadata_required`
+拒掉(handler.ts),而 agent 重启上报天然没有 `event_seq`(进程重启丢了计数器);
+即便过了这道闸,legacy 路径也只到软收口——run 在 `aiIdleSettleMs` 内一直
+running,之后还被标成「Session completed」,要等 stale sweeper 600s。
+
+- handler.ts:只对 `ai.status{status:interrupted, reason:agent_restart, run_id}`
+  这一形态开窄口(run_id 必填),其余缺元数据的 run 帧照拒;
+- aiRun.ts:`run_id === activeRunId` 且 run 未收敛 → 走 V2 interrupted 同一出口
+  (idle + cancelled + executor_lost + 事件「Run interrupted」+ 审计);Goal 会话
+  留给 `convergeStaleGoalRun`;
+- 效果:agent 恢复可用后 run 即时收敛,满足「60 秒内」。
+
+**RUN-02**(`c5da123`):重启上报收口的 run 同样过终态审批 settle(legacy 路径
+此前跳过 `resolveTerminalRunApprovals`),旧审批卡即时失效,不等 24h TTL。
+
+**SUB-06**(`8371587`,P0,「并入 RUN-01」):重启上报走 `finalizeTurnActivity`,
+started/progress/queued 的子 agent 行同步翻 interrupted 并落库推帧;原因改传
+`agent_restarted`,手机上显示「Agent restarted」而不是裸的 interrupted。已收敛的
+run 再收到上报不重复写事件(重复终态只结算一次)。
+
+**RUN-06**(`6839f56`,D7 已确认)
+
+- 「有效进展」判据 `isEffectiveRunProgressFrame` 与 agent 侧 `markProgress` 对齐:
+  assistant 文本/思考、文件变更、Codex 工作项、子 agent 进展算;工具命令、用量、
+  stdout 透传不算——11 小时 echo 死循环只产工具帧,靠这条区分「活着」与「在往前走」;
+- `AiSession.lastProgressAt` 内存字段(beginAiRun 重置、V2 快照可回滚;服务重启
+  丢失时 overrun 退回纯墙钟);
+- 过 6h 墙钟后,宽限 `ALIANG_AI_OVERRUN_PROGRESS_GRACE_MS`(默认 60 分钟 = agent 侧
+  `ALIANG_AI_NO_PROGRESS_WINDOW`)内有进展继续跑,没有才 overrun;事件文案与审计
+  (`progress_grace_ms`、`last_progress_at`)同步。
+
+**测试**:server 全量 414 文件 3641 用例绿(新增 9 个:重启上报立即收敛 / 已收敛
+不重复 / 审批 settle / 子 agent 行翻 interrupted / 宽限内有进展继续跑 / 宽限内
+无进展 overrun / 判据真值表 ×2 / beginAiRun 重置),tsc 净。
+
+**部署与冒烟**:两轮都是新 tag(防 IfNotPresent 命中旧缓存)→ register →
+`nursor/aliang-phone-agent-server` update_image → rollout 1/1 ready:
+- v1.0.113 `aliang-20261205-run01run06-c5da123`(digest `17ca71eb…`),pod
+  `f497b85f7-btbgd`,grep 命中 `agentRestartInterrupt`×5、`lastProgressAt`×2,
+  `/health` ok,4 台 agent 6 秒内回连;锚点 `c86e2e1`。
+- v1.0.114 `aliang-20261205-run01run06-8371587`(digest `27a28aaf…`),pod
+  `649c6cd4bf-vnjqg`,grep 命中 `agent_restarted`×1,`/health` ok;锚点 `da75b16`。
+
+**观察项(非本批引入)**:启动后 12:21:20–26 有一簇 `[postgres] lock timeout`,
+与 1500 会话首轮 flush(`dt=15420ms`)和 4 台 agent hello 并发重叠;12:21:27 后
+flush 41–133ms 零错误。每次部署都会走这条启动路径,值得单列看 flush 批量化。
+第二轮上线(v1.0.114)时同一现象更明显:flush `dt=17778ms`、hello 最慢 1729ms,
+0.196(dev-6480)没赶上 15 秒重连宽限被短暂标 offline,5 秒后 hello 到达并
+`registered_ack`,随后 API 全 200,已完全恢复——但「启动期大 flush 拖慢 hello」
+会把部署窗口内的设备误标离线,与上面的 lock timeout 是同一个根因,建议一起看。
+
+**RUN 板块终态**:RUN-01 ✓(三片:正常退出收尾 / 崩溃持久化+上报 83073c04 /
+服务端即时收口 6839f56)、RUN-02 ✓(代码路径,RUN-01 真机验收时一并验)、RUN-03 ✓、
+RUN-06 ✓、RUN-11 ✓。余:RUN-04/05/09(依赖 RUN-01 的续跑与前端)、RUN-07(需先约定
+审批操作集)、RUN-08(7.5 人日)、RUN-10(P2)、RUN-12(真机观察)。
+SUB-06 ✓(服务端收口;两端展示随 RN/网页)。
+
+### 9.38 启动期首轮 flush 指纹预填——部署窗口的 lock timeout 与设备误标离线（2026-12-05）
+
+§9.37 的观察项立项修掉。PhoneServer `3055542`,线上 **v1.0.115**,锚点 `723347d`。
+
+**根因**:指纹表启动为空,`loadFullState` 读出的 1500 会话 + 4030 审批全部判脏,
+首轮 flush 是一个 15~18 秒的单事务(单连接单事务是 11-28 连接池事故后的正确
+形态,本身没问题),事务期间锁住这些行;agent hello 的 `persistAiSessionCritical`
+撞行锁 → `[postgres] lock timeout` 一簇;hello 最慢 1729ms → 设备错过 15 秒重连
+宽限被误标 offline(v1.0.114 上线时 0.196 实发)。
+
+**修法**:`primeFingerprintsFromLoadedState`——`loadFullState()` 返回后、任何 boot
+变更之前,按 flush 尾部 `updateFingerprints` 的同一口径预填各表指纹(devices 用
+`deviceFingerprint`、aiSessions 用 `aiSessionFingerprint`、serverSettings 用
+`shallowFingerprint`)。boot 期间的归一化 / 导入会话窄化 / 回连产生真实 diff 才进
+首轮;未变的行跳过。设备已不再被强制翻 offline,`devices.set` 浅拷贝指纹相同。
+
+**顺带修的既有 bug**:devices 的 diff 用 `deviceFingerprint`(剔除 lastSeenAt/load
+等心跳字段),但 flush 后 `updateFingerprints` 漏传该函数,存的是含心跳字段的浅
+指纹——两边永远不等,19 台设备每轮 flush 都被判脏重写,与 10-15 那次设备指纹优化
+的初衷相反。
+
+**实测(线上 v1.0.115 启动日志)**:
+
+| | v1.0.114 | v1.0.115 |
+|---|---|---|
+| 首轮 flush | `dt=17778ms sessions=1500 approvals=4030` | `dt=139ms sessions=32` |
+| lock timeout | 12:28:33–35 三条 | 0 |
+| hello 最慢 | 1729ms | 未见 slow 告警 |
+| 重连宽限 | 0.196 被标 offline,5s 后恢复 | 5 台全部宽限内回连(最慢 10.2s) |
+
+后续 flush 只有真实变更(回连/项目更新的 4–44 行),`dt` 25–1623ms。
+
+**测试**:store-state +2(首轮只写 normalize 过的行 / 心跳-only 不重写设备行),
+server 全量 414 文件 3643 绿,tsc 净。
+
+### 9.39 SUB-16——子 agent 终态按词分开计、带简短原因,停止过程可见（2026-12-05）
+
+P0 正确性项。alianggate `e5c1644f`,两台真机 **v1.1.210-local**(222.1 sha
+`32f1c3b4…` / 0.196 `49270081…`),master 已推。
+
+**网页(入口条 / 面板 / 详情)**
+
+- `SubagentStatusBar` 此前把 completed/failed/interrupted 统称「已完成 N」——
+  失败和中断在入口条上被算成完成。改为完成 / 失败 / 中断三个计数分开显示
+  (zh/en 各加文案,aria 标签同口径);
+- 停止已受理(`stopRun` 发出 `ai.stop`)且仍有运行中条目 → 入口条显示「停止中」,
+  终态关窗(`endRunWindow`)清零,新回合开窗对称重置;
+- reducer / 帧映射带 `statusDetail`(`status_detail`);终态行在详情显示「原因」,
+  列表行终态时优先显示原因(为什么结束比任务描述更可扫);
+- 测试:状态条 +2、reducer +1、帧映射断言补字段;前端 139 文件 1670 绿。
+
+**agent(Go)**
+
+- `finalizeRunSubagents` 给被收尾翻 interrupted 的子 agent 行补可读
+  `status_detail`,按 kill reason:用户停 / 无输出 / 无有效进展 / 工具等待超时 /
+  子 agent 等待超时 / 引擎活跃上限,自然结束 → `Turn ended`;内核已写的说明不
+  覆盖(registry 新增 `finalizeWithDetail`,`finalize` 委托);
+- 手机侧 `status_detail` 是 wire 白名单既有字段直接显示,无需改 RN——这是
+  不加新相位(cancelled/stopping 会撞三处白名单)的原因;
+- 测试:`TestFinalizeRunSubagentsCarriesStatusDetail`(用户停 / 看门狗 / 自然 /
+  保留内核文案);go vet 净,services 包 Subagent/Watchdog/Finalize 相关全绿。
+
+**装机**:222.1 常规流程;0.196 第一次 `copy` 报「已复制 0 个文件」(taskkill 后
+文件句柄未释放,服务用旧包重启),补 3 秒等待再复制后成功。
+**0.196 换装的稳妥流程(9.42 再次踩坑后定稿)**:`net stop` → 轮询
+`(Get-Service alianggate).Status -eq 'Stopped'`(≤30s;`net stop` 自己不等核心优雅
+退出完)→ `taskkill /F /IM aliang.exe`(清残留)→ `copy` → `net start` →
+`schtasks /Run /TN AliangUserAgent`。只等固定秒数会在核心退出慢时静默复制 0 个
+文件、用旧包重启。
+
+**验收对照**:「成功、失败、取消和中断分别显示与汇总」✓(取消在本协议里以
+interrupted + 原因「Stopped by user」表达);「已受理的停止 1 秒内显示停止中」✓
+(点击即置位,不依赖回帧);「最终状态有简短原因」✓(agent 四类 + 服务端收口补
+Agent restarted);「停止失败时仍在跑的任务保持运行状态」——停止失败没有专门
+的失败回帧,`stopRequested` 会在下一次终态关窗时清掉,不会把仍在跑的任务画成
+已停;单停(SUB-03)网页入口未做,本条的「停止」指整回合停止。
+
+**SUB 板块状态**:SUB-06 ✓(9.37)、SUB-16 ✓、SUB-15 / SUB-13(网页侧)✓(9.40)。
+其余 SUB-01/02/03/04/05/07~14/17~20 仍待做,主体在 PhoneServer 帧型 / RN / 网页三端。
+
+### 9.40 SUB-15 运行中已用时 / SUB-13 详情任务全文（2026-12-05）
+
+快赢 #11。alianggate `be1c7cc5`,两台真机 **v1.1.211-local**(222.1 sha
+`463f5b97…` / 0.196 `e5167c22…`),master 已推。
+
+- 实时帧没有 `started_at`:帧映射盖 `receivedAt`,新建条目用它兜底起点(详情路径
+  的 ISO `started_at` 优先、不被覆盖),queued→started 放行时补起点;
+- `subagentElapsedMs` 纯函数:终态用内核 `durationMs`,运行中用 now − 起点;
+- 面板:有「运行中且起点可知」的行才起秒级定时器(OperationPanel 同款,门控不读
+  now 防每秒重建);行内显示已用时;运行中且无 token 显示「Token 未提供」;详情同;
+- SUB-13:详情的任务描述去掉 `line-clamp-2`,全文可见(列表行仍首行 truncate);
+- 测试:reducer +2、面板 +1、帧映射补 `receivedAt`;前端 139 文件 1673 绿。
+
+**装机**:222.1 常规;0.196 按 9.39 的「taskkill → 等 3 秒 → copy」一次成功。
+两台仪表盘均发 `main-b9a5aiCH.js`,mesh 3 条 ESTABLISHED。
+
+### 9.41 SUB-14——面板打开/详情重拉不再清空运行步骤（2026-12-05）
+
+快赢 #10 后半句。alianggate `33e503d2`,两台真机 **v1.1.212-local**(222.1 sha
+`90d83921…` / 0.196 `72cbca86…`),仪表盘均发 `main-C2akHTiB.js`。
+
+网页详情映射此前把 `current_step/last_tool/tool_uses` 硬写成 null/0、丢掉
+`status_detail`,而 agent 详情读面与实时帧同源本就带这些字段——面板一打开触发
+重拉,正在跑的子 agent 的步骤/工具/计数当场被抹掉。
+
+- 映射补读这四个字段;
+- 合并收窄:同 task 的详情条目**仍在运行**(started/progress/queued)且缺字段时
+  沿用本地帧态值,`tool_uses` 取大者;phase 仍以详情为准;终态条目整体以详情为
+  准,不复活旧的「当前步骤」;
+- 测试:映射 +1、合并 +1(运行中保实时值 / 终态不复活),两处 `toEqual` 补
+  `statusDetail`;前端 139 文件 1675 绿。
+
+SUB-14 的另一半「工具开始 / 审批等待 1 秒内可见、待审批可定位到卡片」依赖
+SYNC-16 的工具开始帧与审批卡定位,仍未做。
+
+### 9.42 快赢 #4——开跑前的审批策略同步改后台刷新（2026-12-05）
+
+SYNC-07「发送到设备开跑」延迟。alianggate `846be205`,两台真机 **v1.1.213-local**。
+
+**问题**:`startRun` 在 agent 读循环里同步调 `ensurePolicyBeforeRun`(hash + 可能的
+全文拉取,共享 3s 超时,每路径节流 60s)。冷路径或节流窗口过后,每回合起跑都等一次
+公网往返;读循环是串行的,期间连 `ai.stop` 都排在后面——「点停止也要等」。
+
+**改法**:`kickPolicySyncBeforeRun` 后台刷新。回合用缓存/内置策略立即起跑;刷新
+落地后对本回合后续审批即时生效(三处审批钩子都在决策时读当前生效策略,不是起跑
+快照)。失效/降级语义不变:每路径节流、拉取失败保留缓存、内置兜底。
+`context.WithoutCancel` 脱离回合 ctx——回合秒结束不会取消在途拉取,否则一次被取消
+的拉取会被 `markPolicyChecked` 记成「已检查」,整个节流窗口不再重试。返回完成通道
+供测试/优雅退出等待刷新(含落盘)结束。
+
+**保护口径核对**(快赢清单要求「审批保护一致后再计入」):现有设计本就容忍 ≤60s
+的策略陈旧(节流窗口),后台刷新增加的陈旧上限是一次拉取往返,同量级;审批决策
+始终基于一份完整的生效策略,退避/熔断/限流未动。
+
+**测试**:`TestKickPolicySyncBeforeRunDoesNotBlockAndSurvivesCallerCancel`(-race 绿;
+首版在策略落地后立刻 cleanup 与后台落盘撞缓存目录报 race,改为等 done 通道);
+go vet 净;services 包 Approval|Policy|Run 相关全绿。
+
+**更正一条误判**:222.1 近几轮「从进程起到 HTTP 绑定 30–50 秒」不是产品启动慢,
+是我换装脚本的顺序造成的——核心一起来就 `auth_sync startup_restore` 去敲 agent
+的 56433,而脚本先起核心、`sleep 25` 再起 agent,核心按 500ms→2s 退避重试 13 次
+把这 25 秒等满了。正常开机两个 unit 同时起,没这段空窗。**222.1 换装脚本应改为
+同时 `systemctl start aliang.service aliang-agent.service`**,不要在中间插 sleep。
+
+### 9.43 快赢 #8——网页空闲连接周期存活探测（2026-12-05）
+
+SYNC-13「连接已死要 25–50 秒才发现」的网页侧。alianggate `84638e70`,222.1 真机
+**v1.1.214-local**(sha `a43b4035…`,仪表盘 `main-DbKf4C3H.js`)。
+
+**前半句「减少网页逐帧日志」**:已在 11-26 做过——两条逐帧 `console.log` 门在
+`globalThis.__CHAT_DEBUG__` 后面,默认静默。本条只剩补探测。
+
+**问题**:网页的 `probeAISocket`(presence.ping,4s 无 pong 判死)只在
+`ensureAISocket()`(用户发消息 / 恢复路径)时才发。页面空闲时一条「死但
+readyState 仍 OPEN」的连接不会被察觉,直到用户下一次动作——用户盯着看流式输出
+时只会看到它停住。
+
+**改法**:每 10s 检查,socket OPEN 且 ≥20s 无任何帧 → 复用既有 `probeAISocket`:
+`recoverFromSilence` → onclose 的既有重连预算与退避。不新增任何重连路径,退避/
+熔断/限流不动;流式期间帧本身就是活性信号,不探;presence 不支持时探针自身是
+空操作。死而未闭的 socket 最多 ~24s(20s 空闲 + 4s 超时)察觉。判定抽成纯谓词
+`shouldIdleProbeAiSocket`;定时器在 onUnmounted 与 disposeChat 双清。
+
+**测试**:`useAliangChat.liveness` +2(阈值/非 OPEN/dispose;idleMs 非有限数不探,
+刚挂载不会一上来就打 ping);前端 140 文件 1677 绿。
+
+**0.196 未装 214——并行会话冲突,需协调**:22:31 我装 213 后核验过(hash `ff0a6b28…`);
+22:45 再装 214 时复制 0 个文件,装机文件已变成 `f1701f06…`、仪表盘
+`main-DLltFiYq.js`——不是我的任何构建。核对主仓工作树:本地 master 停在 15:55 的
+`4a5b1c25`,**不含今天推到 origin/master 的 37 个提交**(SUB-14/15/16、快赢 #4/#8
+等),并行会话用它构建并装到了 0.196,正在那台机器上测试。**我没有再强盖**:
+214 已暂存在 `C:\ProgramData\Aliang\aliang.exe.new`(hash `3437c7bf…`),等并行会话
+把本地 master 同步到 origin/master(或告知可以装)后,按「等 Stopped」流程一次
+换装即可。在那之前 0.196 跑的是不含今日修复的包。
+
+### 9.44 SUB-12——子 agent 并发闸改为设备级总闸（2026-12-05）
+
+P2,S 级。alianggate `ebdb5ffd`,222.1 **v1.1.215-local**(sha `733c67c0…`,两服务
+同时起后 22 秒到 HTTP 绑定,零错误;0.196 仍待并行会话协调,215 的 Windows 包
+未构建——等那边定了再用当时 master 出包)。
+
+**问题**:`newAgentCoreSubagentControlWithLimit(EffectiveAgentCoreSubagentMaxParallel())`
+在每个 agentcore run 装配时各建一份 `sem`——闸只管本回合。同一设备三个会话各派两个
+子任务,全设备同时跑 6 个,是配置上限(默认 2)的 3 倍;上游 429 的结构性防线被跨
+会话绕过。
+
+**改法**:`agentCoreSubagentDeviceGate`——进程级单例,所有 run 的 control 共享;
+`acquire` 每次现读 `limit()`(设置页运行期可改上限,调低后新 acquire 被挡到在跑数
+降下来为止),超限排队等 `release` 的广播;同时听父回合取消与单 stop 两个取消源,
+错误语义与 `acquireRunQueued` 一致。生产装配改 `newAgentCoreSubagentControlDeviceGated`;
+显式上限的测试路径仍走旧 `sem`,二者互斥。
+
+模型可见的「同回合并行上限」契约 `agentCoreSubagentParallelLimit` 同步改为读
+`limit()`(只许低估不许高估的口径不变)。
+
+**退避/熔断/限流不动刀**:这是收紧(跨会话总闸),不是放松;旧闸在 run 内的语义原样。
+
+**测试**:`TestAgentCoreSubagentDeviceGateCapsAcrossRuns`(-race:三 run 共享上限 2,
+第三个排队→补位;运行期 2→1 调低后的挡与放;排队中父取消 / 单停返回对应错误且
+`inUse` 归零不漏槽)、`TestAgentCoreSubagentParallelContract` +3(设备闸 limit=2 /
+0 / 99 的契约口径);services 包 Subagent|Agentcore 全绿,go vet 净。
+
+### 9.45 SUB-20——桌面端面板与对话并排;派发消息下方聚合条（2026-12-06）
+
+P2,S–M。alianggate `0017ed08`,222.1 **v1.1.216-local**(0.196 仍待并行会话协调)。
+
+- **并排**:面板在 md+ 本就是右侧 36rem 停靠,但带一层全屏黑罩把对话盖住、也挡
+  交互——backdrop 改 `md:hidden`(移动端保留点遮罩关闭),桌面端对话可见可交互,
+  关闭走 X / Esc。
+- **聚合条**:子 agent 条目带 `messageId`(帧 / 详情的 `message_id` = 派发它的父
+  assistant 消息);`summarizeSubagentsByMessage` 按父消息聚合;
+  `activeSubagentsByMessage` → ChatMessageList → 气泡,assistant 气泡内、内容之后
+  渲染「派了 N 个子 agent · 运行中/排队/完成/失败/中断」,复用入口条的计数文案。
+  没有 `message_id` 的条目(详情旧版)不参与聚合。
+- 测试:reducer +1、气泡 +2(渲染/不渲染);前端 141 文件 1680 绿。
+
+**SUB 板块状态**:SUB-06 ✓、SUB-12 ✓、SUB-13(网页)✓、SUB-14(重拉不清空)✓、
+SUB-15 ✓、SUB-16 ✓、SUB-20 ✓。SUB-07 核对为**现有实现已覆盖**:侧栏两级状态点
+(主回合在跑绿点 / 主回合收口但子 agent lane 仍在干活的琥珀点 `c.background`,
+2026-11-28「后台中」批),点进会话即进入;嵌套层级视图按规格书「随观测能力成熟」
+延后。余:SUB-01/02/03/04/05/08/09/10/11/17/18/19(主体在 PhoneServer 帧型 / RN,
+或需产品决策:SUB-04 审批卡、SUB-08 工作区隔离、SUB-09/10 跨内核/跨设备委派)。
+
+### 9.46 RUN-01 真机验收——agent 崩溃重启后回合状态与原因（2026-12-06）
+
+P0,S–M。alianggate `7cf897b8…be0854ba`(20 提交),222.1 **v1.1.235-local**;
+PhoneServer `2928e3d`(v1.0.117,线上)+ 锚点 `a0abcf5`。
+
+验收场景(A 停在页面上 / B 关页期间崩溃、晚些重开):仪表盘新对话发长提示 →
+`systemctl --user kill -s KILL aliang-agent` → 2s 拉起 → 全程不点击页面。
+
+- **服务端 / agent 侧(217→227)**:仪表盘回合无 run_id 从未登记在途(改为只要求
+  SessionID)、上报前未读盘、上报被自己的注册闸挡(挪到 markRegistrationReady
+  之后)、写失败丢记录(快照式 take)、PhoneServer 不认无 run_id 的重启上报
+  (按会话收敛)、原因经 `interrupted_markers.json` 落盘并在详情尾追加系统说明行。
+- **网页侧(228→234,本轮)**:每轮真机抓到一个新根因——
+  1. onopen 入口拿断线期间被清空的清单(核心代理对 `/api/agent/sessions` 回 200
+     空列表)做守卫,重试一个请求都不发;
+  2. 错误态是重连预算耗尽那次 close 才打上的,两次 onopen 都在它之前(气泡仍
+     running)——重试改从 `markRunsInterrupted` 那刻起;
+  3. 递归重试丢 opts,`untilInterrupted` 只在第一次生效,拉到「只有提问、没有
+     说明行」的转录就 apply 停掉(变异检查钉死该用例);
+  4. 订阅快照没有 `interrupted-` 说明行 → 前端「error 洗白律」把真中断洗成
+     done + 「设备 agent 不在线」当答案;agent 快照尾部补说明行(与详情同口径)
+     + 洗白律要求 journal 真有回答正文;
+  5. 快照先把说明行追加到红泡后面,挂载 hook 用「最后一条 assistant 消息」撞上
+     说明行不触发——改找最后一条真助手气泡(`lastPlainAssistantBubble`);
+  6. 重开页面自动选中的会话不走侧栏点击路径——清单拉完后补一次对账;对账成功
+     清掉标中断留下的离线横幅(只清那两句占位文案);
+  7. **RUN-02 真机(234 抓到)**:等审批时 agent 崩溃,原因换上了但断线前挂着的审批
+     卡还在(详情路径不碰审批),输入框被「有待审批请求」永久锁死——消费作答的进程
+     已死,卡永远不可能被作答。中断收口(untilInterrupted 对账 apply)即清该会话
+     在挂审批,键位记 handled,迟到的重投不复活。
+- **实测时序(v1.1.235,222.1)**:kill→`registered_ack` 与 `reported_interrupted`
+  同秒,20–32s;场景 A kill→页面自动出现「Agent restarted mid-run; the in-flight
+  turn can no longer continue」约 40s(重试窗 +0/+5/+15/+35/+75 覆盖上报时刻);
+  场景 B 重开后清单→详情 200→[提问, 说明] <10s,无红泡、无离线文案、无横幅;
+  RUN-02(Bash 命令审批挂起时 kill)kill+50s 检查:审批卡消失、批准/拒绝按钮 0、
+  输入框与发送键解锁、原因到位。
+- 测试:Go `TestBuildSessionSnapshotAppendsInterruptedNote` + inflight 组;前端
+  runTerminalNote 12 例 + reconcileWash 9 例,142 文件 1696 绿。services 包全量
+  2 个失败为基线 flake(`TestBackgroundToolsJournalNilSafe` /
+  `TestNewBackgroundCommandContextKillsProcessGroup`,单跑 3 次 1 失败 2 通过,
+  在后台工具 / 进程组杀死一族,与本批无关)。
+
+**真机验收状态**:RUN-01 ✓(场景 A/B 均过);RUN-02 ✓(审批挂起时 kill,235 装机
+复测通过);SUB-06 ✓(侧栏状态点,见 9.45)。
+已知限制:WS 重连预算(2 次 × 800ms)在 agent 重启窗口内必耗尽,页面靠 HTTP 对账
+收敛原因,WS 本身要等下次发送 / 切回标签页(第二条生命线)才重建——退避 / 预算
+按规矩未动。0.196 仍待并行会话 rebase 后装最新 master 包。
+
+### 9.47 SUB-04——子 run 工具审批带任务身份;权限沿用由结构保证（2026-12-06）
+
+P1,S。alianggate `10b437c5` + `3d18945d`,222.1 **v1.1.237-local**。
+
+- **权限沿用(D5)**:子 run 与父 run 共用同一道审批门(同一 `agentCoreApprove`
+  闭包:同 run 的策略 / 模式 / 会话记忆 + `agentCoreApprovalGate` 串行),「派发不
+  扩权」由结构保证——`TestAgentCoreSubagentApprovalOriginTagged` 钉死子 run 的
+  `Read` 审批走的就是父层闭包。
+- **审批卡显示子 agent 和任务**:桥在 per-task 的 approve 包装里把 task id / 类型 /
+  任务描述放进 ctx,`buildAgentCoreApprovalRequest(ctx, …)` 取出写
+  `subagent_task_id / subagent_type / subagent_description`(主层对 `task` 工具本身
+  的审批不带);网页 `upsertApproval` 落位,`ChatApprovalCard` 渲染
+  「子 agent 请求 · {type}：{task}」。描述纯截断 240 字节(rune 安全、无「任务超长」
+  系统提示——236 真机混进去过,237 修)。
+- **并行三行可见 / 并发上限 2**:既有 SUB-12 设备级并发闸 + 面板 queued/started
+  帧(2026-11-10 ③)已覆盖,本条不另做。
+- **真机(v1.1.237,222.1)**:派 researcher 执行 `cat /etc/hostname` → 父层 `task`
+  审批卡(无子 agent 行)→ 批准 → 子 run 的 Bash 审批卡带「子 agent 请求 ·
+  researcher：…」、面板 researcher 运行中 → 拒绝 → 卡立刻收口「已选择：拒绝」、
+  子 agent 已完成、输入解锁,无需刷新。
+- 测试:Go `TestAgentCoreSubagentApprovalOriginTagged`(主层不带 / 子 run 带 /
+  决策同闭包 / 描述纯截断);前端帧映射 + 卡片渲染 2 例;142 文件 1698 绿。
+
+**SUB 板块状态**:SUB-04 ✓、SUB-06 ✓、SUB-12 ✓、SUB-13(网页)✓、SUB-14 ✓、
+SUB-15 ✓、SUB-16 ✓、SUB-20 ✓、SUB-07 现有实现已覆盖。余:SUB-01/02/03/05/08/
+09/10/11/17/18/19(主体在 PhoneServer 帧型 / RN,或需产品决策:SUB-08 工作区隔离、
+SUB-09/10 跨内核/跨设备委派)。
+
+### 9.48 RUN-07——三内核审批保护一致:MCP 默认门补齐 Claude hook / Codex（2026-12-06）
+
+P1,S。alianggate `f1216ce4`,222.1 **v1.1.238-local**。
+
+- **核对结论**:三内核的会话审批模式(默认 / ask_all / bypass_all / read_only)×
+  策略决策(auto_approve / auto_deny / require)× 会话批准记忆三条语义早已共用
+  同一组纯函数(`applyApprovalModeOverride` / `approvalModeSkipsSessionMemoryForTool`),
+  真正的差异只在 **MCP 默认门**——此前只有 agentcore 有,Claude hook / Codex 对无
+  显式规则命中的 `mcp__*` 按策略默认放行,同一调用切内核即放宽。
+- **修法**:抽成三内核共用判定 `mcpDefaultGateDecision`(放在模式覆盖之前:
+  bypass_all 仍放过、ask_all 照 require、显式规则优先),agentcore / Claude hook /
+  Codex 三处调用点同源。
+- **能力差异(明确解释)**:Codex app-server 现只对命令执行 / 文件改动 / 权限提升
+  请求审批,`mcp__*` 调用不经本入口上报——门在该内核当前不可达;协议日后上报即
+  自动生效(调用点已就位)。Claude 内核的 mcp__ 调用经 PreToolUse hook 上报,门生效。
+- **测试**:纯判定 6 例;Claude hook 四场景(默认弹卡 / bypass 放过 / ask_all 弹卡 /
+  显式规则优先;变异检查去掉门即失败在「门未生效」);Codex 钩子层模式四场景
+  (ask_all / read_only 升弹卡、bypass 放过、默认本地放行);既有 agentcore MCP 门
+  用例照常绿。
+- **真机状态**:agentcore 的 MCP 门此前批次已真机;Claude / Codex 钩子路径本轮为
+  单测三侧 ✓,真机未跑(需 222.1 上起 Claude Code / Codex 会话并触发 mcp__ 调用)。
+- services 包全量:进程组杀死 / 后台工具 journal / peer lan push 等 timing 用例在
+  docker 下轮换失败(两轮各不同),与本批无关;审批 / 子 agent / 快照相关组全绿。
+
+**RUN 板块状态**:RUN-01 ✓、RUN-02 ✓、RUN-07 ✓(单测三侧;Codex MCP 能力差异已
+记录)。余项以 §9.50 终态为准(RUN-06/11 早在 §9.37 已 ✓;RUN-03 见 §9.49;
+RUN-04/05/09 见 §9.50)。
+
+### 9.49 RUN-03——agent 退出后不留下仍会改文件的旧回合进程（2026-12-06）
+
+P0,S。alianggate `715b6e1e`,222.1 **v1.1.239-local**。
+
+- **现状核对**:三套兜底里两套已存在——优雅退出(SIGTERM)走 `RunForeground` →
+  `ShutdownInflightRuns` 取消在跑回合并触发进程组杀;Windows 托管树在 Job Object
+  (KILL_ON_JOB_CLOSE)里,agent 一死内核整树回收;Linux systemd 部署由
+  `KillMode=control-group` 兜底(真机实证:主进程 `kill -9` 后 `sleep 600` 被
+  systemd 收走)。**缺口**是不经 systemd 的 POSIX 环境(macOS / 手动
+  `aliang agent`):agent 被 SIGKILL/OOM 杀死时工具 shell / 内核 CLI 树成孤儿,
+  继续跑、继续改文件。
+- **修法**:每个托管命令的环境带 `ALIANG_HOSTED_TREE_OWNER=<agent pid>` 标记
+  (子孙继承;`MarkHostedEnv` 剔除继承来的陈旧标记、恒留一条)——内核 CLI 经
+  `agentChildProcessEnv()`,工具 shell(前台 / 后台)在 `tools_shell.go` 两处 env
+  赋值点;agent 启动第一件事 `ReapOrphanedHostedTrees`:扫 `/proc`(Linux)/
+  `ps -E`(macOS),owner 已死且不是本进程的标记进程按进程组整组 SIGKILL。不碰:
+  无标记的独立进程与系统服务、owner 仍活的树(别的 agent 实例)、本进程自己的树。
+  没用 `Pdeathsig`:它的语义是「父线程死亡」而非父进程,Go 的 Start goroutine
+  退出会误杀仍在用的子进程。
+- **真机(v1.1.239,222.1)**:① 真实工具进程 `sleep 600` 的 `/proc/<pid>/environ`
+  带 `ALIANG_HOSTED_TREE_OWNER=<agent pid>`;② 造一个 owner 已死的孤儿组 + 一个
+  无标记对照进程(都脱离 agent cgroup),`systemctl restart` agent:优雅路径
+  `[ai.run.kill] reason=agent_shutdown` + `finalized_inflight_runs count=1`,在跑
+  回合的 `sleep 600` 被收;新 agent 启动 `hosted-tree-reaper: orphan pid=…
+  owner=…(dead)` → `reaped_orphaned_hosted_trees count=1`,孤儿组清掉、对照进程
+  存活。清理器跑在本地 server 起来之前,「恢复可用后 5 秒内」由构造保证。
+- 测试:`MarkHostedEnv`(剔除陈旧 / nil 继承落标记);清理器集成用例(孤儿组
+  Wait 回收 + 组内无残留、无标记独立进程与本进程的树存活)+ 解析用例;
+  `agentChildProcessEnv` 带标记用例;agentcore 包全绿。
+- 未覆盖:MCP server 子进程的 env 不经上述两处(走 mcp 客户端库的 transport),
+  崩溃后可能遗留;MCP server 不直接改用户文件,先记为已知缺口。
+
+**RUN 板块状态**(更正:RUN-06/RUN-11 早在 §9.37 已 ✓,此前余项多列):RUN-01 ✓、
+RUN-02 ✓、RUN-03 ✓、RUN-06 ✓、RUN-07 ✓、RUN-11 ✓。余:RUN-04/05/08/09/10/12
+(见 §9.50:RUN-04/05/09 本日收口)。
+
+### 9.50 RUN-04 / RUN-05 / RUN-09——中断记录、一键续跑与连续中断熔断（2026-12-07）
+
+P0/P1,S–M。alianggate `c6695874…f59a5587`(6 提交),222.1 **v1.1.244-local**。
+
+- **链计数(RUN-04)**:`interruptedMarker` 加 `Count`——中断上报成功时 +1;新回合
+  起跑只停用说明(`deactivate`,Reason 清空、计数保留);只有回合**正常完成**
+  (`clearRunning` 且 activity 无 killReason)才 `resetInterruptedChain` 清零;被杀
+  (看门狗 / 判死 / 优雅退出 agent_shutdown)的回合不算成功。原因文案 ≥2 次带
+  「(N consecutive interruptions)」;上报帧带 `interrupt_count`。
+- **记录保留(RUN-09)**:中断说明作为 `role=system` 的 msg 行落 journal(message_id
+  与详情注入行同式,带 interrupt_count);展示读侧(详情 inventory / 快照)只放行
+  这一种 system 行且不计消息数,模型上下文读侧不喂;`summarizeVibeTranscriptForDisplay`
+  此前丢弃全部 system 行(续跑后记录整体消失)→ 放行 `interrupted-` 前缀行。
+- **一键续跑(RUN-05/09)**:说明行三条来源(详情 / 快照 / 终态帧 agent_restart)同口径
+  识别为 `run_interrupted`(终态帧为 run_terminal+resume),气泡渲染「继续」(同一
+  会话发续跑文案:先核对已完成动作、不重复执行)与「重新开始」(重发上一条提问 +
+  核对提示,经 confirm);`resumeInterrupted` 以最新说明为准,连续 ≥3 次拒绝。
+- **对账判据两处修**:① `untilInterrupted` 对账绕过 5 分钟 TTL(同一会话连续中断
+  时上一次对账刚盖的戳把后面几次全挡住,第 2/3 次说明进不来);② 「说明已到位」
+  以详情顶层 `interrupted_active` 为准(说明行持久化后,只看转录会被旧说明满足,
+  在上报前提前 apply 把在跑气泡顶掉)。
+- **真机(v1.1.244,222.1,`sleep 600` 回合三连 kill)**:第 1 次中断 → 说明带
+  「继续 / 重新开始」;一键继续 → 模型先核对第一步(文件存在、不重复创建)再接着
+  执行;第 2 次 → 说明「(2 consecutive interruptions)」,两条说明按序都在(journal
+  2 行);第 3 次 → 「(3 consecutive interruptions)」+「已连续中断 3 次,请先人工
+  处理」,无按钮;点旧说明的「继续」被拒绝、不起回合、输入框未锁。优雅退出
+  (换装)杀掉在跑回合不清链计数(242 真机抓到并修)。
+- 测试:Go 链计数 / 持久化读回 / 详情 active 标记 / clearRunning 仅成功清零;
+  前端说明行类型与计数 / 气泡三态 / 续跑文案 / 重新开始确认 / 熔断拒绝 / TTL
+  绕过 / active 判据;142 文件 1707 绿。
+- 未覆盖:PhoneServer / 手机端尚未消费 `interrupt_count`(手机侧只看 collapse
+  文案),熔断提示与一键续跑目前只在网页;PhoneServer 锚点未变(v1.0.117)。
+
+**RUN 板块终态**:RUN-01/02/03/04/05/06/07/09/11 ✓。余:RUN-08(能力矩阵 7.5 人日)、
+RUN-10(P2,依赖 RUN-08)、RUN-12(Windows 7 天真机观察)。
+
+### 9.51 SUB-02——子 agent 实时文本:agentcore 子 run 的 text_delta ≤1 帧/秒下发（2026-12-07）
+
+P1,M(agentcore 侧);claude 侧不流式(既有口径)。alianggate `a3cf08ed` + `88ce69e7`,
+222.1 **v1.1.245-local**。
+
+- **缺口**:内置内核子 run `Emit=nil`(spec §3 帧隔离),文字只在回合结束时落
+  sidechain——用户看不到它在写什么。
+- **修法**:子 run 的 `Emit` 接只解析 `text_delta` 的出口 → `mirror.textDelta`
+  (记录尾部 2000 rune、喂看门狗进度钟、每 task ≥1s 一帧 + 窗口内尾随补发)→
+  `ai.subagent` progress 帧带 `text`;不向父 delta 流写任何 `ai.delta`。
+  `finish` 清空 text(终态以 summary/result 承载);首回合纯文本的子 run 文字
+  产出即 progress 相(否则一直停在 started)。
+- **网页**:帧映射 / reducer 最新覆盖(不带 text 的工具 progress 帧不抹尾部)、
+  终态清空;`SubagentDetail` 运行中渲染「正在写…」尾部预览(滚动、2000 rune 封顶)。
+- **真机(v1.1.245,222.1)**:派 researcher 写 1500 字长文——WS 钩子抓到 12 条
+  progress 帧带 text,746 → 1715 字,严格每秒一帧;终态帧无 text;面板在文本
+  窗口内出现「正在写…」块。首轮采样落在窗口外(子 run 首个 LLM 调用含 ~35s
+  思考)误判未渲染,复测抓到。
+- 测试:Go 实时帧 / progress 相 / 终态无 text / 零 ai.delta + 解析器;前端 reducer /
+  帧映射 / 消费链全链 / 详情面板 / 面板随新数组实时渲染;142 文件 1711 绿。
+- 未覆盖:PhoneServer structured event 当前剥离未知字段,手机端暂不消费 `text`
+(需服务端 schema + RN);claude 子 agent 的 Task 文本到 agent 时已是整段。
+
+**SUB 板块状态**:SUB-02 ✓(agentcore + 网页;手机端待 PhoneServer schema)、
+SUB-04 ✓、SUB-06 ✓、SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/20 ✓。
+余:SUB-01/03/05/08/09/10/11/17/18/19(主体 PhoneServer 帧型 / RN,或需产品决策)。
+
+### 9.52 RUN-08——内核能力矩阵:一个接口说清每个内核能做什么、不能做什么（2026-12-07）
+
+P1,S–M。alianggate `34941abc`…`663a57c0`,222.1 **v1.1.247-local**(二进制 sha
+be0935c3,之后两提交仅格式)。
+
+- **真值来源是代码,不是印象**:核对推翻两条旧记忆——agentcore 已支持 effort
+  (`output_config.effort` 经 `NormalizeEffortLevel` 归一,档位 low…ultracode)与图片
+  输入(`buildClaudeImageBlocks` → image 块)。矩阵里每条 ✗ 都有代码依据:recall
+  仅 agentcore(`ai.run.start` 锚点 provider!=agentcore 静默忽略)、codex 无子 agent
+  与后台 shell、agentcore 无 goal(注入不了报告环境);其余全支持。
+- **接口**:`GET /api/agent/capabilities`(全内核)/ `?provider=<别名>`(单内核,未知
+  400):每内核 `{provider, display_name, available, unavailable_reason?, capabilities:
+  {key: {supported, reason?}}}`,12 项能力键稳定(image_input / effort / thinking /
+  steer / recall / subagents / background_shell / mcp / slash_commands /
+  permission_modes / peer_tools / goal)。外部 CLI 内核可用性看 PATH,不可用给安装
+  提示(内核语义仍给出,「装好就能用」预告)。
+- **网页**:`useProviderCapabilities` 进页拉一次缓存;矩阵缺席 / 失败 / 未知 provider
+  一律按支持渲染(矩阵的职责是把「不支持」说清,不能在自己缺席时锁 UI)。composer
+  的推理力度 chip 与图片附件按钮按矩阵禁用、`title` 给原因(chip 另标「不支持」)。
+  命令入口(slash 清单)本就按 provider。
+- **真机(v1.1.247,222.1)**:全内核 200(agentcore ✗goal / claude ✗recall / codex
+  ✗recall+subagents+background_shell,原因文案到位,三个 CLI 均在 PATH);
+  `?provider=codex` 200、`opencode` 400;仪表盘进页已消费(200),AliangCode 会话
+  的 effort / 附件按代码事实为支持态。
+- 测试:Go 真值表(全登记 / ✗必带原因 / ✓不带原因 / 核对差异逐条)+ 别名归一 +
+  不可用原因;前端 composable 三态 + composer 门控两态;144 文件 1716 绿。
+- 未覆盖:手机端消费(PhoneServer 接同一接口 + RN 渲染);网页聊天窗当前只跑
+  AliangCode,composer 门控在真机上没有可见的 ✗ 场景(agentcore 支持 effort /
+  图片),门控逻辑由单测钉死。
+
+**RUN 板块终态**:RUN-01/02/03/04/05/06/07/08/09/11 ✓。余:RUN-10(P2 排队,依赖
+RUN-08 已就位)、RUN-12(Windows 7 天真机观察)。
+
+### 9.53 快赢 #9 / SUB-03(网页)——子 agent 单停与追加指令（2026-12-08）
+
+P2,S。alianggate `bce9cbf8` + `285f5271`,222.1 **v1.1.249-local**。
+
+- agent 侧 `ai.subagent.control`(stop|steer)与 `control.ack` 回执早已有,网页没接。
+  composable `controlSubagent(taskId, action, content)`:下行控制帧、按 task_id 落定
+  等待中的 Promise(10s 超时)。ack 帧不带 session_id,必须在 handleAIEvent 顶部
+  「无目标会话」路由守卫之前消费——放 switch 里会被当无主帧丢弃(单测抓到)。
+- `SubagentDetail`:运行中且可控(agentcore 会话 + 能力矩阵 subagents ✓)时渲染
+  「停止此任务」与追加指令输入;回执落成面板内一行反馈(not_found 等取 agent 人话)。
+  入口门控经 ChatPage → SubagentPanel → SubagentDetail 下传 controllable +
+  controlSubagent(组件不自己实例化 composable)。
+- 被停止的子 agent 报告改按「已停止」口径(此前「执行失败: context canceled」);
+  isError 保持 true,phase 仍 interrupted;真失败仍是「执行失败: <err>」。
+- **真机(v1.1.249,222.1)**:派 researcher 写 3000 字长文 → 面板运行中出现控制区 →
+  追加指令回执「指令已排队,子 agent 下一轮会读到」→「停止此任务」→ 子 agent
+  「已中断」、控制区消失、父回合继续。
+- 测试:composable 控制帧 / 回执落定 / 他人回执不误落 / socket 未开 error;详情
+  面板运行中渲染并调用、终态与不可控不渲染;桥的停止口径;144 文件 1718 绿。
+- 未覆盖:手机端入口(RN);追加指令的「下一轮读到」目前只有回执,子 run 读完
+  没有可见确认(journal turn 行会体现)。
+
+**SUB 板块状态**:SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-06 ✓、SUB-07 现有实现
+已覆盖、SUB-12/13(网页)/14/15/16/20 ✓。余:SUB-01/05/08/09/10/11/17/18/19(主体
+PhoneServer 帧型 / RN,或需产品决策)。
+
+### 9.54 SUB-19——只读查看子 agent 的逐回合对话（2026-12-08）
+
+P2,S。alianggate `516d663c`,222.1 **v1.1.250-local**。
+
+- journal 早已按回合落 sidechain(`kind=subagent_turn`:text / thinking / tokens),
+  读侧没消费、面板没有展示入口。
+- **agent**:inventory 扫描器把 `subagent_turn` 行按行序归组进 `entry.Turns`
+  (孤儿行跳过、不进主转录、不计数);每回合正文封顶 4000 rune、思考 1000、每任务
+  最多 60 回合(读侧有界);清单 / 同步出口仍剥离整个 subagents(详情 API 专供)。
+- **网页**:详情映射 `turns`(坏行过滤);`SubagentDetail` 渲染可展开的「逐回合
+  内容(N)」——每回合正文经 markdown、思考过程可展开、带用量;无 turns 不渲染。
+  详情重拉时运行中条目的实时文本尾部(SUB-02)以帧态为准,不被详情整包抹掉。
+- **真机(v1.1.250,222.1)**:派 researcher「先 Bash `echo sub19-turns` 再汇报」
+  (工具回合 + 文本回合)→ 完成后面板「逐回合内容(2)」:回合 1 思考 + 工具调用、
+  回合 2 汇报真实输出,按序可展开。入口路径:状态条 / 任务活动抽屉(subagent 源)
+  「查看详情」→ 子 agent 面板;会话信息抽屉的子 agent 行也指向同一面板。
+- 测试:Go 回合行归组 / 孤儿行 / 超长截断;前端 turns 映射 + 面板渲染;144 文件
+  1720 绿。
+- 未覆盖:手机端展开入口(RN);本地草稿会话重开后面板条目要等帧或详情刷新
+  才出现(SUB-18 范畴)。
+
+**SUB 板块状态**:SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-06 ✓、SUB-07 现有实现
+已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。余:SUB-01/05/08/09/10/11/17/18
+(主体 PhoneServer 帧型 / RN,或需产品决策:SUB-08 工作区隔离、SUB-09/10 跨内核
+/跨设备委派、SUB-11 多 agent 编排)。
+
+### 9.55 SUB-01(网页)——子 agent 入口条不再按内核门控（2026-12-08）
+
+P1,XS。alianggate `ac86896e`,222.1 **v1.1.251-local**。
+
+- 入口条此前 `v-if="activeIsAgentcore && activeSubagents.length"`,电脑发起的 Claude
+  会话在网页看不到子 agent 入口。改为只看是否有子 agent 帧(agentcore 桥 / claude
+  Task 生命周期帧);单停 / 追加指令等控制入口仍按能力矩阵单独门控。
+- 测试:claudecode 会话入口条显示用例;144 文件 1721 绿。
+- 真机:未单独跑——需 222.1 上有带 Task 的 Claude 会话样本(生命周期帧覆盖按
+  规格书「Codex 先采集真实事件样本后确定」口径待验);agentcore 路径不受影响。
+
+**SUB 板块状态**:SUB-01(网页)✓、SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-06 ✓、
+SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。余:SUB-05/08/09/
+10/11/17/18(主体 PhoneServer 帧型 / RN,或需产品决策)。
+
+### 9.56 DEBT-11——能力矩阵诚实声明「检测到 ≠ 能发起」:OpenCode / Gemini / Pi 整体不可用（2026-12-08）
+
+P2,S。alianggate `672e1493`,222.1 **v1.1.252-local**(二进制 sha `2f927d90`)。
+
+- **半死路径的真值**:`resolveAgentAITool` → `validateApprovalCapableProvider` 对
+  opencode 无条件拒(没有 Aliang 审批桥);gemini / pi 连 `normalizeAgentAIProvider`
+  词表都不在,run 路径直接 "unsupported AI provider"。但 `detectAgentTools` 仍检测
+  并上报三者——用户在设备画像里看得到,却发不起。矩阵此前只登记 3 内核,
+  `?provider=opencode` 返 400,等于把这个缺口藏起来。
+- **矩阵 3 → 6**:opencode / gemini / pi 整体 `available=false`、`unavailable_reason`
+  点名「仅检测上报,不支持发起对话」、12 项能力全 ✗ 且原因同源;可用性判定优先于
+  PATH 探测(装了 CLI 也不改结论)。别名 Open-Code / gemini-cli / pi 归一,显示名不
+  回落 "AI"。`?provider=opencode` 从 400 改 200。
+- **网页**:`normalizeDeviceProvider` 直通三内核——此前 opencode 会话被归成 claudecode,
+  续聊会拿 Claude Code 去跑一个 OpenCode 会话;`useProviderCapabilities.providerInfo`
+  暴露整内核可用性;composer 对不可发起的内核灰掉输入 / 发送 / 附件并常驻原因,
+  停止键保留(运行中自救出口);矩阵缺席仍按可用不锁 UI。
+- 真机(v1.1.252):全内核矩阵 6 条,三项不可用原因到位、能力全 ✗;`Open-Code` /
+  `gemini-cli` 200、`cursor` 400;聊天页进页消费矩阵 200,AliangCode 会话无门控、
+  发送可用、控制台无错误。composer 门控由单测钉死(三态:不可发起 / 可用 / 外部
+  disabled 同源)。
+- 测试:Go 真值表(6 内核全登记 / 三项整体 ✗ 原因同源 / 可用内核不受影响 + 别名
+  归一 + 未登记 400);前端 145 文件 1726 绿;`go build ./cmd/aliang ./app/http/...`
+  + vet 干净。
+- **未覆盖**:DEBT-11 后两子项——「TUI 注入不在守护范围内」「Windows 不支持 TUI
+  注入」——是 TUI 壳(`claude_` / `codex_` 设备会话)的平台面,矩阵按内核建模表达
+  不了;网页侧对无 steer 目标的壳已有 `steerBlocked` 常驻说明,Windows 侧随 RUN-12
+  的 7 天真机观察一并核对。
+
+**DEBT 板块状态**:DEBT-03 ✓、DEBT-07 ✓、DEBT-08 ✓(简单版)、DEBT-11 ✓(矩阵两条;
+TUI 壳两条见上)、DEBT-02 方案一 ✓(进一步收敛待定)、DEBT-09 内部集群口令轮换
+(用户指示先不管)。余:DEBT-01(已采纳乙′,随组网)、DEBT-04/05(随 SYNC-05/06/07)、
+DEBT-06(随关联需求拆)、DEBT-10(独立立项,排在组网前)、DEBT-12(随 SYNC-14 / NET-11)。
+
+### 9.57 SUB-05——子 agent 稳定身份:父回合归属显式落键,重开草稿可定位（2026-12-08）
+
+P1,S。alianggate `6fd51626`…`b691183d`,222.1 **v1.1.254-local**(二进制 sha `e3a526f6`)。
+
+- **核对结论(身份本身已稳)**:task_id = `agentcore-<父回合 messageID>-<桥名>-<序号>`,
+  由(父消息,桥,派发顺序)确定性生成——同一父回合重复投递落同一 id,reducer 按
+  taskId 去重只剩一项;两次独立派发按序号可区分;跨回合同名子 agent 因父消息 id
+  不同绝不串条(`TestReadAgentCoreSubagentSameNameCrossTurnsNoMerge` 钉死)。帧带
+  `message_id`,网页按它做父回合归并(SUB-20)。
+- **真正的缺口**:journal `subagent start` 行不写 `message_id`,详情条目
+  (`AgentVibeSubagent`)也没有这个字段——详情重拉把条目的父回合归属洗成 null,按父
+  回合归并散掉;task_id 里虽嵌着,但客户端 id / 桥名都可含「-」,读侧拆不可靠。网页
+  重开的本地草稿子 agent 面板是瞬态(不落 localStorage),终态会话永远等不到帧 →
+  入口条出不来。
+- **修**:写侧 `appendSubagentStart` 增 messageID(start / queued→started 两处都传
+  mirror 的父回合 id,空值不落键保持旧形状);读侧 `AgentVibeSubagent.MessageID`
+  透出 `message_id`(旧行不拆 task_id 猜);网页 `ingestDetailSubagents` 详情无
+  message_id 时沿用同 task 帧态(运行中与终态都保留);`reconcileDraftWithJournal`
+  对账顺手装配子 agent;`reconcileRestoredActiveDraft` 非中断形态的重开草稿主动拉
+  一次详情装配(无 aiSessionId 不发请求)。
+- 真机(v1.1.253 / 254,222.1):journal start 行带 `"message_id":"mxdn64qinvc02i"`,
+  与 task_id 前缀一致;详情接口 `subagents[0].message_id` 到位;刷新重开后入口条自动
+  出现「子agent 1 已完成 查看详情」,会话信息抽屉 researcher 条目 2m3s / 4,693 tokens。
+- 测试:Go 写侧契约(start 行带 message_id)+ 读侧(message_id 透出 / 旧行省略)+
+  6 个夹具调用点;前端 145 文件 1731 绿(详情装配父回合保留两态 / 重开草稿装配 /
+  无 aiSessionId 不发请求)。
+- **真机暴露的旁支(不在本条范围,未动代码)**:「任务活动」抽屉里同一条子 agent
+  永远显示「运行中 · 排队等待并发槽」——数据源是云端操作流(PhoneServer 投影、agent
+  镜像),子 agent 操作停在 revision 2;PhoneServer 日志在回合收尾时成批
+  `pool connect failed`(池上限 10 / 连接超时 5s),`publishNativeOperation` 的 catch
+  把失败的终态投影吞掉。属 PhoneServer 侧(投影重试 + 池容量),单列待定。
+
+**SUB 板块状态**:SUB-01(网页)✓、SUB-02 ✓、SUB-03(网页)✓、SUB-04 ✓、SUB-05 ✓、
+SUB-06 ✓、SUB-07 现有实现已覆盖、SUB-12/13(网页)/14/15/16/19(网页)/20 ✓。
+余:SUB-08/09/10/11(需产品决策:工作区隔离 / 跨内核跨设备委派 / 多 agent 编排)、
+SUB-17/18(主体 PhoneServer 帧型 + RN)。
+
+### 9.58 SYNC-01——分段耗时可查:发起端 + 展示端两个视角补齐（2026-12-13）
+
+P1 前置,S(本轮补的是展示端视图)。PhoneServer `fc3c1c9` + `576f98f`,线上镜像
+`aliang-20261213-sync01-fc3c1c9` = **v1.0.118**。
+
+- **盘点结论(服务端与发起端视角早已在)**:`ai_turn_timings` 按 run 落 6 段(请求→
+  派发 / 派发→回执 / 请求→开跑事件 / 开跑→首段 / 设备开跑→首段 / 请求→回合结束),
+  admin `GET /api/admin/ai/turn-timings` 支持按 session / run 查最近 7 天,并按
+  `request_channel`(手机 WS / HTTP / 桌面仪表盘 / 服务端 / 未知)分组出 P50/P95/
+  样本数,`insufficient_samples`(<20)显式标记;admin 会话页「最近 7 天的回合耗时」
+  面板已可按回合 ID 查、按请求通道筛。
+- **缺的一半**:`ai_client_render_timings`(手机/网页 × 首段/后续的上屏延迟)只有
+  接口 `GET /api/admin/ai/client-render-timings`,没有任何界面——验收里「按手机 /
+  网页展示端分别查看 P50/P95 和样本数」看不到。
+- **补**:admin 回合耗时面板展开时并行拉取上屏延迟(与回合耗时分开请求、分开
+  报错),固定四行(手机/网页 × 首段/后续),没样本的组保留空行并标「样本不足」,
+  表头给 7 天窗口与总样本数。纯函数 `renderTimingRows` / `formatDurationMs` 抽出
+  加测。
+- 验证:tsc 干净;web 测试 4 文件 33 绿(新增 renderTimingRows 3 例);vite bundle
+  构建通过;镜像 digest `6cb30b4b…` 推 register.liang.home,k8s `nursor/aliang-
+  phone-agent-server` rollout 1/1;pod 内 health 200、admin 页 200 且入口 html 指向
+  新 bundle、`client-render-timings` 无鉴权 403 admin_only(路由挂上+闸生效);
+  重启后 3 台设备 7s 内重连,无 pool connect failed。
+- **未覆盖**:「逐帧从内容产出到客户端上屏的延迟」——写侧按设计每 run 只采首段
+  1 次 + 后续 5 次(避免长回答刷爆上报),是采样不是逐帧;要逐帧得改采样策略并评估
+  上报量。管理页里带数据的实际呈现需 admin 登录后目视(我没有 admin 口令)。
+
+**SYNC 板块状态(仅列本单有证据的)**:SYNC-01 ✓(发起端 + 展示端视图齐)、SYNC-03/04
+恢复 ✓(§9.11)、SYNC-06 断连收口 ✓(服务端片 `f68a8d1` 已随 v1.0.113 上线)、
+SYNC-07 幂等 ✓、SYNC-09 改名同步 ✓、SYNC-13 探活 ✓(快赢 #8)、SYNC-15/16 ✓。
+快赢 #1/#2/#3/#5/#7(TUI 注入回显 / 回前台探测 / 活跃回合续订 / 快照读取并行 /
+重复快照合并)当时未在本文档单独立项记录——已随 §9.59 逐条核对并落档。
+
+### 9.59 快赢 #5 落地 + 快赢 #1/#2/#3/#7 逐条核对（2026-12-14）
+
+S。alianggate `6ae004d8`,222.1 **v1.1.255-local**(二进制 sha `46c26bea`)。
+
+- **核对结论(#1/#2/#3/#5/#7 此前没有单独记录,逐条对代码)**:
+  - **#2 回前台探测并条件重连**:现状「socket OPEN 即不动,否则重置预算重连一次」
+    (`recoverChatSocketAfterInterruption`);半开连接由快赢 #8 的 10s 周期探测兜住。
+    机制在;探测流量 / 误判 / 恢复耗时的统计没有留痕。
+  - **#3 活跃回合继续订阅**:手机前台 `presence.alive(viewed_session_id)` 持续
+    touch interest 续订,回页重开详情会重新触发 subscribe(PhoneServer
+    `sessionSubscriptions.ts`,30 分钟无 interest 才过期);容量与回合结束后释放的
+    实测没有留痕。
+  - **#7 合并重复快照刷新**:订阅发送点 9 处(进页 / 重连 / 恢复 / 续订各一路),
+    本轮真机未复现重复快照;按过审决定「先复现再合并」,未动。
+  - **#1 TUI 注入确认与回显**:是实测项,需要 222.1 / 0.196 上有在跑的 TUI 壳,
+    本轮未做。
+- **#5(改了)**:快照构建每次 `os.ReadFile` 整个 journal 并逐行解析(长会话几十
+  毫秒级),此前同步跑在 WS 读循环上——期间该连接的入站帧(审批答复 / 心跳 / 其它
+  订阅)全部排队。改为 `buildAndSubscribeSnapshot`:默认同步(测试与直构路径的
+  「订阅 → 快照」断言保持确定性),生产接线处开启;离读循环走单 worker FIFO 队列,
+  同一连接上先后多次订阅的快照按序入队(旧快照后到整体替换新状态 = 2026-11-09
+  吞流根因同款形态,不会发生);读仍在订阅之前,构建期间本连接未订阅、期间 delta
+  不投递;队列 64 满则阻塞入队,不丢订阅。远端 / 本地两个调用点同改。
+- 测试:离读循环三订阅交错按序到达 + 两会话均订阅上;默认同步开关断言;相关组
+  (`Dispatch/Remote/Subscribe/AISocket/Snapshot/Origin/PumpDeath`)绿;`-race` ×3
+  绿;`go build ./cmd/aliang ./app/http/...` + vet 干净。
+- 真机(v1.1.255):刷新重开历史完整、子 agent 入口条与详情在;实时回合「收到」
+  正常上屏收口;再重开 = [提问, 回答] 不重不漏;agent 日志 0 panic / 0 订阅错误。
+- **未覆盖**:快照构建耗时本身没有量测(只消除了它对读循环的阻塞);#5 的「减少
+  冗余下行」(旧手机快照兼容、裁掉确认无消费者的转发)未动。
+
+**快赢清单状态**:#4 ✓、#5 ✓、#8 ✓、#9 ✓、#10 ✓(SUB-16/14)、#11 ✓(SUB-13/15)、
+#12 ✓(SUB-04 + RUN-01 结算)、#13 ✓(RUN-01)、#14 ✓(RUN-06);#2 / #3 机制在、
+量测缺;#7 未复现;#1 实测未做;#6(手机首段优先显示,RN 侧)未做。

@@ -203,9 +203,8 @@ func runShell(ctx context.Context, kind string, input map[string]interface{}, en
 	if projectDir != "" {
 		cmd.Dir = projectDir
 	}
-	if env.Env != nil {
-		cmd.Env = env.Env
-	}
+	// nil 也显式落环境:继承路径同样要带托管树 owner 标记(RUN-03)。
+	cmd.Env = MarkHostedEnv(env.Env)
 
 	var stdout, stderr strings.Builder
 	// 各自独立封顶，避免 stderr 刷屏挤掉 stdout。
@@ -346,9 +345,7 @@ func runShellBackground(shellPath string, args []string, dir string, cmdEnv []st
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	if cmdEnv != nil {
-		cmd.Env = cmdEnv
-	}
+	cmd.Env = MarkHostedEnv(cmdEnv) // nil 也显式落环境(同上:继承路径带标记)
 	// 单一合并写入口（stdout/stderr 按到达顺序交织，与 Claude Code 后台任务
 	// 同形态）；handle 自身并发安全。
 	cmd.Stdout = handle

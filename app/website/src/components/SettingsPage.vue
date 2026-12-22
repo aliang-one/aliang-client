@@ -306,7 +306,7 @@
           <div>{{ t('settings_copyright') }}</div>
           <div class="flex gap-4 uppercase tracking-tighter">
             <a class="hover:text-primary" href="javascript:void(0)" @click.prevent="openTutorialDocs('usage-guide')">{{ t('settings_docs') }}</a>
-            <a class="hover:text-primary" href="javascript:void(0)">{{ t('settings_privacy') }}</a>
+            <a class="hover:text-primary" href="javascript:void(0)" @click.prevent="dataPrivacyOpen = true">{{ t('settings_privacy') }}</a>
             <a class="hover:text-primary" href="javascript:void(0)">{{ t('settings_github') }}</a>
           </div>
         </div>
@@ -324,6 +324,8 @@
         <div class="settings-content hidden" data-content="system"></div>
         <div class="settings-content hidden" data-content="config-sync"></div>
       </div>
+
+      <DataPrivacyDialog :open="dataPrivacyOpen" @close="dataPrivacyOpen = false" />
     </div>
   </div>
 </template>
@@ -347,6 +349,7 @@ import ModelMappingSettings from './settings/ModelMappingSettings.vue';
 import SystemRunModeSettings from './settings/SystemRunModeSettings.vue';
 import AppearanceSettings from './settings/AppearanceSettings.vue';
 import AgentPage from './settings/agent/AgentPage.vue';
+import DataPrivacyDialog from './settings/agent/DataPrivacyDialog.vue';
 import SectionHeader from './settings/SectionHeader.vue';
 import { normalizeAgentCoreTuning, normalizePeerMCPConfig, normalizeOpenVikingConfig } from '../utils/agentCoreSettings';
 import { useNavigation } from '../composables/useNavigation';
@@ -668,6 +671,7 @@ export default {
     SystemRunModeSettings,
     AppearanceSettings,
     AgentPage,
+    DataPrivacyDialog,
     SectionHeader
   },
   setup() {
@@ -697,6 +701,8 @@ export default {
         { key: 'endpoints', labelKey: 'settings_subEndpoints' }
       ],
       presetProviders: [],
+      // 「数据与隐私」知情弹层:仅由页脚「隐私」链接打开(零弹窗触达纪律,spec §6.1)。
+      dataPrivacyOpen: false,
       customerConfig: createDefaultCustomerConfig(),
       customerConfigVersion: '',
       customerConfigError: '',

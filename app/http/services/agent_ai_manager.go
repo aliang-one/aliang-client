@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -158,6 +159,25 @@ func (m *agentAIManager) approvalService() *AgentService {
 		return m.service
 	}
 	return GetSharedAgentService()
+}
+
+// kickPolicySyncBeforeRun 后台刷新设备审批策略,不阻塞 agent 读循环(快赢 #4)。
+// 用 context.WithoutCancel 脱离回合 ctx:回合秒结束时正在进行的拉取不会被取消——
+// 否则 ensurePolicyBeforeRun 会把一次被取消的拉取当成「已检查」而整个节流窗口
+// 不再重试。函数自带 3s 超时,后台 goroutine 不会悬着。返回完成通道供测试/优雅
+// 退出等待刷新(含落盘)真正结束;无审批服务时返回已关闭的通道。
+func (m *agentAIManager) kickPolicySyncBeforeRun(ctx context.Context, projectPath string) <-chan struct{} {
+	done := make(chan struct{})
+	svc := m.approvalService()
+	if svc == nil {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		svc.ensurePolicyBeforeRun(context.WithoutCancel(ctx), projectPath)
+	}()
+	return done
 }
 
 // agentAIActivity tracks whether an AI run is alive. A run is considered active

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -785,6 +786,213 @@ func TestApprovalHookCodexAutoApprovesSafeCommand(t *testing.T) {
 	}
 }
 
+// TestApprovalHookMCPDefaultGateParity RUN-07:MCP 默认门三内核一致——此前只有
+// agentcore 内核有这道门,Claude hook 按策略默认放行,同一 mcp__* 调用切到
+// Claude 即放宽。门生效判据 = 手机审批卡(pending 帧)真的发出;bypass_all 仍
+// 放过、ask_all 照 require、显式放行规则优先于门。
+func TestApprovalHookMCPDefaultGateParity(t *testing.T) {
+	const mcpTool = "mcp__srv__tool"
+	allowAll := ApprovalPolicy{
+		Scheme:          "custom",
+		DefaultDecision: decisionAutoApprove,
+		// 唯一规则只碰别的工具:证明「规则不命中」时门仍然生效。
+		Rules: []approvalRule{{ID: "unrelated-tool", Match: approvalRuleMatch{Tool: []string{"Other"}}, Decision: decisionAutoApprove}},
+	}
+	explicitAllow := ApprovalPolicy{
+		Scheme:          "custom",
+		DefaultDecision: decisionAutoApprove,
+		Rules:           []approvalRule{{ID: "mcp-explicit-allow", Match: approvalRuleMatch{Tool: []string{mcpTool}}, Decision: decisionAutoApprove}},
+	}
+	cases := []struct {
+		name     string
+		policy   ApprovalPolicy
+		mode     string
+		wantCard bool
+	}{
+		{"默认模式_无规则_mcp必须弹卡", allowAll, "", true},
+		{"bypass_all_门仍放过", allowAll, agentAIApprovalModeBypassAll, false},
+		{"ask_all_照require", allowAll, agentAIApprovalModeAskAll, true},
+		{"显式放行规则优先于门", explicitAllow, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupAgentPolicyTestEnv(t)
+			projectPath := setupAgentExecutionProjectForTest(t)
+			svc := NewAgentService()
+			t.Cleanup(svc.ai.closeAll)
+			setAgentCoreMCPTestPolicy(t, svc, projectPath, tc.policy)
+			mu, events, writer := captureAIWriter(t)
+			_, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			const sid = "s-mcp-gate"
+			svc.ai.sessions[sid] = &agentAISession{
+				id: sid, projectPath: projectPath, provider: "claudecode",
+				cancel: cancel, activeWriter: writer, approvalToken: "tok", runSeq: 1,
+				approvalMode: tc.mode,
+			}
+
+			type hookRes struct {
+				resp map[string]interface{}
+				err  error
+			}
+			ch := make(chan hookRes, 1)
+			go func() {
+				resp, err := svc.HandleAIApprovalHook(context.Background(), sid, "m1", "tok", map[string]interface{}{
+					"hook_event_name": "PreToolUse",
+					"tool_name":       mcpTool,
+					"tool_input":      map[string]interface{}{"q": "ping"},
+				})
+				ch <- hookRes{resp: resp, err: err}
+			}()
+
+			if tc.wantCard {
+				deadline := time.Now().Add(2 * time.Second)
+				var pending map[string]interface{}
+				for time.Now().Before(deadline) && pending == nil {
+					if evs := findAIEvents(mu, events, "ai.approval.request"); len(evs) > 0 {
+						pending = evs[0]
+					} else {
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
+				if pending == nil {
+					t.Fatal("门未生效:mcp__* 无规则命中应弹手机审批卡")
+				}
+				if tool, _ := pending["tool_name"].(string); tool != mcpTool {
+					t.Fatalf("审批 tool_name = %q, want %q", tool, mcpTool)
+				}
+				svc.ai.approval(map[string]interface{}{
+					"type":        "ai.approval.response",
+					"session_id":  sid,
+					"approval_id": pending["approval_id"],
+					"decision":    "decline",
+				}, writer)
+				select {
+				case r := <-ch:
+					if r.err != nil {
+						t.Fatalf("HandleAIApprovalHook: %v", r.err)
+					}
+					hookOut, _ := r.resp["hookSpecificOutput"].(map[string]interface{})
+					if remoteString(hookOut, "permissionDecision") != "deny" {
+						t.Fatalf("拒绝后 permissionDecision = %v, want deny", hookOut["permissionDecision"])
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("hook 未在拒绝后返回")
+				}
+				return
+			}
+			select {
+			case r := <-ch:
+				if r.err != nil {
+					t.Fatalf("HandleAIApprovalHook: %v", r.err)
+				}
+				hookOut, _ := r.resp["hookSpecificOutput"].(map[string]interface{})
+				if remoteString(hookOut, "permissionDecision") != "allow" {
+					t.Fatalf("permissionDecision = %v, want allow", hookOut["permissionDecision"])
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("hook 未返回——本应本地短路放行")
+			}
+			if eventSeen(mu, events, "ai.approval.request") {
+				t.Fatal("该场景不应弹手机审批卡")
+			}
+		})
+	}
+}
+
+// TestApprovalHookCodexModeParity RUN-07:Codex 钩子层面的会话模式语义与 agentcore /
+// Claude hook 一致(三者共用 applyApprovalModeOverride,但此前只有 agentcore 有钩子
+// 级 ask_all 用例):ask_all / read_only 把策略 auto_approve 的命令升为弹卡;
+// bypass_all 把策略 require 放过。
+func TestApprovalHookCodexModeParity(t *testing.T) {
+	autoApproveBash := ApprovalPolicy{
+		Scheme:          "custom",
+		DefaultDecision: decisionAutoApprove,
+		Rules:           []approvalRule{{ID: "bash-allow", Match: approvalRuleMatch{Tool: []string{"Bash"}}, Decision: decisionAutoApprove}},
+	}
+	requireAll := ApprovalPolicy{Scheme: "custom", DefaultDecision: decisionRequireApproval}
+	cases := []struct {
+		name     string
+		policy   ApprovalPolicy
+		mode     string
+		wantCard bool
+	}{
+		{"ask_all_autoApprove升弹卡", autoApproveBash, agentAIApprovalModeAskAll, true},
+		{"read_only_命令升弹卡", autoApproveBash, agentAIApprovalModeReadOnly, true},
+		{"bypass_all_require放过", requireAll, agentAIApprovalModeBypassAll, false},
+		{"默认_autoApprove本地放行", autoApproveBash, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupAgentPolicyTestEnv(t)
+			projectPath := setupAgentExecutionProjectForTest(t)
+			svc := NewAgentService()
+			t.Cleanup(svc.ai.closeAll)
+			setAgentCoreMCPTestPolicy(t, svc, projectPath, tc.policy)
+			mu, events, writer := captureAIWriter(t)
+			run := agentAIRun{
+				sessionID: "cx-mode", messageID: "m", runSeq: 1, provider: "codex",
+				projectPath: projectPath, activity: newAgentAIActivity(), approvalMode: tc.mode,
+			}
+			type res struct {
+				r map[string]interface{}
+				e error
+			}
+			ch := make(chan res, 1)
+			go func() {
+				r, e := svc.ai.codexAppServerApprovalResult(context.Background(), run, writer,
+					"item/commandExecution/requestApproval",
+					map[string]interface{}{"command": "grep foo bar"}, nil)
+				ch <- res{r, e}
+			}()
+			if tc.wantCard {
+				deadline := time.Now().Add(2 * time.Second)
+				var pending map[string]interface{}
+				for time.Now().Before(deadline) && pending == nil {
+					if evs := findAIEvents(mu, events, "ai.approval.request"); len(evs) > 0 {
+						pending = evs[0]
+					} else {
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
+				if pending == nil {
+					t.Fatalf("模式 %q 应把命令升为手机审批卡", tc.mode)
+				}
+				svc.ai.approval(map[string]interface{}{
+					"type": "ai.approval.response", "session_id": "cx-mode",
+					"approval_id": pending["approval_id"], "decision": "decline",
+				}, writer)
+				select {
+				case got := <-ch:
+					if got.e != nil {
+						t.Fatalf("codexAppServerApprovalResult: %v", got.e)
+					}
+					if d, _ := got.r["decision"].(string); d == "" || d == "accept" {
+						t.Fatalf("拒绝后 decision = %v, want 非 accept", got.r["decision"])
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("codex 审批未在拒绝后返回")
+				}
+				return
+			}
+			select {
+			case got := <-ch:
+				if got.e != nil {
+					t.Fatalf("codexAppServerApprovalResult: %v", got.e)
+				}
+				if got.r == nil {
+					t.Fatal("expected a local decision result, got nil")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("codex 未本地短路——本应直接放行")
+			}
+			if eventSeen(mu, events, "ai.approval.request") {
+				t.Fatal("该场景不应弹手机审批卡")
+			}
+		})
+	}
+}
+
 // ---- Task 6: HTTP sync (ensurePolicyBeforeRun, per project path) ----
 
 // approvalPolicyTestServer serves the hash + full-policy endpoints and records
@@ -915,6 +1123,58 @@ func TestEnsurePolicySkipsWhenNoUserAuthorization(t *testing.T) {
 	svc.ensurePolicyBeforeRun(context.Background(), "/proj/p")
 	if hashHits != 0 {
 		t.Fatalf("should not hit server without user authorization, got %d", hashHits)
+	}
+}
+
+// 快赢 #4(SYNC-07):开跑前的策略同步改后台刷新——不阻塞调用方(读循环里点停止
+// 不再排队);调用方 ctx 立刻取消也不打断刷新(独立 ctx);刷新落地后策略更新,
+// 对本回合后续审批即时生效。
+func TestKickPolicySyncBeforeRunDoesNotBlockAndSurvivesCallerCancel(t *testing.T) {
+	setupAgentPolicyTestEnv(t)
+	var hashHits atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/agent/approval-policy/hash"):
+			hashHits.Add(1)
+			<-release // 握住 hash 请求,模拟慢网络
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":3,"hash":"sha256:new"}`))
+		case strings.HasSuffix(r.URL.Path, "/api/agent/approval-policy"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":3,"hash":"sha256:new","scheme":"custom","default_decision":"require_approval","rules":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	config.SetGlobalConfig(&config.Config{Core: &config.CoreConfig{AgentServer: server.URL}})
+
+	svc := NewAgentService()
+	authorizeAgentPolicyTestService(t, svc)
+	m := &agentAIManager{service: svc}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	start := time.Now()
+	done := m.kickPolicySyncBeforeRun(ctx, "/proj/p")
+	cancel() // 回合秒结束:调用方 ctx 立刻取消
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("kickPolicySyncBeforeRun blocked %s, want immediate return", elapsed)
+	}
+
+	// 放行慢请求:刷新必须完成(没有被 caller 的取消打断)、落地新策略并落盘,
+	// 等 goroutine 真正退出再让 cleanup 动缓存目录(否则 race)。
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("policy refresh goroutine did not finish after caller cancel")
+	}
+	if scheme := svc.effectiveApprovalPolicyForPath("/proj/p").Scheme; scheme != "custom" {
+		t.Fatalf("policy refresh did not land after caller cancel; scheme=%s", scheme)
+	}
+	if got := hashHits.Load(); got != 1 {
+		t.Fatalf("hash hits = %d, want 1", got)
 	}
 }
 

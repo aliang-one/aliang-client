@@ -5,6 +5,8 @@ import {
   subagentPhaseMeta,
   formatSubagentDuration,
   formatSubagentTokens,
+  subagentElapsedMs,
+  summarizeSubagentsByMessage,
 } from '../subagentPanel';
 
 // 构造 ai.subagent 事件帧的便捷工厂
@@ -71,6 +73,21 @@ describe('applySubagentEvent', () => {
     expect(out[0].lastTool).toBe('Read');
   });
 
+  // SUB-02:实时输出尾部随 progress 帧更新(最新覆盖);终态清空,报告以 result/summary 承载。
+  it('progress 帧带 text 更新实时尾部;终态清空 text', () => {
+    const seeded = [{ taskId: 't1', name: 'r', description: '', phase: 'started', currentStep: null, lastTool: null, toolUses: 0, totalTokens: null, durationMs: null, summary: null }];
+    const out1 = applySubagentEvent(seeded, ev('t1', 'progress', { text: '正在调研' }));
+    expect(out1[0].text).toBe('正在调研');
+    const out2 = applySubagentEvent(out1, ev('t1', 'progress', { text: '正在调研第一段结论' }));
+    expect(out2[0].text).toBe('正在调研第一段结论');
+    // 不带 text 的 progress 帧(工具行驱动)不抹掉已有尾部
+    const out3 = applySubagentEvent(out2, ev('t1', 'progress', { currentStep: '工具 #1', lastTool: 'Read' }));
+    expect(out3[0].text).toBe('正在调研第一段结论');
+    const out4 = applySubagentEvent(out3, ev('t1', 'completed', { summary: '结论' }));
+    expect(out4[0].text).toBeNull();
+    expect(out4[0].summary).toBe('结论');
+  });
+
   it('progress 未知 taskId 忽略(不新建)', () => {
     const out = applySubagentEvent([], ev('ghost', 'progress', { currentStep: 'x' }));
     expect(out).toHaveLength(0);
@@ -106,6 +123,56 @@ describe('applySubagentEvent', () => {
     const seeded = [{ taskId: 't1', name: 'r', description: '', phase: 'progress', currentStep: 'x', lastTool: null, toolUses: 2, totalTokens: null, durationMs: null, summary: null }];
     const out = applySubagentEvent(seeded, ev('t1', 'interrupted'));
     expect(out[0].phase).toBe('interrupted');
+  });
+
+  it('SUB-16:progress / 终态帧的 statusDetail 落到条目上,无载荷时保留旧值', () => {
+    const seeded = [{ taskId: 't1', name: 'r', description: '', phase: 'progress', currentStep: null, lastTool: null, toolUses: 1, totalTokens: null, durationMs: null, summary: null, statusDetail: null }];
+    const progressed = applySubagentEvent(seeded, ev('t1', 'progress', { statusDetail: 'kernel: thinking' }));
+    expect(progressed[0].statusDetail).toBe('kernel: thinking');
+    const out = applySubagentEvent(progressed, ev('t1', 'interrupted', { statusDetail: 'Stopped by user' }));
+    expect(out[0].statusDetail).toBe('Stopped by user');
+    // 终态帧不带 statusDetail 时不清空已写的说明
+    const again = applySubagentEvent(out, ev('t1', 'interrupted'));
+    expect(again[0].statusDetail).toBe('Stopped by user');
+  });
+
+  it('SUB-15:startedAt 盖章(新条目用 receivedAt;queued→started 补起点)', () => {
+    const out = applySubagentEvent([], ev('t1', 'started', { receivedAt: 1000 }));
+    expect(out[0].startedAt).toBe(1000);
+    const queued = applySubagentEvent([], ev('t2', 'queued', { receivedAt: 500, currentStep: '排队' }));
+    expect(queued[0].startedAt).toBeNull();
+    const begun = applySubagentEvent(queued, ev('t2', 'started', { receivedAt: 900 }));
+    expect(begun[0].startedAt).toBe(900);
+    // 已有起点(详情路径的 started_at)不被客户端首见时刻覆盖
+    const kept = applySubagentEvent([{ ...begun[0], startedAt: '2026-12-05T00:00:00.000Z' }], ev('t2', 'started', { receivedAt: 900 }));
+    expect(kept[0].startedAt).toBe('2026-12-05T00:00:00.000Z');
+  });
+
+  it('SUB-15:subagentElapsedMs 终态用 durationMs、运行中用起点、无起点/倒流为 0', () => {
+    expect(subagentElapsedMs({ phase: 'completed', durationMs: 4200 }, 999)).toBe(4200);
+    expect(subagentElapsedMs({ phase: 'progress', startedAt: 1000 }, 4500)).toBe(3500);
+    expect(subagentElapsedMs({ phase: 'started', startedAt: '1970-01-01T00:00:01.000Z' }, 3000)).toBe(2000);
+    expect(subagentElapsedMs({ phase: 'progress', startedAt: null }, 9999)).toBe(0);
+    expect(subagentElapsedMs({ phase: 'progress', startedAt: 5000 }, 1000)).toBe(0);
+  });
+
+  it('SUB-20:messageId 随 started/queued 帧落到条目;按父消息聚合(无 messageId 不计)', () => {
+    const out = applySubagentEvent([], ev('t1', 'started', { messageId: 'm-1', receivedAt: 1000 }));
+    expect(out[0].messageId).toBe('m-1');
+    const queued = applySubagentEvent(out, ev('t2', 'queued', { messageId: 'm-1', currentStep: '排队' }));
+    expect(queued[1].messageId).toBe('m-1');
+    const noId = applySubagentEvent(queued, ev('t3', 'started', { receivedAt: 1000 }));
+    expect(noId[2].messageId).toBeNull();
+
+    let list = applySubagentEvent(noId, ev('t1', 'progress', { toolUses: 2 }));
+    list = applySubagentEvent(list, ev('t2', 'completed', { durationMs: 1200 }));
+    const byMessage = summarizeSubagentsByMessage(list);
+    expect(byMessage.get('m-1')).toEqual({
+      total: 2, running: 1, queued: 0, completed: 1, failed: 0, interrupted: 0,
+    });
+    // t3 没有 messageId,不参与任何聚合
+    expect(byMessage.size).toBe(1);
+    expect(summarizeSubagentsByMessage(null).size).toBe(0);
   });
 
   it('终态后迟到 progress 不复活条目(phase 钉死+原引用)', () => {

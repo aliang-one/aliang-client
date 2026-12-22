@@ -75,6 +75,97 @@
       {{ successMessage }}
     </div>
 
+    <!-- —— 诊断(NET-09「为什么没用这条路径」/NET-11④「界面可核对实际路径」)——
+         last_dial 逐载体结果:used=本次承载;failed=尝试后失败;skipped=准入
+         拒绝;not_reached=前序载体已打通;absent=未装配。只读,刷新独立于
+         状态聚合(诊断是排障面,不参与保存)。 -->
+    <section class="space-y-2" data-mesh-diag-section>
+      <div class="flex items-center justify-between">
+        <h4 class="text-sm font-semibold text-slate-900 dark:text-white">{{ t('mesh_diagTitle') }}</h4>
+        <button
+          class="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white/60 px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-transparent dark:text-slate-200 dark:hover:bg-slate-800"
+          :disabled="meshDiagLoading"
+          data-mesh-diag-refresh
+          @click="loadMeshDiag"
+        >
+          <span class="material-symbols-outlined text-sm">refresh</span>
+          {{ t('mesh_diagRefresh') }}
+        </button>
+      </div>
+      <p class="text-xs text-slate-500">{{ t('mesh_diagHint') }}</p>
+      <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300" data-mesh-diag-relay>
+        <span>{{ t('mesh_diagRelayWired') }}</span>
+        <span
+          class="rounded-full border px-2 py-0.5 font-semibold"
+          :class="meshDiag?.relay_wired ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300' : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400'"
+          data-mesh-diag-relay-pill
+        >
+          {{ meshDiag?.relay_wired ? t('mesh_diagWiredYes') : t('mesh_diagWiredNo') }}
+        </span>
+      </div>
+      <div v-if="meshDiagLoading" class="text-xs text-slate-500">{{ t('mesh_loading') }}</div>
+      <div v-else-if="!dialRows.length" class="text-xs text-slate-500" data-mesh-diag-empty>
+        {{ t('mesh_diagEmpty') }}
+      </div>
+      <ul v-else class="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+        <li
+          v-for="row in dialRows"
+          :key="row.name"
+          class="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
+          :data-mesh-dial-row="row.name"
+          :data-mesh-dial-status="row.status"
+        >
+          <span class="min-w-10 font-mono font-semibold text-slate-700 dark:text-slate-200">{{ row.name }}</span>
+          <span class="rounded-full border px-2 py-0.5 font-semibold" :class="dialStatusClass(row.status)">
+            {{ t(dialStatusKey(row.status)) }}
+          </span>
+          <span v-if="row.reason" class="min-w-0 flex-1 truncate text-slate-500 dark:text-slate-400" :title="row.reason">
+            {{ row.reason }}
+          </span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- —— 流量策略(NET-04/NET-12:五类流量的当前链路,只读视图)——
+         链路判据由后端从现有配置推导(proxy_rules 的 mesh: 尾段、
+         punch_enable、fallback),改链路仍走既有入口。 -->
+    <section class="space-y-2" data-mesh-traffic-section>
+      <h4 class="text-sm font-semibold text-slate-900 dark:text-white">{{ t('mesh_trafficTitle') }}</h4>
+      <p class="text-xs text-slate-500">{{ t('mesh_trafficHint') }}</p>
+      <div v-if="meshDiagLoading" class="text-xs text-slate-500">{{ t('mesh_loading') }}</div>
+      <ul
+        v-else
+        class="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800"
+      >
+        <li
+          v-for="row in trafficRows"
+          :key="row.id"
+          class="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
+          :data-mesh-traffic-row="row.id"
+          :data-mesh-traffic-link="row.link"
+        >
+          <span class="min-w-20 font-semibold text-slate-700 dark:text-slate-200">{{ row.name }}</span>
+          <span class="rounded-full border px-2 py-0.5 font-semibold" :class="trafficLinkClass(row.link)">
+            {{ t(trafficLinkKey(row.link)) }}
+          </span>
+          <span class="min-w-0 flex-1 text-slate-500 dark:text-slate-400">{{ row.detail }}</span>
+          <!-- NET-04 可配:设备互访在 cloud/direct 间切换。需要至少一个已配置
+               peer;无 peer 时按钮禁用并提示。改链路经整体保存通道(与 mesh
+               其他字段同款),不单独发请求。 -->
+          <button
+            v-if="row.id === 'peer'"
+            class="inline-flex min-h-8 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white/60 px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-transparent dark:text-slate-200 dark:hover:bg-slate-800"
+            :disabled="!configMesh.peers.length"
+            :title="configMesh.peers.length ? '' : t('mesh_trafficNeedPeer')"
+            data-mesh-traffic-toggle
+            @click="togglePeerLink"
+          >
+            {{ row.link === 'direct' ? t('mesh_trafficSwitchToCloud') : t('mesh_trafficSwitchToDirect') }}
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <!-- —— 拓扑画布（§9.2;零依赖 SVG,本机居中+peers 环形布局）——
          拖拽位置 localStorage 持久（后端无位置字段,属前端视觉状态）;
          连线=节点对容器,徽标数字=该 peer 的 mesh 规则条数（数据源
@@ -146,6 +237,18 @@
                 font-weight="600"
                 text-anchor="middle"
               >{{ edge.count }}</text>
+              <!-- 边标载体与延迟(NET-12「边上标载体和延迟」):该 peer 最近
+                   一次成功拨号的 carrier + 总耗时(含 SSH 握手)。无记录
+                   (从未拨过)不渲染,不占位。 -->
+              <text
+                v-if="peerDialMap[edge.peerId]"
+                :x="edge.badgeX"
+                :y="edge.badgeY + 24"
+                fill="#64748b"
+                font-size="10"
+                text-anchor="middle"
+                :data-mesh-edge-label="edge.peerId"
+              >{{ peerDialMap[edge.peerId].carrier }} · {{ Math.round((peerDialMap[edge.peerId].elapsed_ns || 0) / 1e6) }}ms</text>
             </g>
           </g>
 
@@ -555,7 +658,7 @@
 </template>
 
 <script>
-import { getAgentStatus, getMeshStatus, getMeshLanPeers, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge, revokeMeshBridge, enrollViaMeshBridge } from '../../services/agentApi';
+import { getAgentStatus, getMeshStatus, getMeshLanPeers, getMeshDiag, applyMeshBridge, getMeshBridgeRequests, decideMeshBridge, revokeMeshBridge, enrollViaMeshBridge } from '../../services/agentApi';
 import { useAuthStore } from '../../stores/auth';
 import { useI18n } from '../../i18n';
 import { showErrorDialog } from '../../composables/useErrorDialog';
@@ -563,7 +666,8 @@ import {
   listMeshDeviceIdMismatches,
   listMeshRulesByPeer,
   normalizeMeshConfig,
-  parseMeshRuleTargetCount
+  parseMeshRuleTargetCount,
+  togglePeerMeshLink
 } from './MeshSettings.js';
 
 // 节点坐标画布几何（viewBox 0 0 640 360）。
@@ -639,6 +743,10 @@ export default {
       bridgeInboxError: false,
       bridgeDeciding: '',
       enrollNotice: '',
+      // 诊断(NET-09/NET-11④):last_dial 逐载体结果 + relay_wired。
+      // 只读拉取,失败静默(诊断是增益面,不打断卡片其余功能)。
+      meshDiag: null,
+      meshDiagLoading: false,
     };
   },
   computed: {
@@ -669,6 +777,58 @@ export default {
           pinnable: fingerprint.startsWith('SHA256:')
         };
       });
+    },
+    // 最近一次 mesh 拨号的逐载体结果(NET-09/NET-11④):lan/udp/piko 三行,
+    // 每行 name+status+reason。后端 /api/mesh/diag 的 last_dial 只在拨号
+    // 成功路径记录(失败轨迹由 [MESH-OUT] Warn 行携带),空=尚无记录。
+    dialRows() {
+      const raw = this.meshDiag?.last_dial;
+      if (!Array.isArray(raw)) return [];
+      return raw.map((a) => ({
+        name: typeof a?.name === 'string' ? a.name : '?',
+        status: typeof a?.status === 'string' ? a.status : '',
+        reason: typeof a?.reason === 'string' ? a.reason : ''
+      }));
+    },
+    dialStatusKey() {
+      const map = {
+        used: 'mesh_diagStatusUsed',
+        failed: 'mesh_diagStatusFailed',
+        skipped: 'mesh_diagStatusSkipped',
+        not_reached: 'mesh_diagStatusNotReached',
+        absent: 'mesh_diagStatusAbsent'
+      };
+      return (status) => map[status] || status;
+    },
+    // 每个 peer 最近一次成功拨号(载体+耗时),拓扑边标的数据源。
+    // elapsed_ns 是后端 time.Duration 的纳秒,展示转 ms。
+    peerDialMap() {
+      const map = {};
+      for (const rec of this.meshDiag?.dial_by_peer || []) {
+        if (rec?.device_id) map[rec.device_id] = rec;
+      }
+      return map;
+    },
+    // 五类流量的当前链路(NET-04/NET-12 流量策略页,只读视图)。链路判据
+    // 由后端从现有配置推导,改链路仍走 proxy_rules/fallback 的既有入口。
+    trafficRows() {
+      const raw = this.meshDiag?.traffic;
+      if (!Array.isArray(raw)) return [];
+      return raw.map((c) => ({
+        id: typeof c?.id === 'string' ? c.id : '',
+        name: typeof c?.name === 'string' ? c.name : '',
+        link: typeof c?.link === 'string' ? c.link : '',
+        detail: typeof c?.detail === 'string' ? c.detail : ''
+      }));
+    },
+    trafficLinkKey() {
+      const map = {
+        cloud: 'mesh_trafficLinkCloud',
+        direct: 'mesh_trafficLinkDirect',
+        next_hop: 'mesh_trafficLinkNextHop',
+        off: 'mesh_trafficLinkOff'
+      };
+      return (link) => map[link] || link;
     },
     // 状态条状态机:降级 > 加载 > 未配置 > 离线(兜底/无兜底) > 在线。
     // 「未装配」优先于离线——peers 空+不转发+无兜底时没有 mesh 可言,
@@ -947,6 +1107,9 @@ export default {
     successMessage(message) {
       if (message) {
         this.loadMeshStatus();
+        // NET-04 可配:链路切换保存后重拉 diag——traffic 字段是从配置推导的,
+        // 不重拉徽标会停在切换前的状态(catch-all 已落盘但页面仍显示 cloud)。
+        this.loadMeshDiag();
       }
     }
   },
@@ -954,6 +1117,7 @@ export default {
     this.loadRuntime();
     this.loadMeshStatus();
     this.loadLanPeers();
+    this.loadMeshDiag();
     this.loadBridgeInbox();
     this.restoreNodePositions();
     // 全局 pointermove/up:拖拽跨出节点矩形仍跟手;卸载时移除（避免泄漏）
@@ -1165,6 +1329,64 @@ export default {
       } finally {
         this.lanPeersLoading = false;
       }
+    },
+    // —— 诊断(GET /api/mesh/diag;NET-09「为什么没用这条路径」)——
+    // 只读拉取 last_dial(逐载体 used/failed/skipped/not_reached/absent 与
+    // 原因)与 relay_wired。失败静默:诊断是增益面,不打断卡片其余功能。
+    async loadMeshDiag() {
+      this.meshDiagLoading = true;
+      try {
+        this.meshDiag = await getMeshDiag();
+      } catch {
+        this.meshDiag = null;
+      } finally {
+        this.meshDiagLoading = false;
+      }
+    },
+    // 载体状态徽标配色:used 绿、failed 红、其余(未尝试/未装配/跳过)灰。
+    dialStatusClass(status) {
+      const neutral =
+        'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400';
+      const map = {
+        used: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
+        failed: 'border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300'
+      };
+      return map[status] || neutral;
+    },
+    // 流量链路徽标配色:云端蓝、直连绿、下一跳紫、未启用灰。
+    trafficLinkClass(link) {
+      const map = {
+        cloud: 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300',
+        direct:
+          'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
+        next_hop:
+          'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300'
+      };
+      return (
+        map[link] ||
+        'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400'
+      );
+    },
+    // NET-04 可配:切换设备互访链路并经整体保存通道提交。direct 为每个
+    // 已配置 peer 补 catch-all mesh 规则;cloud 删掉全部 mesh 规则。多 peer
+    // 时全部切(策略页是类别级开关,逐 peer 的细调仍在拓扑/规则页)。
+    togglePeerLink() {
+      const peerRow = this.trafficRows.find((row) => row.id === 'peer');
+      if (!peerRow) {
+        return;
+      }
+      const target = peerRow.link === 'direct' ? 'cloud' : 'direct';
+      let next = Array.isArray(this.config?.proxy_rules) ? [...this.config.proxy_rules] : [];
+      if (target === 'direct') {
+        for (const peer of this.configMesh.peers) {
+          next = togglePeerMeshLink(next, peer.device_id, 'direct');
+        }
+      } else {
+        for (const peer of this.configMesh.peers) {
+          next = togglePeerMeshLink(next, peer.device_id, 'cloud');
+        }
+      }
+      this.$emit('save', { ...(this.config || {}), proxy_rules: next });
     },
     // LAN 候选一键入表(任务 10b 打通):push 进 form.peerRows,随下次整体
     // 保存带出(整份 canonical 铁律——不单独发请求);host_key 直填对端指纹

@@ -9,11 +9,13 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -281,7 +283,19 @@ type agentCoreSubagentMirror struct {
 	// journal 是主 run 的调用记录 journal（nil=不落盘，既有测试路径）。tracked
 	// 子 run 的 start/finish/工具行按 task_id 关联落盘，供读侧聚合子 agent 轨迹。
 	journal *agentCoreJournal
+	// SUB-02 实时文本节流:每个 task ≥agentCoreSubagentTextInterval 一帧,窗口内
+	// 的增量合并、尾随补发一次(验收「最长 1 秒可见后续更新」)。
+	textMu     sync.Mutex
+	textLast   map[string]time.Time
+	textTimers map[string]*time.Timer
 }
+
+// agentCoreSubagentLiveTextCap 实时文本尾部保留的 rune 数——预览用,全文在终态
+// result/summary;帧体不随子 run 输出无界增长。
+const agentCoreSubagentLiveTextCap = 2000
+
+// agentCoreSubagentTextInterval 实时文本帧的最小间隔(SUB-02 验收 1 秒)。
+const agentCoreSubagentTextInterval = time.Second
 
 // start 登记 started。tracked=false 表示 registry 拒收（cap 满），后续
 // progress/finish 对该 taskID 静默降级（与 claude 侧 registry 满载 fail-soft
@@ -300,7 +314,7 @@ func (m *agentCoreSubagentMirror) start(bridgeName, description, task string) (s
 		return taskID, false
 	}
 	if m.journal != nil {
-		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task)
+		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task, m.messageID)
 	}
 	m.activity.beginSubagent()
 	m.emitRecord(record)
@@ -339,7 +353,7 @@ func (m *agentCoreSubagentMirror) beginRun(taskID, bridgeName, description, task
 		return // 未 tracked / 已终态：静默（与 start 的 tracked 短路同口径）
 	}
 	if m.journal != nil {
-		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task)
+		m.journal.appendSubagentStart(m.sessionID, taskID, bridgeName, description, task, m.messageID)
 	}
 	m.activity.beginSubagent()
 	m.emitRecord(record)
@@ -381,6 +395,74 @@ func (m *agentCoreSubagentMirror) progress(taskID, currentStep, lastTool string,
 	}
 	m.activity.subagentProgress()
 	m.emitRecord(record)
+}
+
+// textDelta SUB-02:子 run 的一段实时文本(delta)→ 记录尾部 + 喂看门狗进度钟 +
+// 节流发 progress 帧。文字产出也是活性证据(纯文本长输出期间没有工具行)。
+func (m *agentCoreSubagentMirror) textDelta(taskID, delta string) {
+	if m == nil || taskID == "" || delta == "" {
+		return
+	}
+	record, ok := m.registry.appendText(taskID, delta, agentCoreSubagentLiveTextCap, time.Now())
+	if !ok {
+		return
+	}
+	if m.activity != nil {
+		m.activity.subagentProgress()
+	}
+	m.emitTextThrottled(taskID, record)
+}
+
+// emitTextThrottled 距上一帧 ≥间隔立刻发;否则合并进窗口,首次进入窗口时起一个
+// 定时器在窗口边界补发当时的最新记录(后续 delta 不再重复起定时器)。
+func (m *agentCoreSubagentMirror) emitTextThrottled(taskID string, record agentAISubagent) {
+	m.textMu.Lock()
+	if m.textLast == nil {
+		m.textLast = map[string]time.Time{}
+		m.textTimers = map[string]*time.Timer{}
+	}
+	since := time.Since(m.textLast[taskID])
+	if since >= agentCoreSubagentTextInterval {
+		m.textLast[taskID] = time.Now()
+		m.textMu.Unlock()
+		_ = m.emitRecord(record)
+		return
+	}
+	if _, pending := m.textTimers[taskID]; pending {
+		m.textMu.Unlock()
+		return
+	}
+	wait := agentCoreSubagentTextInterval - since
+	m.textTimers[taskID] = time.AfterFunc(wait, func() {
+		m.textMu.Lock()
+		delete(m.textTimers, taskID)
+		m.textLast[taskID] = time.Now()
+		m.textMu.Unlock()
+		if rec, ok := m.registry.appendText(taskID, "", 0, time.Time{}); ok {
+			_ = m.emitRecord(rec)
+		}
+	})
+	m.textMu.Unlock()
+}
+
+// agentCoreSubagentTextDelta 从内核 Emit 的 stream_event 帧里取 text_delta 文本
+// (只认 text_delta;thinking / tool_use / message 帧一律忽略)。解析失败返回空。
+func agentCoreSubagentTextDelta(frame []byte) string {
+	var f struct {
+		Type  string `json:"type"`
+		Event *struct {
+			Type  string `json:"type"`
+			Delta *struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"delta"`
+		} `json:"event"`
+	}
+	if json.Unmarshal(frame, &f) != nil || f.Type != "stream_event" || f.Event == nil ||
+		f.Event.Type != "content_block_delta" || f.Event.Delta == nil || f.Event.Delta.Type != "text_delta" {
+		return ""
+	}
+	return f.Event.Delta.Text
 }
 
 // finish 登记终态（completed|failed）并配平 activity 计数。summary 截到
@@ -599,6 +681,40 @@ func safeOnToolCall(onCall func(tool, summary string, isErr bool, result string)
 	onCall(tool, summary, isErr, result)
 }
 
+// taskApprove 给子 run 的审批闭包打上任务身份(SUB-04):决策仍是 b.approve——
+// 父 run 同一道门(gate 串行、同一 run 的策略/会话记忆),权限严格沿用;只在
+// ctx 里带上 task id / 类型 / 任务描述,agentCoreApprove 构造审批请求时取出
+// 写进卡片(「哪个子 agent 的哪个任务在等」)。
+func (b *agentCoreSubagentBridge) taskApprove(taskID, description string) func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
+	if description != "" {
+		// 卡片用:纯 rune 安全截断,不带「任务超长」系统提示(那是发往上游的
+		// 任务文本口径,236 真机卡片上混进了这句提示)。
+		description = truncateAgentCoreMCPOutputRuneSafe(description, 240)
+	}
+	return func(ctx context.Context, req agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
+		return b.approve(withAgentCoreSubagentApprovalOrigin(ctx, agentCoreSubagentApprovalOrigin{
+			TaskID:      taskID,
+			Type:        b.name,
+			Description: description,
+		}), req)
+	}
+}
+
+// subTextEmitter SUB-02:子 run 的 Emit 出口——只解析 text_delta 转成 mirror 的
+// 实时文本(ai.subagent progress 帧,≤1 帧/秒),不向父 delta 流写任何 ai.delta
+// (spec §3 的帧隔离约束不变)。mirror 为 nil(未 tracked / 测试裸桥)时不装。
+func (b *agentCoreSubagentBridge) subTextEmitter(taskID string) func([]byte) error {
+	if b.mirror == nil {
+		return nil
+	}
+	return func(frame []byte) error {
+		if text := agentCoreSubagentTextDelta(frame); text != "" {
+			b.mirror.textDelta(taskID, text)
+		}
+		return nil
+	}
+}
+
 // Execute：递归子 run。ctx 继承（内核单工具窗口由 TimeoutHint 覆盖为
 // toolCeiling，默认 6h——不再是 10 分钟，见 agentCoreSubagentToolCeiling）。
 // 子 Config 显式置零：Emit=nil（子 run 静默，防帧交错进父管道）。Hooks 只接
@@ -610,6 +726,8 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 		return agentcore.ToolResult{Content: "task 参数必填", IsError: true}
 	}
 	task = truncateAgentCoreSubagentTask(task, agentCoreSubagentTaskCap)
+	// 卡片用的任务描述:续跑简报注入前的原文(简报前置说明不是用户派的活)。
+	taskDesc := task
 	// 续跑简报注入（L3，2026-11-09）：resume_task_id 指向上回合被中断的那个子
 	// agent，把它的 sidechain 逐回合进展作为前置说明塞进本轮任务。见
 	// subagentSidechainBriefing 的注释——这是「接着干」的诚实降级，不是重放
@@ -734,14 +852,16 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 		System:  b.subSystem(),
 		Tools:   b.subRegistry(mcpTools, toolHook),
 		Env:     b.env,
-		Approve: b.approve,
+		Approve: b.taskApprove(subTaskID, taskDesc),
 		Logf:    b.logf,
 		// 与主 run 同窗口：子 run 的自动压缩阈值跟随会话设置。
 		ContextWindow: b.contextWindow,
 		// 与主 run 同阈值：子 agent 同样跑 loop，打转守卫口径必须一致
 		// （仪表盘 customer.agentcore.max_identical_tool_turns；0 走内核默认）。
 		MaxIdenticalToolTurns: config.GetGlobalConfig().EffectiveAgentCoreMaxIdenticalToolTurns(),
-		// Emit 刻意 nil（spec §3：子 run 不产出帧，防帧交错进父 delta 流）。
+		// Emit 只接 text_delta 转实时文本（SUB-02，见 subTextEmitter）：不向父 delta
+		// 流写任何 ai.delta——spec §3「子 run 帧不交错进父管道」约束不变,出口只有
+		// ai.subagent progress 帧(≤1 帧/秒)。mirror 为 nil(未 tracked)时仍为 nil。
 		// Hooks 只接四个：
 		//   OnTurnEnd —— 子 run 的每回合 assistant 输出落 sidechain journal
 		//     （L2，2026-11-09）：崩溃后成果可查、中断重派能接上下文。
@@ -794,10 +914,18 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 				return handle.steer.drain()
 			},
 		},
+		Emit: b.subTextEmitter(subTaskID),
 	}
 	res, err := agentcore.Run(subCtx, cfg, []agentcore.Message{{Role: "user", Content: task}})
 	if err != nil {
-		isErr, text = true, "子 agent 执行失败: "+err.Error()
+		// 用户 / 控制指令停掉(per-task stop、父 run 停止)不是「执行失败」——报告
+		// 文案按停止口径写,phase 仍走 interrupted(isErr 保持 true,248 真机:
+		// 面板显示「子 agent 执行失败: context canceled」)。
+		if subCtx.Err() != nil && (errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled")) {
+			isErr, text = true, "子 agent 已停止"
+		} else {
+			isErr, text = true, "子 agent 执行失败: "+err.Error()
+		}
 	} else if res != nil && res.IsError {
 		isErr, text = true, "子 agent 内部错误: "+res.Text
 	} else if res != nil {
@@ -1066,6 +1194,18 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 // 隐身排队的成因（审计 2026-11-10）。
 func agentCoreSubagentParallelLimit(control *agentCoreSubagentControl) int {
 	limit := agentcore.MaxParallelToolCalls
+	if control == nil {
+		return limit
+	}
+	// SUB-12 设备级总闸:上限每次现读(配置运行期可改),同回合实际并发 ≤ 该值。
+	if control.gate != nil {
+		if control.limit != nil {
+			if l := control.limit(); l > 0 && l < limit {
+				limit = l
+			}
+		}
+		return limit
+	}
 	if control != nil && control.sem != nil && cap(control.sem) < limit {
 		limit = cap(control.sem)
 	}

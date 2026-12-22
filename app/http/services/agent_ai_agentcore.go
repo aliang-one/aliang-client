@@ -1694,7 +1694,12 @@ func (m *agentAIManager) runAgentCore(ctx context.Context, run agentAIRun, write
 	// 也是并发源、退避窗口内兄弟还在打，结构性无解。闸在 LLM 请求之前排队
 	// （排队者零上游占用），容量配置化 customer.agentcore.subagent_max_parallel
 	// （默认 2，保守宁慢勿死）。
-	subagentControl := newAgentCoreSubagentControlWithLimit(config.GetGlobalConfig().EffectiveAgentCoreSubagentMaxParallel())
+	// SUB-12:闸是设备级的——所有 run 共享 agentCoreSubagentDeviceGateShared,
+	// 上限每次 acquire 现读(此前每个 run 各建一份 sem,三个会话各派两个 = 3×上限)。
+	subagentControl := newAgentCoreSubagentControlDeviceGated(
+		agentCoreSubagentDeviceGateShared,
+		func() int { return config.GetGlobalConfig().EffectiveAgentCoreSubagentMaxParallel() },
+	)
 	m.attachCoreSubagentControl(run.sessionID, run.runSeq, subagentControl)
 
 	// MCP 工具注入（spec §3）：采集→建连→包桥→注册。全部失败也只是空桥，
@@ -2782,14 +2787,13 @@ func (m *agentAIManager) agentCoreApprove(run agentAIRun, writeJSON agentTermina
 		}
 		if svc != nil {
 			decision, matchedID := svc.evaluateApprovalDecision(call.ToolName, toolInput, run.projectPath)
-			// MCP 默认门（spec §7）：没有显式设备规则命中（matchedID 为空 =
-			// 落到策略 DefaultDecision）的 mcp__* 工具一律要求手机审批——
-			// 显式规则（含放行）优先于本默认。已知例外：服务端若下发空 id
-			// 规则（现无生产方），显式放行会被本门改判 require（fail-safe
-			// 方向，宁可多问一次手机）。
-			if matchedID == "" && strings.HasPrefix(call.ToolName, "mcp__") {
+			// MCP 默认门（spec §7；RUN-07 抽成三内核共用判定，Claude hook /
+			// Codex 同口径）：没有显式设备规则命中的 mcp__* 一律要求手机审批。
+			// 已知例外：服务端若下发空 id 规则（现无生产方），显式放行会被
+			// 本门改判 require（fail-safe 方向，宁可多问一次手机）。
+			if gated := mcpDefaultGateDecision(matchedID, call.ToolName, decision); gated != decision {
 				logger.Info(fmt.Sprintf("approval-hook: MCP default gate require_approval tool=%s session=%s matched=none", call.ToolName, run.sessionID))
-				decision = decisionRequireApproval
+				decision = gated
 			}
 			// 会话级审批模式覆盖(spec 2026-11-05;2026-11-15 read_only 并入):
 			// bypass_all 降 require 为放行(跳手机);ask_all 降 auto_approve 为
@@ -2821,7 +2825,7 @@ func (m *agentAIManager) agentCoreApprove(run agentAIRun, writeJSON agentTermina
 		// read_only 只对写/执行族跳过——记忆免问不能复活被压制的写权限。
 		if approvalModeSkipsSessionMemoryForTool(run.approvalMode, call.ToolName) {
 			logger.Info(fmt.Sprintf("approval-hook: SESSION-MEMORY-SKIPPED mode=%s tool=%s session=%s (agentcore)", run.approvalMode, call.ToolName, run.sessionID))
-		} else if pre := buildAgentCoreApprovalRequest(run, call); m.sessionApprovalAllows(run.sessionID, pre.Provider, pre.Kind, pre.ToolName, pre.Command) {
+		} else if pre := buildAgentCoreApprovalRequest(ctx, run, call); m.sessionApprovalAllows(run.sessionID, pre.Provider, pre.Kind, pre.ToolName, pre.Command) {
 			logger.Info(fmt.Sprintf("approval-hook: SESSION-APPROVED (memory) tool=%s kind=%s session=%s (agentcore)", pre.ToolName, pre.Kind, run.sessionID))
 			m.journalSessionApprovalHit(run.sessionID, run.runSeq, pre.Kind, pre.ToolName, pre.Command)
 			return agentcore.ApprovalResponse{Approved: true}, nil
@@ -2829,7 +2833,7 @@ func (m *agentAIManager) agentCoreApprove(run agentAIRun, writeJSON agentTermina
 
 		approvalCtx, cancel := context.WithTimeout(ctx, agentAIApprovalTimeout)
 		defer cancel()
-		response, err := m.requestApproval(approvalCtx, run, writeJSON, buildAgentCoreApprovalRequest(run, call))
+		response, err := m.requestApproval(approvalCtx, run, writeJSON, buildAgentCoreApprovalRequest(ctx, run, call))
 		if err != nil {
 			return agentcore.ApprovalResponse{}, err
 		}
@@ -2844,9 +2848,31 @@ func (m *agentAIManager) agentCoreApprove(run agentAIRun, writeJSON agentTermina
 	}
 }
 
+// agentCoreSubagentApprovalOrigin 子 run 内工具审批的任务身份(SUB-04:工具审批卡
+// 显示子 agent 和任务)。经 ctx 传递:子 run 与父 run 共用同一道审批门(决策沿用
+// 父任务的允许/拒绝/需审批,派发不扩权),只在构造审批请求时把身份带上卡片。
+// 桥在 per-task 的 approve 包装里写入(agentCoreSubagentBridge.taskApprove)。
+type agentCoreSubagentApprovalOrigin struct {
+	TaskID      string
+	Type        string
+	Description string
+}
+
+type agentCoreSubagentApprovalOriginKey struct{}
+
+func withAgentCoreSubagentApprovalOrigin(ctx context.Context, origin agentCoreSubagentApprovalOrigin) context.Context {
+	return context.WithValue(ctx, agentCoreSubagentApprovalOriginKey{}, origin)
+}
+
+func agentCoreSubagentApprovalOriginFromContext(ctx context.Context) (agentCoreSubagentApprovalOrigin, bool) {
+	v, ok := ctx.Value(agentCoreSubagentApprovalOriginKey{}).(agentCoreSubagentApprovalOrigin)
+	return v, ok
+}
+
 // buildAgentCoreApprovalRequest 把内核的审批请求翻成宿主的审批请求。
 // ID / session / message / provider / 可选项由 requestApproval 自己补。
-func buildAgentCoreApprovalRequest(run agentAIRun, call agentcore.ApprovalRequest) agentAIApprovalRequest {
+// ctx 里的子 agent 任务身份(有则)一并带上:主层对桥工具本身的审批没有身份。
+func buildAgentCoreApprovalRequest(ctx context.Context, run agentAIRun, call agentcore.ApprovalRequest) agentAIApprovalRequest {
 	command, _ := call.Input["command"].(string)
 	command = strings.TrimSpace(command)
 
@@ -2862,7 +2888,7 @@ func buildAgentCoreApprovalRequest(run agentAIRun, call agentcore.ApprovalReques
 	// 只有一个 rule id，无从判断点同意意味着什么。
 	reason := boundaryApprovalReason(run.matchedRuleID)
 
-	return agentAIApprovalRequest{
+	req := agentAIApprovalRequest{
 		Provider:  run.provider,
 		Kind:      kind,
 		Title:     title,
@@ -2878,4 +2904,10 @@ func buildAgentCoreApprovalRequest(run agentAIRun, call agentcore.ApprovalReques
 		MatchedRuleID: run.matchedRuleID,
 		PolicyVersion: run.policyVersion,
 	}
+	if origin, ok := agentCoreSubagentApprovalOriginFromContext(ctx); ok {
+		req.SubagentTaskID = origin.TaskID
+		req.SubagentType = origin.Type
+		req.SubagentDescription = origin.Description
+	}
+	return req
 }

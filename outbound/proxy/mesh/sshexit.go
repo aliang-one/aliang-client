@@ -175,6 +175,9 @@ func (c *ExitClient) TransportNames() []string {
 type DialTrace struct {
 	Used   string // 承载本次拨号的载体名("lan"/"udp"/"piko");未到载体连接=空串
 	UDPErr error  // udp 载体失败原因;未装配/未尝试/其承载成功 = nil
+	// Elapsed 本次拨号总耗时(含载体拨号+SSH 握手+开 channel)。拓扑边标
+	// 延迟的数据源(NET-12);失败路径为 0(耗时无意义)。
+	Elapsed time.Duration
 	// Attempts 逐载体轨迹(NET-09 诊断读面:每条候选路径用了/没用、为什么)。
 	// 按 lan/udp/piko 固定序,未装配载体以 absent 补位——全局计数桶只记
 	// 拨号尝试,答不了「这次为什么没走 piko」。轨迹随调用返回,不落客户端。
@@ -202,6 +205,7 @@ func (c *ExitClient) DialContext(ctx context.Context, md *M.Metadata) (net.Conn,
 // 与诊断消费;轨迹随调用返回,不落在客户端实例上(无跨连接状态)。
 func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net.Conn, DialTrace, error) {
 	var trace DialTrace
+	started := time.Now()
 	class := classFromContext(ctx, md)
 
 	payload := exitPayload(md)
@@ -314,6 +318,7 @@ func (c *ExitClient) DialContextTraced(ctx context.Context, md *M.Metadata) (net
 	}
 	go gossh.DiscardRequests(chReqs) // 必须消费,否则连接挂死(SPEC §5.1)
 
+	trace.Elapsed = time.Since(started)
 	return newExitConn(ch, client), trace, nil
 }
 

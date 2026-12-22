@@ -209,11 +209,17 @@ type AgentVibeSession struct {
 	// 「缺键=保存量」上游契约里，显式空串（切回默认推荐）必须能跨端传播——
 	// omitempty 会把 '' 折叠成缺键，PhoneServer/手机端据契约保存旧值，桌面端
 	// 的重置会被手机下一回合洗回旧挡位。老 PhoneServer 对未知键剥离，无副作用。
-	ApprovalMode   string                   `json:"approval_mode"`
-	Transcript     []AgentVibeMessage       `json:"transcript,omitempty"`
-	TranscriptPage *AgentVibeTranscriptPage `json:"transcript_page,omitempty"`
-	CreatedAt      string                   `json:"created_at,omitempty"`
-	UpdatedAt      string                   `json:"updated_at,omitempty"`
+	ApprovalMode string `json:"approval_mode"`
+	// InterruptedActive RUN-04/09:该会话「上一回合中断」说明当前是否激活(上报
+	// 成功后 true,新回合起跑停用)。网页的中断对账据此判定「本次中断的说明已
+	// 到位」——说明行持久化后,只看转录里有没有 interrupted- 行会被旧说明满足。
+	// InterruptedCount 为激活时的链计数。字段缺席(旧 agent)由网页退回转录判定。
+	InterruptedActive bool                     `json:"interrupted_active"`
+	InterruptedCount  int                      `json:"interrupted_count,omitempty"`
+	Transcript        []AgentVibeMessage       `json:"transcript,omitempty"`
+	TranscriptPage    *AgentVibeTranscriptPage `json:"transcript_page,omitempty"`
+	CreatedAt         string                   `json:"created_at,omitempty"`
+	UpdatedAt         string                   `json:"updated_at,omitempty"`
 	// Diagnostics 是该会话最后一次 run 的终态诊断（journal end 行落盘，详情
 	// 接口透传）。nil 表示没有带诊断块的 end 行——旧数据或非 agentcore 通道，
 	// 手机端面板据此降级为「无诊断数据」而不是渲染空卡。
@@ -235,6 +241,10 @@ type AgentVibeSubagent struct {
 	TaskID      string `json:"task_id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// MessageID SUB-05:派发这个子 run 的父回合 assistant message id。与实时帧
+	// 的 message_id 同源,详情重拉后网页 / 手机仍能定位「同一次派发属于哪个父
+	// 回合」;旧 journal 行没有该键时省略(不靠拆 task_id 猜)。
+	MessageID string `json:"message_id,omitempty"`
 	// Status ∈ started|completed|failed（finish 行的 status 键透传）。
 	Status      string                  `json:"status"`
 	Summary     string                  `json:"summary,omitempty"`
@@ -244,6 +254,18 @@ type AgentVibeSubagent struct {
 	StartedAt   string                  `json:"started_at,omitempty"`
 	EndedAt     string                  `json:"ended_at,omitempty"`
 	Tools       []AgentVibeSubagentTool `json:"tools,omitempty"`
+	// Turns SUB-19:子 run 的逐回合输出(journal kind=subagent_turn 行,按回合序)。
+	// 只读查看用——每回合 text 封顶、回合数封顶(读侧常量),不进清单/同步出口。
+	Turns []AgentVibeSubagentTurn `json:"turns,omitempty"`
+}
+
+// AgentVibeSubagentTurn 子 run 的一个回合输出(assistant 正文 + 可选思考 + 用量)。
+type AgentVibeSubagentTurn struct {
+	Turn     int    `json:"turn"`
+	Text     string `json:"text"`
+	Thinking string `json:"thinking,omitempty"`
+	Tokens   int    `json:"tokens,omitempty"`
+	Ts       string `json:"ts,omitempty"`
 }
 
 // AgentVibeSubagentTool 是子 run 的一条工具轨迹（journal kind=tool 行带
@@ -312,6 +334,9 @@ type AgentVibeMessage struct {
 	// 随 turn 行回放下发;server zod 剥未知字段、手机契约未消费——先上梅,
 	// Phase 1/2(思考历史渲染+门控)再点亮,避免届时再动传输结构。
 	Thinking string `json:"thinking,omitempty"`
+	// InterruptCount RUN-04:中断说明行携带的会话回合链连续中断次数(仅 agent
+	// 注入的 interrupted- 系统行有值;首次中断为 1)。网页据此在 ≥3 时收起一键续跑。
+	InterruptCount int `json:"interrupt_count,omitempty"`
 	// Attachments 是用户消息携带的图片引用（journal kind=msg 行的
 	// attachments 字段，2026-11-05 聊天图片链路新增）。纯图消息 Content
 	// 为空、仅靠本字段渲染缩略图。

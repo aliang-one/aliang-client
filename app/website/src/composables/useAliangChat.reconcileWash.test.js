@@ -7,7 +7,7 @@ vi.mock('../services/agentApi', () => ({
   uploadChatAttachment: vi.fn(),
 }));
 
-import { reconcileLocalSnapshotMessages } from './useAliangChat';
+import { deviceDetailTranscriptToMessages, isInterruptedPlaceholderBubble, lastPlainAssistantBubble, reconcileLocalSnapshotMessages } from './useAliangChat';
 
 // error 洗白律（症状1修复 2026-11-26）：误染红泡（看门狗假红/断线画法/外来帧
 // 误染）经快照对账自动翻绿——journal 权威失败信号是 end(error) 折出的系统条
@@ -96,5 +96,82 @@ describe('reconcile error 洗白律（症状1：红壳跨刷新永存根治）',
     // journal 全文先修进正文，随后洗白律同样适用（正文已非空）
     expect(answer.status).toBe('done');
     expect(answer.content).toBe('journal 有全文');
+  });
+
+  // RUN-01/RUN-09(2026-12-06 真机):agent 崩溃重启后重开页,订阅快照先于详情到达——
+  // journal 里只有提问、没有任何回答,旧洗白律仍把断线占位红泡翻成 done,屏上
+  // 留下「设备 agent 不在线」当答案,原因永远补不上。洗白前提必须是 journal 真有回答。
+  it('journal 没有任何回答(只有提问)时,断线占位红泡不洗白', () => {
+    const local = [
+      { role: 'user', content: '问题', messageId: 'm1', provider: 'agentcore', ts: 1 },
+      { role: 'assistant', content: '设备 agent 不在线，请检查设备后再试。', status: 'error', ts: 2 },
+    ];
+    const res = reconcileLocalSnapshotMessages(local, [
+      uRow('m1', '问题', TS_A),
+    ], { provider: 'agentcore', snapshotRunning: false, fallbackTs: FALLBACK });
+    const answer = res.messages.find(m => m.role === 'assistant' && !m.kind);
+    expect(answer.status).toBe('error');
+    expect(res.changed).toBe(false);
+  });
+
+  it('快照带中断说明行(agent 侧同口径追加):红泡保留 + 说明行补上', () => {
+    const reason = 'Agent restarted mid-run; the in-flight turn can no longer continue';
+    const local = [
+      { role: 'user', content: '问题', messageId: 'm1', provider: 'agentcore', ts: 1 },
+      { role: 'assistant', content: '', status: 'running', ts: 2 },
+    ];
+    const res = reconcileLocalSnapshotMessages(local, [
+      uRow('m1', '问题', TS_A),
+      { ...sRow(reason, TS_A), message_id: 'interrupted-abc', interrupt_count: 2 },
+    ], { provider: 'agentcore', snapshotRunning: false, fallbackTs: FALLBACK });
+    const answer = res.messages.find(m => m.role === 'assistant' && !m.kind);
+    expect(answer.status).toBe('done'); // 滞留 running 泡按 settled 关账
+    const note = res.messages[res.messages.length - 1];
+    expect(note.kind).toBe('system');
+    expect(note.content).toBe(reason);
+    // RUN-05/09:agent 注入的说明行识别为 run_interrupted(挂续跑动作),带链计数。
+    expect(note.note).toBe('run_interrupted');
+    expect(note.interruptCount).toBe(2);
+  });
+
+  it('详情转录:interrupted- 系统行 → run_interrupted 说明(带计数);其它系统行仍是 turn_failed', () => {
+    const out = deviceDetailTranscriptToMessages([
+      { id: 'm-u1', role: 'user', content: '问题', timestamp: TS_A },
+      { id: 'interrupted-abc', role: 'system', content: 'Agent restarted mid-run', timestamp: TS_A, interrupt_count: 3 },
+      { id: 'end-err', role: 'system', content: '回合失败：工具执行超时', timestamp: TS_A },
+    ], 'agentcore', FALLBACK);
+    expect(out.messages[1]).toMatchObject({ kind: 'system', note: 'run_interrupted', interruptCount: 3 });
+    expect(out.messages[2]).toMatchObject({ kind: 'system', note: 'turn_failed' });
+    expect(out.messages[2].interruptCount).toBeUndefined();
+  });
+});
+
+describe('isInterruptedPlaceholderBubble', () => {
+  const OFFLINE = '设备 agent 不在线，请检查设备后再试。';
+  const INTERRUPTED = '连接已中断';
+  it('错误态(无论正文)与两句占位文案(无论状态)都算;模型回答/系统胶囊/空正文不算', () => {
+    expect(isInterruptedPlaceholderBubble({ role: 'assistant', status: 'error', content: '部分正文' }, OFFLINE, INTERRUPTED)).toBe(true);
+    expect(isInterruptedPlaceholderBubble({ role: 'assistant', status: 'done', content: OFFLINE }, OFFLINE, INTERRUPTED)).toBe(true);
+    expect(isInterruptedPlaceholderBubble({ role: 'assistant', status: 'done', content: INTERRUPTED }, OFFLINE, INTERRUPTED)).toBe(true);
+    expect(isInterruptedPlaceholderBubble({ role: 'assistant', status: 'done', content: '真正的回答' }, OFFLINE, INTERRUPTED)).toBe(false);
+    expect(isInterruptedPlaceholderBubble({ role: 'assistant', kind: 'system', status: 'done', content: OFFLINE }, OFFLINE, INTERRUPTED)).toBe(false);
+    expect(isInterruptedPlaceholderBubble({ role: 'assistant', status: 'done', content: '' }, OFFLINE, INTERRUPTED)).toBe(false);
+    expect(isInterruptedPlaceholderBubble({ role: 'user', status: 'error', content: OFFLINE }, OFFLINE, INTERRUPTED)).toBe(false);
+    expect(isInterruptedPlaceholderBubble(null, OFFLINE, INTERRUPTED)).toBe(false);
+  });
+
+  it('lastPlainAssistantBubble 跳过系统胶囊找最后一条真助手气泡', () => {
+    const conv = {
+      messages: [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: 'a1', status: 'done' },
+        { role: 'assistant', kind: 'system', note: 'run_terminal', content: 'n1', status: 'done' },
+        { role: 'assistant', kind: 'system', note: 'turn_failed', content: 'n2', status: 'done' },
+      ],
+    };
+    expect(lastPlainAssistantBubble(conv)?.content).toBe('a1');
+    expect(lastPlainAssistantBubble({ messages: [{ role: 'assistant', kind: 'system', content: 'only' }] })).toBeNull();
+    expect(lastPlainAssistantBubble({ messages: [] })).toBeNull();
+    expect(lastPlainAssistantBubble(null)).toBeNull();
   });
 });

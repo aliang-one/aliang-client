@@ -219,6 +219,27 @@ func TestAgentCoreSubagentBridgeFailureTolerance(t *testing.T) {
 	}
 }
 
+// TestAgentCoreSubagentBridgeStoppedText 用户 / 控制指令停掉的子 run 报告文案按
+// 「已停止」口径(248 真机:面板显示「执行失败: context canceled」);isError 保持
+// true,phase 仍走 interrupted。
+func TestAgentCoreSubagentBridgeStoppedText(t *testing.T) {
+	bridge := &agentCoreSubagentBridge{
+		client:    agentcore.NewClient("http://127.0.0.1:1"),
+		mainModel: "glm-5.2",
+		name:      "reviewer",
+		body:      "x",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := bridge.Execute(ctx, map[string]interface{}{"task": "评审"}, nil)
+	if !res.IsError || !strings.Contains(res.Content, "子 agent 已停止") {
+		t.Fatalf("停止口径 = %+v", res)
+	}
+	if strings.Contains(res.Content, "执行失败") {
+		t.Fatalf("用户停止不应叫执行失败: %q", res.Content)
+	}
+}
+
 // TestAgentCoreSubagentToolsAssembly 锁死注入口（agentCoreSubagentTools）的
 // 两条边界：
 //
@@ -814,6 +835,20 @@ func TestAgentCoreSubagentParallelContract(t *testing.T) {
 	//（loop.go executeParallelBatch），同回合实际并发恒 = min(4, 闸)。
 	if got := agentCoreSubagentParallelLimit(newAgentCoreSubagentControlWithLimit(8)); got != agentcore.MaxParallelToolCalls {
 		t.Fatalf("闸=8 时契约应为内核上限 %d（不许高估）, got %d", agentcore.MaxParallelToolCalls, got)
+	}
+	// SUB-12 设备级总闸:契约读 limit()(配置运行期可改);limit<=0 视为不设限回落
+	// 内核上限;大于内核上限也不许高估。
+	gated := newAgentCoreSubagentControlDeviceGated(newAgentCoreSubagentDeviceGate(), func() int { return 2 })
+	if got := agentCoreSubagentParallelLimit(gated); got != 2 {
+		t.Fatalf("设备闸 limit=2 时契约应为 2, got %d", got)
+	}
+	gated.limit = func() int { return 0 }
+	if got := agentCoreSubagentParallelLimit(gated); got != agentcore.MaxParallelToolCalls {
+		t.Fatalf("设备闸 limit=0 应回落内核上限, got %d", got)
+	}
+	gated.limit = func() int { return 99 }
+	if got := agentCoreSubagentParallelLimit(gated); got != agentcore.MaxParallelToolCalls {
+		t.Fatalf("设备闸 limit=99 时契约应为内核上限（不许高估）, got %d", got)
 	}
 
 	// 机制块：parallelLimit=2 → 「up to 2」；零值 router 回落内核上限。

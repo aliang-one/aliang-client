@@ -395,12 +395,13 @@ func TestGetMeshExitUnbuildableCases(t *testing.T) {
 		}
 	})
 
-	t.Run("SSH依赖降级", func(t *testing.T) {
+	t.Run("SSH入口关闭不影响出口(DEBT-03)", func(t *testing.T) {
 		config.SetGlobalConfig(&config.Config{Customer: &config.CustomerConfig{
 			Mesh: &config.MeshConfig{PrivateKey: keyPEM, Peers: peer},
 		}})
-		if _, err := handler.getMeshExitForExecution("dev-b"); err == nil {
-			t.Fatal("SSH 入口未启用时出口应按依赖降级报错")
+		// DEBT-03:mesh 不再依赖通用 SSH 入口,ssh 未配时出口照常构造。
+		if _, err := handler.getMeshExitForExecution("dev-b"); err != nil {
+			t.Fatalf("SSH 入口未启用时出口仍应可用(DEBT-03 解耦), got %v", err)
 		}
 	})
 

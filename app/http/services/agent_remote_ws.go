@@ -533,6 +533,9 @@ func (s *AgentService) runRemoteAgentSession(conn *websocket.Conn, accounts ...s
 	// 在飞 run 的会话若不在册就会静默失联。按本机活跃 run 权威补订；门关着
 	// 也没关系，订阅集在内存里，门开后扇出照常投递。
 	s.ai.resubscribeRemoteAISessionsForActiveRuns()
+	// RUN-01 的遗留回合上报不在这里发:建连时 agent 可能还没注册完,writer 的
+	// 「等注册」有期限,慢一点就写失败(2026-12-06 真机)。改在 agent.registered
+	// ack 分支里发(见下),写失败的保留到下次 ack 重试。
 
 	// Read liveness: enforce a read deadline that is refreshed by inbound pongs
 	// (and any application message). If the peer goes silent the deadline fires
@@ -851,6 +854,10 @@ func (s *AgentService) handleRemoteAgentMessage(ctx context.Context, msg map[str
 		// registration). Both are idempotent (run_id+event_seq / approval-id
 		// keyed), so periodic re-hellos re-triggering them is safe.
 		s.markRegistrationReady()
+		// RUN-01:gate 打开后再上报上一进程遗留的在途回合(崩溃/被杀路径)——
+		// 放在 markRegistrationReady 之前会被自己的注册闸挡住(2026-12-06 真机:
+		// 5s 期限一到就 report_failed)。写成功的才出队并清盘,失败的留到下次 ack 重试。
+		s.ai.reportInterruptedRuns(writeJSON)
 		supported, _ := msg["operation_progress_v1"].(bool)
 		s.progress.supported.Store(supported)
 		if account, _ := ctx.Value(operationConnectionAccount{}).(string); supported && account == s.operationAccount() {
@@ -1143,10 +1150,9 @@ func (s *AgentService) handleRemoteAgentMessage(ctx context.Context, msg map[str
 			// 入队，队列 FIFO 保证订阅后的 delta 恒在快照之后；先订后读的旧序
 			// 里，已入队 delta 会被晚到的全 done 快照整体替换冲掉（吞流根因，
 			// 前端 running 占位保留为兜底）。
-			payload := s.ai.buildSessionSnapshotPayload(sessionID)
-			// 订阅+快照入队同一 m.mu 临界区（2026-11-17 审计：旧序两步锁交接
-			// 之间扇出的 delta 会先于快照入队被快照吞掉）。
-			s.ai.subscribeAndEnqueueSnapshot(agentAIRemoteSocketID, sessionID, payload, writeJSON)
+			// 构建挪离读循环（快赢 #5），读→订阅+入队的次序与同一临界区语义
+			// 由 buildAndSubscribeSnapshot 保证（FIFO 队列，详见其注释）。
+			s.ai.buildAndSubscribeSnapshot(agentAIRemoteSocketID, sessionID, writeJSON)
 		} else {
 			s.ai.unsubscribeAISocket(agentAIRemoteSocketID, sessionID)
 		}
@@ -1434,9 +1440,8 @@ func (s *AgentService) DispatchLocalAI(msg map[string]interface{}, writeJSON fun
 			// 快照先读后订 + 队列下发（2026-11-09 审计序仲裁，与远端路径同
 			// 语义）：socket 不存在（半订阅）时 enqueueSessionSnapshot 回落
 			// 直写，只读握手语义不变。
-			payload := s.ai.buildSessionSnapshotPayload(sessionID)
-			// 同远端路径：订阅+快照入队同一临界区（2026-11-17 审计）。
-			s.ai.subscribeAndEnqueueSnapshot(socketID, sessionID, payload, writeJSON)
+			// 同远端路径：读→订阅+入队由 buildAndSubscribeSnapshot 保证。
+			s.ai.buildAndSubscribeSnapshot(socketID, sessionID, writeJSON)
 		} else {
 			s.ai.unsubscribeAISocket(socketID, sessionID)
 		}

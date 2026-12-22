@@ -21,6 +21,17 @@ const blankEntry = taskId => ({
   totalTokens: null,
   durationMs: null,
   summary: null,
+  statusDetail: null,
+  // SUB-02:运行中的实时输出尾部(仅 progress 帧;终态清空,报告以 result/summary 承载)。
+  text: null,
+  // SUB-19:逐回合输出(详情 API 专供,只读查看入口;帧态条目为空数组)。
+  turns: [],
+  // SUB-20:派发这批子 agent 的父 assistant 消息 id(帧 message_id),聚合条按它归并。
+  messageId: null,
+  // SUB-15:运行中已用时的起点。详情路径给 ISO 字符串(started_at),实时帧路径
+  // 由调用方盖 receivedAt(数字)兜底——帧里没有 started_at,客户端首次见到
+  // 即视为起点(误差 ≤ 一帧)。
+  startedAt: null,
 });
 
 // 数值字段取大者:progress 帧乱序到达时 toolUses 只进不退,防计数回退。
@@ -53,7 +64,12 @@ export function applySubagentEvent(subagents, msg) {
       if (list[idx].phase === 'queued') {
         // queued→started(排队放行,2026-11-10 ③):phase 翻 started,排队
         // 文案清掉——起跑后的 current_step 由 progress 帧接管。
-        return list.map((s, i) => (i === idx ? { ...s, phase: 'started', currentStep: null } : s));
+        return list.map((s, i) => (i === idx ? {
+          ...s,
+          phase: 'started',
+          currentStep: null,
+          startedAt: s.startedAt ?? msg.receivedAt ?? null,
+        } : s));
       }
       // 幂等:已有条目的 name/description/进度数据一律不覆盖,零数据变化
       // 按纪律返回原数组引用,不触发无谓响应式。
@@ -63,6 +79,8 @@ export function applySubagentEvent(subagents, msg) {
       ...blankEntry(msg.taskId),
       name: (typeof msg.subagentType === 'string' && msg.subagentType) ? msg.subagentType : msg.taskId,
       description: msg.description ?? null,
+      startedAt: msg.startedAt ?? msg.receivedAt ?? null,
+      messageId: msg.messageId ?? null,
     }];
   }
 
@@ -83,6 +101,7 @@ export function applySubagentEvent(subagents, msg) {
       name: (typeof msg.subagentType === 'string' && msg.subagentType) ? msg.subagentType : msg.taskId,
       description: msg.description ?? null,
       currentStep: msg.currentStep ?? null,
+      messageId: msg.messageId ?? null,
     }];
   }
 
@@ -98,6 +117,8 @@ export function applySubagentEvent(subagents, msg) {
       currentStep: msg.currentStep ?? s.currentStep,
       lastTool: msg.lastTool ?? s.lastTool,
       toolUses: maxOr(s.toolUses, msg.toolUses),
+      statusDetail: pickDefined(s.statusDetail, msg.statusDetail),
+      text: msg.text ?? s.text,
       phase: 'progress',
     } : s));
   }
@@ -110,6 +131,10 @@ export function applySubagentEvent(subagents, msg) {
       phase,
       durationMs: pickDefined(s.durationMs, msg.durationMs),
       summary: pickDefined(s.summary, msg.summary),
+      // SUB-16:终态带可读原因(agent 的 status_detail:用户停 / 看门狗 / 回合结束;
+      // 服务端收口时补的 Agent restarted 等)。
+      statusDetail: pickDefined(s.statusDetail, msg.statusDetail),
+      text: null, // 终态:实时尾部退场,报告块接管
     } : s));
   }
 
@@ -157,4 +182,39 @@ export function formatSubagentTokens(tokens) {
   const n = Number(tokens);
   if (!Number.isFinite(n) || n <= 0) return '';
   return n.toLocaleString('en-US');
+}
+
+// SUB-15:行内已用时(毫秒,≤0 表示不可显示)。终态用内核报告的 durationMs;
+// 运行中用 now - 起点 startedAt(数字时间戳或 ISO 字符串都可)。
+export function subagentElapsedMs(subagent, nowMs) {
+  if (!subagent) return 0;
+  if (TERMINAL_PHASES.has(subagent.phase)) {
+    const d = Number(subagent.durationMs);
+    return Number.isFinite(d) && d > 0 ? d : 0;
+  }
+  if (!ACTIVE_PHASES.has(subagent.phase)) return 0;
+  const raw = subagent.startedAt;
+  const start = typeof raw === 'number' ? raw : Date.parse(typeof raw === 'string' ? raw : '');
+  const now = Number(nowMs);
+  if (!Number.isFinite(start) || start <= 0 || !Number.isFinite(now)) return 0;
+  return Math.max(0, now - start);
+}
+
+// SUB-20:按父消息(派发消息)聚合子 agent,供消息下方的聚合条显示「派了几个 /
+// 几个在跑 / 几个完了」。没有 messageId 的条目(详情旧版/未知来源)不参与。
+// 返回 Map<messageId, {total, running, queued, completed, failed, interrupted}>。
+export function summarizeSubagentsByMessage(subagents) {
+  const byMessage = new Map();
+  for (const s of Array.isArray(subagents) ? subagents : []) {
+    if (!s || !s.messageId) continue;
+    const cur = byMessage.get(s.messageId) || {
+      total: 0, running: 0, queued: 0, completed: 0, failed: 0, interrupted: 0,
+    };
+    cur.total += 1;
+    if (s.phase === 'queued') cur.queued += 1;
+    else if (ACTIVE_PHASES.has(s.phase)) cur.running += 1;
+    else if (TERMINAL_PHASES.has(s.phase)) cur[s.phase] += 1;
+    byMessage.set(s.messageId, cur);
+  }
+  return byMessage;
 }

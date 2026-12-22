@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aliang.one/nursorgate/processor/config"
 )
@@ -198,4 +199,76 @@ func TestCollectAgentIntegrationsMasterOffMarksDisabled(t *testing.T) {
 	if got := byName["docs"].KernelState; got != agentIntegrationKernelNotCollected {
 		t.Fatalf("docs 应保持 not_collected, got %q", got)
 	}
+}
+
+// OpenViking 三条 Note(批次 1 spec §5.10、§8「integrations」):未接线(原因空时用
+// 兜底文案)/ 自带未接管 / 记忆总闸暂停;对齐良好且未暂停时一条都不出现。
+func TestCollectAgentIntegrationsOpenVikingNotes(t *testing.T) {
+	home := t.TempDir()
+	useOpenVikingHome(t, home)
+	openVikingIsolated(t)
+	setOpenVikingGlobal(t, &config.OpenVikingConfig{Enabled: boolPtr(true), Mode: "byo", APIKey: "k", Endpoint: "https://cfg.example/mcp"})
+	has := func(notes []string, sub string) bool {
+		for _, n := range notes {
+			if strings.Contains(n, sub) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 默认开、从未尝试、注册表无条目:idle + 兜底文案
+	notes := collectAgentIntegrations(home).Notes
+	if !has(notes, "OpenViking 未接线：尚未完成接线") {
+		t.Fatalf("未接线且原因为空应用兜底文案: %v", notes)
+	}
+
+	// 失败带原因
+	openVikingRecordAttempt(openVikingResultFailed, "", "managed 铸 key 未就绪:未登录,等待登录后重试", time.Now())
+	notes = collectAgentIntegrations(home).Notes
+	if !has(notes, "OpenViking 未接线：managed 铸 key 未就绪") {
+		t.Fatalf("未接线应带出原因: %v", notes)
+	}
+
+	// 自带未接管:替换旧的「接入模式手工切换」提示
+	openVikingRecordAttempt(openVikingResultBYO, openVikingBYOClaude, "", time.Now())
+	notes = collectAgentIntegrations(home).Notes
+	if !has(notes, "检测到自带 OpenViking 配置，平台未接管；可在 OpenViking 卡接管。") {
+		t.Fatalf("BYO 提示应指向卡片接管出口: %v", notes)
+	}
+	if has(notes, "接入模式") || has(notes, "OpenViking 未接线") {
+		t.Fatalf("旧 BYO 提示须移除,BYO 态不另出未接线: %v", notes)
+	}
+
+	// 对齐良好:三条都不出现
+	if err := upsertAliangMCPServerForTest(home, openVikingManagedServerName, aliangMCPServerEntry{
+		Type: "http", URL: "https://cfg.example/mcp", ManagedBy: openVikingManagedBy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	openVikingRecordAttempt(openVikingResultOK, "", "", time.Now())
+	notes = collectAgentIntegrations(home).Notes
+	if has(notes, "OpenViking 未接线") || has(notes, "自带 OpenViking") || has(notes, "OpenViking 已暂停") {
+		t.Fatalf("对齐良好且未暂停时不得出现这三条: %v", notes)
+	}
+
+	// 记忆总闸关闭:已暂停
+	prev := agentCoreMemoryEnabledFn
+	t.Cleanup(func() { agentCoreMemoryEnabledFn = prev })
+	agentCoreMemoryEnabledFn = func() bool { return false }
+	notes = collectAgentIntegrations(home).Notes
+	if !has(notes, "OpenViking 已暂停：记忆总开关关闭。") {
+		t.Fatalf("总闸关闭应提示已暂停: %v", notes)
+	}
+}
+
+// exclude 清单(批次 1 spec §5.9):privacy_resolve 把 {{ov_privacy:…}} 占位符解析成
+// 真实 API key 或 token,不应暴露给模型。exclude 只作用于 agentcore 的消费侧。
+func TestOpenVikingExcludeToolsContainPrivacyResolve(t *testing.T) {
+	for _, tool := range openVikingExcludeTools {
+		if tool == "privacy_resolve" {
+			return
+		}
+	}
+	t.Fatalf("privacy_resolve 必须在 exclude 清单内: %v", openVikingExcludeTools)
 }

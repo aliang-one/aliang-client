@@ -70,6 +70,12 @@ export async function getAgentRuntimeSessions() {
   return request('/api/agent/runtime-sessions', { method: 'GET' });
 }
 
+// RUN-08 内核能力矩阵:不传 provider 给全内核;传 provider(别名可)给单内核。
+export async function getAgentCapabilities(provider) {
+  const q = provider ? '?provider=' + encodeURIComponent(provider) : '';
+  return request('/api/agent/capabilities' + q, { method: 'GET' });
+}
+
 // MCP 与技能只读报告：设备侧 MCP server / skill 清单 + 每项对 AliangCode
 // 内核的生效状态（injected / skipped_headers / not_collected）。
 export async function getAgentIntegrations() {
@@ -135,8 +141,44 @@ export async function getOpenVikingStatus() {
   return request('/api/agent/openviking/status', { method: 'GET' });
 }
 
-export async function applyOpenVikingNow() {
-  return request('/api/agent/openviking/apply', { method: 'POST' });
+// 显式 apply(批次 1 spec §5.3),payload 可选:
+//   - 不传:不带请求体,runtime 读自己的内存配置(「重试」;旧前端/混版兼容);
+//   - { openviking: {...} }:载荷即真相,runtime 同步进内存后接线(保存);
+//   - { take_over: true }:跳过 BYO 判定,按已保存配置对齐三处(接管自带配置),
+//     可与 openviking 段同时出现。
+// 空段不发送:{"openviking": {}} 在 Go 侧等价于不带载荷,留着只会误导读代码的人。
+// failed → HTTP 500(抛错,状态已记录,调用方照常刷新把原因渲染出来);partial /
+// byo → 200,卡片用琥珀色呈现。
+export async function applyOpenVikingNow(payload) {
+  const section = payload && typeof payload.openviking === 'object' && payload.openviking !== null
+    ? payload.openviking
+    : null;
+  const hasSection = !!section && Object.keys(section).length > 0;
+  const hasTakeOver = !!payload && payload.take_over === true;
+  if (!hasSection && !hasTakeOver) {
+    return request('/api/agent/openviking/apply', { method: 'POST' });
+  }
+  const body = {};
+  if (hasSection) body.openviking = section;
+  if (hasTakeOver) body.take_over = true;
+  return request('/api/agent/openviking/apply', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+// 「记忆」总开关 apply(批次 1 spec §5.3(b)):经 core 代理到 runtime 同步内存
+// (capture 在 runtime)。只有选「开启」或「关闭」时才调;null / 缺省不改内存值。
+export async function applyAgentMemorySettings({ memory_enabled: memoryEnabled } = {}) {
+  return request('/api/agent/memory/apply', {
+    method: 'POST',
+    body: JSON.stringify({ memory_enabled: memoryEnabled }),
+  });
+}
+
+// OpenViking 云端记忆全量删除(spec 2026-11-27 §6.3):400/502/504 由后端映射。
+export async function purgeOpenViking() {
+  return request('/api/agent/openviking/purge', { method: 'POST' });
 }
 
 // 设备门禁开关(2026-11-07):GET 读本机两枚 peer 门禁现值(真值源=服务端设备
@@ -194,6 +236,13 @@ export async function getMeshStatus() {
 // GET /api/mesh/lan_peers：LAN beacon 候选（离线可用），供兜底卡 Addr 点选。
 export async function getMeshLanPeers() {
   return request('/api/mesh/lan_peers', { method: 'GET' });
+}
+
+// GET /api/mesh/diag：组网诊断聚合（roster/beacon/carriers/last_dial/
+// relay_wired/delegate），只读。NET-09「为什么没用这条路径」的数据面：
+// last_dial 逐载体给出 used/failed/skipped/not_reached/absent 与原因。
+export async function getMeshDiag() {
+  return request('/api/mesh/diag', { method: 'GET' });
 }
 
 // --- 搭桥（NET-02 优化 A）---

@@ -1119,23 +1119,25 @@ func (c *Config) MeshDelegateNextHop() (*MeshPeer, bool) {
 	return nil, false
 }
 
-// MeshEffectivelyEnabled mesh 出口的生效开关 = 用户开关 ∧ SSH 入口可用
-// (SPEC §10.3)。依赖降级:SSH 入口未启用时 mesh 无出口载体,恒 false——
-// 存量配置(mesh 开、ssh 未配)升级后 mesh 静默降级为关,而不是启动失败。
-// 保存期硬拒由 ValidateMeshDependency 承担(customer 配置提交路径);本方法
-// 只做启动/运行期降级判定,两者不重复报错。
+// MeshEffectivelyEnabled mesh 出口的生效开关 = 用户开关。
+//
+// DEBT-03(2026-12-05)起不再依赖 SSH 入口开关:入口存在与否由
+// ssh_ingress.enable ∨ mesh.enable 决定(ReconcileSSHIngressFromConfig
+// 同款判据),只开 mesh 的部署入口照起、bare 认证关闭(RunConfig.
+// BareAuthEnabled)。此前"SSH 未启用则 mesh 恒 false"的降级语义随之
+// 退役——mesh 自带载体,不再借通用入口的开关。
 func (c *Config) MeshEffectivelyEnabled() bool {
-	if c == nil || c.Customer == nil {
+	// Mesh nil(用户从未触及 mesh 键)= 未配置:与 EffectiveEnabled 的
+	// 「nil=默认开」语义区分——那个默认开是给「配了 mesh 块但没写 enable」
+// 的,整块缺失就是没组网。
+	if c == nil || c.Customer == nil || c.Customer.Mesh == nil {
 		return false
 	}
-	if !c.Customer.Mesh.EffectiveEnabled() {
-		return false
-	}
-	return c.Customer.SSHIngress.IsEnabled()
+	return c.Customer.Mesh.EffectiveEnabled()
 }
 
-// ValidateMeshDependency 保存期依赖硬拒:开 mesh 必须开 SSH 入口
-// (SPEC §10.3);开 punch(UDP 打洞直连)必须开 mesh 总开关。启动期不调用
+// ValidateMeshDependency 保存期依赖硬拒:开 punch(UDP 打洞直连)必须开
+// mesh 总开关。启动期不调用
 // 本函数(Config.Validate 也不调)——启动降级走 MeshEffectivelyEnabled,
 // 绝不阻断 boot。
 func (c *Config) ValidateMeshDependency() error {
@@ -1144,9 +1146,8 @@ func (c *Config) ValidateMeshDependency() error {
 	if c == nil || c.Customer == nil || c.Customer.Mesh == nil {
 		return nil
 	}
-	if c.Customer.Mesh.EffectiveEnabled() && !c.Customer.SSHIngress.IsEnabled() {
-		return fmt.Errorf("组网依赖 SSH 入口(ssh_ingress.enable):开启 customer.mesh.enable 前必须先开启 SSH 入口")
-	}
+	// DEBT-03:mesh 与通用 SSH 入口解耦——只开 mesh 的配置合法(入口照起、
+	// bare 认证关),不再硬拒。此前的「开 mesh 必须开 SSH 入口」已退役。
 	// punch 是 mesh 出口内的载体:punch 默认开(nil=true)后「未写」不再
 	// 代表意图,矛盾判据收口到显式指针——总开关显式关而 punch 显式开 =
 	// 自相矛盾配置,保存期硬拒(与 mesh↔SSH 依赖门同款只挂保存通道)。

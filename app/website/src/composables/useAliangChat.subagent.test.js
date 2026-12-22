@@ -39,8 +39,10 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       total_tokens: 1200,
       duration_ms: 3200,
       summary: '全绿',
+      status_detail: 'Stopped by user',
+      text: '正在写结论',
     }));
-    expect(msg).toEqual({
+    expect(msg).toMatchObject({
       taskId: 't1',
       phase: 'progress',
       subagentType: 'code-reviewer',
@@ -51,7 +53,10 @@ describe('subagentFrameToReducerMsg（蛇形→驼峰归一）', () => {
       totalTokens: 1200,
       durationMs: 3200,
       summary: '全绿',
+      statusDetail: 'Stopped by user',
+      text: '正在写结论',
     });
+    expect(Number.isFinite(msg.receivedAt)).toBe(true);
   });
 
   it('脏帧/缺键安全：非对象与缺 task_id 都安全（reducer 侧再兜底）', () => {
@@ -97,6 +102,17 @@ describe('consumeSubagentFrame（handleAIEvent 消费链：归属守卫+聚合+M
   });
 
   // --- reducer 集成（经消费链全链） ---
+  // SUB-02:实时文本经消费链落到条目 text(245 真机面板未渲染,定位用)。
+  it('started → progress(text) 全链:条目带实时文本尾部', () => {
+    const store = {};
+    const sid = 'sess-live';
+    consumeSubagentFrame(store, wireFrame(sid, 't1', 'started', { subagent_type: 'researcher' }), sid, hooks);
+    consumeSubagentFrame(store, wireFrame(sid, 't1', 'progress', { text: '正在写第一段' }), sid, hooks);
+    expect(store[sid][0]).toMatchObject({ taskId: 't1', phase: 'progress', text: '正在写第一段' });
+    consumeSubagentFrame(store, wireFrame(sid, 't1', 'progress', { text: '正在写第一段,继续' }), sid, hooks);
+    expect(store[sid][0].text).toBe('正在写第一段,继续');
+  });
+
   it('started 建 → progress 更新 → completed 定稿（多帧同 task 全链）', () => {
     const store = {};
     const sid = 'sess-1';
@@ -197,6 +213,8 @@ describe('subagentDetailToReducerEntry（详情 API 蛇形→reducer 驼峰：st
       totalTokens: 1200,
       durationMs: 4200,
       summary: '全部通过',
+      statusDetail: null,
+      messageId: null,
       result: '## 结论\n**全绿**',
       startedAt: '2026-11-07T01:00:00Z',
       endedAt: '2026-11-07T01:00:04Z',
@@ -204,6 +222,25 @@ describe('subagentDetailToReducerEntry（详情 API 蛇形→reducer 驼峰：st
         { tool: 'Bash', summary: 'npm test', isError: false, ts: '2026-11-07T01:00:01Z' },
         { tool: 'Edit', summary: '改文件失败', isError: true, ts: '2026-11-07T01:00:02Z' },
       ],
+      turns: [],
+    });
+  });
+
+  it('SUB-14:详情的 current_step / last_tool / tool_uses / status_detail 同样映射,不再硬写空值', () => {
+    const entry = subagentDetailToReducerEntry({
+      task_id: 't-live',
+      status: 'progress',
+      current_step: '运行测试',
+      last_tool: 'Bash',
+      tool_uses: 7,
+      status_detail: 'kernel note',
+    });
+    expect(entry).toMatchObject({
+      phase: 'progress',
+      currentStep: '运行测试',
+      lastTool: 'Bash',
+      toolUses: 7,
+      statusDetail: 'kernel note',
     });
   });
 
@@ -231,6 +268,11 @@ describe('subagentDetailToReducerEntry（详情 API 蛇形→reducer 驼峰：st
     expect(subagentDetailToReducerEntry(null)).toBeNull();
     expect(subagentDetailToReducerEntry({ name: 'no-id' })).toBeNull();
     expect(subagentDetailToReducerEntry('str')).toBeNull();
+  });
+
+  it('SUB-05:详情带 message_id 时映射为父回合归属;旧行无键保持 null', () => {
+    expect(subagentDetailToReducerEntry({ task_id: 't1', status: 'started', message_id: 'assistant_m1' }).messageId).toBe('assistant_m1');
+    expect(subagentDetailToReducerEntry({ task_id: 't2', status: 'started' }).messageId).toBeNull();
   });
 });
 
@@ -268,10 +310,13 @@ describe('refreshSubagentsFromDetail（M1 静默重拉：只消费 subagents[]�
       totalTokens: 900,
       durationMs: 4200,
       summary: '全部通过',
+      statusDetail: null,
+      messageId: null,
       result: '全绿报告',
       startedAt: null,
       endedAt: null,
       tools: [{ tool: 'Bash', summary: 'npm test', isError: false, ts: '' }],
+      turns: [],
     }]);
   });
 
@@ -335,6 +380,53 @@ describe('ingestDetailSubagents（历史装配内核：openDeviceSession 与重�
     ingestDetailSubagents(store, 's1', { transcript: [] });
     expect(store.s1).toBe(existing);
   });
+
+  // SUB-19:详情 subagents[].turns(逐回合输出)归一进条目;缺键为空数组;坏行过滤。
+  it('turns 映射:回合序号/正文/思考/用量/timestamps 归一,缺键为空数组', () => {
+    const store = {};
+    ingestDetailSubagents(store, 's1', {
+      subagents: [
+        { task_id: 't1', name: 'researcher', status: 'completed', turns: [
+          { turn: 1, text: '第一回合', thinking: '想一想', tokens: 120, ts: '2026-12-08T00:00:00Z' },
+          { turn: 2, text: '', thinking: '' },
+          { turn: 'x', text: '坏回合号' },
+        ] },
+        { task_id: 't2', name: 'r2', status: 'completed' },
+      ],
+    });
+    expect(store.s1[0].turns).toEqual([
+      { turn: 1, text: '第一回合', thinking: '想一想', tokens: 120, ts: '2026-12-08T00:00:00Z' },
+      { turn: 0, text: '坏回合号', thinking: '', tokens: 0, ts: '' },
+    ]);
+    expect(store.s1[1].turns).toEqual([]);
+  });
+
+  it('SUB-14:重拉同 task 时详情缺实时字段则沿用本地帧态值,tool_uses 取大者,phase 以详情为准', () => {
+    const { applySubagentEvent } = require('../utils/subagentPanel');
+    const store = {};
+    const started = applySubagentEvent([], { taskId: 't-run', phase: 'started', receivedAt: 1000 });
+    store.s1 = applySubagentEvent(started, {
+      taskId: 't-run', phase: 'progress', currentStep: '运行测试', lastTool: 'Bash', toolUses: 5,
+    });
+    // 详情聚合落后一拍:没有 current_step / last_tool,tool_uses 只有 3
+    ingestDetailSubagents(store, 's1', {
+      subagents: [{ task_id: 't-run', name: 'worker', status: 'started', tool_uses: 3, started_at: '2026-11-07T01:00:00Z' }],
+    });
+    const row = store.s1.find(s => s.taskId === 't-run');
+    expect(row.phase).toBe('started');
+    expect(row.currentStep).toBe('运行测试');
+    expect(row.lastTool).toBe('Bash');
+    expect(row.toolUses).toBe(5);
+    expect(row.startedAt).toBe('2026-11-07T01:00:00Z');
+    // 详情翻终态后整体以详情为准:不复活旧的「当前步骤」。
+    ingestDetailSubagents(store, 's1', {
+      subagents: [{ task_id: 't-run', name: 'worker', status: 'completed', duration_ms: 4200 }],
+    });
+    const done = store.s1.find(s => s.taskId === 't-run');
+    expect(done.phase).toBe('completed');
+    expect(done.currentStep).toBeNull();
+    expect(done.lastTool).toBeNull();
+  });
 });
 
 describe('ingestDetailSubagents queued 保留（复核 2026-11-10 P1）', () => {
@@ -369,5 +461,36 @@ describe('ingestDetailSubagents queued 保留（复核 2026-11-10 P1）', () => 
     });
     expect(store.s2).toHaveLength(1);
     expect(store.s2[0]).toMatchObject({ taskId: 't-x', phase: 'started' });
+  });
+});
+
+describe('ingestDetailSubagents 父回合归属保留（SUB-05）', () => {
+  it('同 task 的条目详情没带 message_id(旧 journal 行)时沿用帧态,运行中与终态都保留', () => {
+    const store = {};
+    const { applySubagentEvent } = require('../utils/subagentPanel');
+    store.s1 = applySubagentEvent(store.s1, { taskId: 't-run', phase: 'started', messageId: 'assistant_m1', name: 'r' });
+    store.s1 = applySubagentEvent(store.s1, { taskId: 't-done', phase: 'completed', messageId: 'assistant_m1', name: 'r' });
+    // 重拉:新写侧的行带 message_id,旧行不带——两种都不得把归属洗掉。
+    ingestDetailSubagents(store, 's1', {
+      subagents: [
+        { task_id: 't-run', name: 'r', status: 'started' },
+        { task_id: 't-done', name: 'r', status: 'completed', message_id: 'assistant_m1' },
+      ],
+    });
+    expect(store.s1.find(s => s.taskId === 't-run').messageId).toBe('assistant_m1');
+    expect(store.s1.find(s => s.taskId === 't-done').messageId).toBe('assistant_m1');
+  });
+
+  it('详情带出的 message_id 优先于帧态(服务端是真值);本地无帧态时按详情', () => {
+    const store = {};
+    ingestDetailSubagents(store, 's2', {
+      subagents: [{ task_id: 't-new', name: 'r', status: 'completed', message_id: 'assistant_m9' }],
+    });
+    expect(store.s2[0].messageId).toBe('assistant_m9');
+    store.s2 = [{ ...store.s2[0], messageId: 'assistant_stale' }];
+    ingestDetailSubagents(store, 's2', {
+      subagents: [{ task_id: 't-new', name: 'r', status: 'completed', message_id: 'assistant_m9' }],
+    });
+    expect(store.s2[0].messageId).toBe('assistant_m9');
   });
 });

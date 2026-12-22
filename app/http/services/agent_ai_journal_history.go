@@ -119,11 +119,20 @@ func readAgentCoreJournalTranscriptFrom(dir, sessionID string, includeEndNotes b
 			// 附件透传（spec §3.3）：text 空但带附件的纯图行保留——这是手机图
 			// 网页显示链的读侧半段。
 			atts := agentVibeAttachmentsFromRow(row["attachments"])
-			if (role != "user" && role != "assistant") || (text == "" && len(atts) == 0) {
+			// RUN-09:agent 持久化的中断说明行(role=system,message_id 前缀
+			// interrupted-)只在展示变体(includeEndNotes)进转录——续跑后重开仍能
+			// 看到「上一回合中断」的记录;模型上下文变体不喂系统行。
+			isInterruptedNote := includeEndNotes && role == "system" && strings.HasPrefix(msgID, "interrupted-")
+			if !isInterruptedNote && ((role != "user" && role != "assistant") || (text == "" && len(atts) == 0)) {
 				continue
 			}
 			seq, _ := journalRowSeq(row)
 			msg := agentAIMessage{Role: role, MessageID: msgID, Content: text, Seq: seq, Attachments: atts}
+			if isInterruptedNote {
+				if v, ok := journalRowPositiveInt(row["interrupt_count"]); ok {
+					msg.InterruptCount = int(v)
+				}
+			}
 			if ts, ok := row["ts"].(string); ok {
 				if t, err := time.Parse(time.RFC3339, ts); err == nil {
 					msg.CreatedAt = t

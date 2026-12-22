@@ -904,14 +904,14 @@ func TestUpdateCommittedCustomerConfig_MeshDependencyFourCombos(t *testing.T) {
 		commitIngressConfig(t, fmt.Sprintf(`{"customer":{"mesh":{"enable":false},"ssh_ingress":{"enable":true,"authorized_keys":[%q]}}}`, keyLine))
 	})
 
-	t.Run("mesh开+ssh关→保存期硬拒", func(t *testing.T) {
+	t.Run("mesh开+ssh关→保存通过(DEBT-03 解耦)", func(t *testing.T) {
 		service := NewCustomerConfigService()
-		_, err := service.UpdateCommittedCustomerConfig([]byte(meshOnPayload(`{"enable":false}`)))
-		if err == nil {
-			t.Fatal("mesh on + ssh off must be rejected at save time (SPEC §10.3)")
+		result, err := service.UpdateCommittedCustomerConfig([]byte(meshOnPayload(`{"enable":false}`)))
+		if err != nil {
+			t.Fatalf("mesh on + ssh off must pass (DEBT-03 decoupling), got %v", err)
 		}
-		if !strings.Contains(err.Error(), "组网依赖 SSH 入口") {
-			t.Fatalf("reject reason must come from ValidateMeshDependency, got %v", err)
+		if result == nil {
+			t.Fatal("配置应实际写入(result=nil)")
 		}
 	})
 }

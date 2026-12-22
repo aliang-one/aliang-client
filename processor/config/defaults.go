@@ -110,8 +110,13 @@ func UnifiedIngressListenAddr() string {
 // 先后顺序」依赖——两处口径永远同源。
 func UnifiedIngressListenAddrFor(cfg *Config) string {
 	host := ServiceBindHost()
-	if cfg != nil && cfg.Customer != nil && cfg.Customer.SSHIngress.IsEnabled() {
-		host = "0.0.0.0" // LAN 可达面由 ssh_ingress 决定(SPEC §5.5;对称风险见发布说明)
+	// DEBT-03:LAN 可达面由 ssh_ingress ∨ mesh 决定——只开 mesh 的部署
+	// 对端也要拨入,绑回环等于把组网入口静默废掉。mesh 关且 ssh 关时
+	// 仍回环(HTTP 代理面不暴露到 LAN)。
+	if cfg != nil && cfg.Customer != nil &&
+		(cfg.Customer.SSHIngress.IsEnabled() ||
+			(cfg.Customer.Mesh != nil && cfg.Customer.Mesh.EffectiveEnabled())) {
+		host = "0.0.0.0"
 	}
 	return net.JoinHostPort(host, fmt.Sprintf("%d", DefaultHTTPProxyPort))
 }

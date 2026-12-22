@@ -79,6 +79,7 @@
         :tool-asks="activeToolAsks"
         :hidden-option-ids="hiddenOptionIds"
         :now-tick="nowTick"
+        :subagents-by-message="activeSubagentsByMessage"
         :set-container="setMessagesContainer"
         :near-bottom="messagesNearBottom"
         :set-near-bottom="setMessagesNearBottom"
@@ -87,13 +88,17 @@
         @option-respond="onOptionRespond"
         @tool-ask-respond="onToolAskRespond"
         @recall="startRecall"
+        @resume-interrupted="onResumeInterrupted"
       />
 
       <!-- 子agent状态入口条（Task 7）：消息区底部常驻，点击置面板打开标志
-           （面板本体 Task 8 接线）。 -->
+           （面板本体 Task 8 接线）。SUB-01(网页):不再按内核门控——只要有子 agent
+           帧(agentcore 桥 / claude Task 生命周期帧)就显示;单停 / 追加指令等控制
+           入口仍按内核能力矩阵单独门控(subagentsControllable)。 -->
       <SubagentStatusBar
-        v-if="activeIsAgentcore && activeSubagents.length > 0"
+        v-if="activeSubagents.length > 0"
         :subagents="activeSubagents"
+        :stopping="activeStopRequested"
         @open="openSubagentPanel"
       />
 
@@ -117,6 +122,8 @@
         v-if="subagentPanelOpen"
         :open="subagentPanelOpen"
         :subagents="activeSubagents"
+        :controllable="subagentsControllable"
+        :control-subagent="controlSubagent"
         @close="closeSubagentPanel"
         @select="onSubagentPanelSelect"
       />
@@ -139,6 +146,7 @@
         :pending-attachments="pendingAttachments"
         :attachment-uploading="attachmentUploading"
         :add-attachment-files="addPendingAttachments"
+        :provider="activeConversation?.provider || 'agentcore'"
         @remove-attachment="removePendingAttachment"
         :slash-open="slashOpen"
         :slash-matches="slashMatches"
@@ -179,6 +187,10 @@ import ChatSidebar from './chat/ChatSidebar.vue';
 import ChatHeader from './chat/ChatHeader.vue';
 import ChatSettingsBar from './chat/ChatSettingsBar.vue';
 import ChatMessageList from './chat/ChatMessageList.vue';
+import { useProviderCapabilities } from '../composables/useProviderCapabilities';
+
+// RUN-08:内核能力矩阵进页拉一次(模块级缓存),composer 据此禁用不支持的控件。
+useProviderCapabilities().loadProviderCapabilities();
 import ChatComposer from './chat/ChatComposer.vue';
 import ChatComposerTools from './chat/ChatComposerTools.vue';
 import SubagentStatusBar from './chat/SubagentStatusBar.vue';
@@ -201,6 +213,8 @@ const {
   activeSessionRunning,
   activeSteerItems,
   activeSubagents,
+  activeStopRequested,
+  activeSubagentsByMessage,
   applySessionSettings,
   applySlash,
   cancelRecall,
@@ -259,6 +273,8 @@ const {
   slashOpen,
   skills,
   startRecall,
+  resumeInterrupted,
+  controlSubagent,
   startRename,
   steerBlocked,
   stopRun,
@@ -306,6 +322,11 @@ function openOperationSession(id) {
 const activeIsAgentcore = computed(
   () => normalizeDeviceProvider(activeConversation.value?.provider) === 'agentcore'
 );
+
+// 快赢 #9 / SUB-03:子 agent 单停 / 追加指令入口——仅 agentcore 会话(控制通道在
+// 内置内核)且能力矩阵 subagents 支持时渲染。
+const subagentsControllable = computed(() => activeIsAgentcore.value
+  && useProviderCapabilities().capability(activeConversation.value?.provider, 'subagents').supported);
 // 面板打开标志（Task 8 接线落点）：open 后挂 SubagentPanel（Task 7 占位注释
 // 的兑现）。打开瞬间以当前会话 aiSessionId 拉一次详情（只消费 subagents[]，
 // 走 refreshSubagentsFromDetail 的 status→phase 归一），补齐终态条目的
@@ -366,6 +387,12 @@ function onApplySettings(patch) {
 // 审批卡应答落点：conv 取当前活跃会话（列表只渲染活跃会话的审批）。
 function onApprovalRespond(approval, decision) {
   respondApproval(activeConversation.value, approval, decision);
+}
+
+// RUN-05/09:中断说明上的「继续 / 重新开始」——同一会话发下一条消息接上原上下文
+// (重新开始经确认);RUN-04:连续中断 ≥3 次 composable 拒绝一键续跑。
+function onResumeInterrupted(_msg, { restart } = {}) {
+  resumeInterrupted(activeConversation.value, { restart: restart === true });
 }
 
 // 方案交互卡作答落点（Task 14）：两步作答的 respond 事件（selected/customText）

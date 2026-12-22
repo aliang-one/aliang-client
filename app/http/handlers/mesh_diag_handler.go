@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	meshexit "aliang.one/nursorgate/outbound/proxy/mesh"
 	egress "aliang.one/nursorgate/processor/egress"
@@ -40,6 +41,7 @@ type MeshDiagHandler struct {
 	carriers      func() meshexit.CarrierBucketSnapshot
 	delegate      func() egress.DelegateDiagnostics
 	lastDial      func() []meshexit.CarrierAttempt
+	dialByPeer    func() []tcphandler.MeshDialRecord
 
 	// 运行态真值双缝(D2 假绿治理,与 MeshHandler 同款):Enable/Effective
 	// 是配置推导,下面两缝才是「活着」事实——开关开而 beacon_running=false
@@ -74,6 +76,7 @@ func NewMeshDiagHandler() *MeshDiagHandler {
 		carriers:      meshexit.SnapshotCarrierBuckets,
 		delegate:      egress.SnapshotDelegateDiagnostics,
 		lastDial:      tcphandler.LastMeshDialAttempts,
+		dialByPeer:    tcphandler.MeshDialByPeer,
 
 		beaconRunning: func() bool {
 			if b := lanbeacon.Default(); b != nil {
@@ -135,6 +138,8 @@ type meshDiagResponse struct {
 	Beacon      meshDiagBeaconSection          `json:"beacon"`
 	Carriers    meshexit.CarrierBucketSnapshot `json:"carriers"`
 	LastDial    []meshexit.CarrierAttempt      `json:"last_dial"`
+	DialByPeer  []tcphandler.MeshDialRecord    `json:"dial_by_peer"`
+	Traffic     []meshTrafficClass             `json:"traffic"`
 	RelayWired  bool                           `json:"relay_wired"`
 	Delegate    egress.DelegateDiagnostics     `json:"delegate"`
 	Punch       meshDiagPunchSection           `json:"punch"`
@@ -165,6 +170,52 @@ func emptyPunchSessions() services.MeshPunchSessionsSnapshot {
 	}
 }
 
+// meshTrafficClass 五类流量之一的当前链路(NET-04/NET-12 流量策略页的
+// 只读视图)。链路从现有配置推导——不做新的策略模型,改链路仍走
+// proxy_rules/fallback 的既有入口。
+type meshTrafficClass struct {
+	ID     string `json:"id"`     // control/business/peer/file/egress
+	Name   string `json:"name"`   // 中文短名(前端 i18n 可覆盖)
+	Link   string `json:"link"`   // cloud/direct/next_hop/off
+	Detail string `json:"detail"` // 判据与数据源
+}
+
+// meshTrafficClasses 从配置推导五类流量的当前链路。判据与数据面同源:
+//   - control: 恒 cloud(agent WS 到 PhoneServer,不可配)
+//   - business: AI 流量默认 toAliang(= cloud);对话直传未实现
+//   - peer: proxy_rules 有 mesh: 尾段 → direct(toNode),否则 cloud
+//   - file: punch_enable → direct,否则 cloud
+//   - egress: fallback.enable → next_hop(带 device_id),否则 off
+func meshTrafficClasses(cfg *config.Config) []meshTrafficClass {
+	out := []meshTrafficClass{
+		{ID: "control", Name: "控制面", Link: "cloud", Detail: "agent WS → PhoneServer(不可配)"},
+		{ID: "business", Name: "业务消息流", Link: "cloud", Detail: "AI 流量默认走平台加速(toAliang)"},
+	}
+	peer := meshTrafficClass{ID: "peer", Name: "设备互访", Link: "cloud", Detail: "proxy_rules 无 mesh: 尾段,走云端中继"}
+	file := meshTrafficClass{ID: "file", Name: "文件传输", Link: "cloud", Detail: "打洞未启用,走云端对象存储"}
+	egress := meshTrafficClass{ID: "egress", Name: "出口流量", Link: "off", Detail: "fallback 未启用,本机直接出网"}
+	if cfg != nil && cfg.Customer != nil {
+		for _, rule := range cfg.Customer.ProxyRules {
+			if strings.Contains(strings.ToLower(rule), ",mesh:") {
+				peer.Link = "direct"
+				peer.Detail = "proxy_rules 带 mesh: 尾段,命中即走 toNode 直连"
+				break
+			}
+		}
+		if cfg.Customer.Mesh != nil {
+			if cfg.Customer.Mesh.EffectivePunchEnabled() {
+				file.Link = "direct"
+				file.Detail = "打洞已启用,优先直连"
+			}
+			if fb := cfg.Customer.Mesh.Fallback; fb != nil && fb.Enable != nil && *fb.Enable {
+				egress.Link = "next_hop"
+				egress.Detail = "经下一跳 " + strings.TrimSpace(fb.NextHop) + " 出网"
+			}
+		}
+	}
+	return append(out, peer, file, egress)
+}
+
 // HandleDiag GET /api/mesh/diag 组网诊断聚合。只读;写路径不变(mesh 配置
 // 走 /api/config/customer 的 customer.mesh)。
 func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
@@ -181,9 +232,10 @@ func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
 			Stats:    lanbeacon.BeaconStats{},
 			LANPeers: []lanbeacon.LanPeerCandidate{},
 		},
-		Carriers: meshexit.CarrierBucketSnapshot{},
-		LastDial: []meshexit.CarrierAttempt{},
-		Delegate: egress.DelegateDiagnostics{},
+		Carriers:   meshexit.CarrierBucketSnapshot{},
+		LastDial:   []meshexit.CarrierAttempt{},
+		DialByPeer: []tcphandler.MeshDialRecord{},
+		Delegate:   egress.DelegateDiagnostics{},
 		Punch: meshDiagPunchSection{
 			Classify: emptyPunchClassify(),
 			Sessions: emptyPunchSessions(),
@@ -212,6 +264,12 @@ func (h *MeshDiagHandler) HandleDiag(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.lastDial != nil {
 		resp.LastDial = h.lastDial()
+	}
+	if h.dialByPeer != nil {
+		resp.DialByPeer = h.dialByPeer()
+	}
+	if h.config != nil {
+		resp.Traffic = meshTrafficClasses(h.config())
 	}
 	resp.RelayWired = tcphandler.MeshTransportWired()
 	if h.delegate != nil {

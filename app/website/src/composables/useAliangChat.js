@@ -23,6 +23,18 @@ const DEVICE_DETAIL_MAX_PAGES = 5;
 // 默认静默；定位流问题设 globalThis.__CHAT_DEBUG__ = true 后重载页面。
 const CHAT_FRAME_TRACE = typeof globalThis !== 'undefined' && !!globalThis.__CHAT_DEBUG__;
 
+// SYNC-13 / 快赢 #8:空闲连接的周期存活探测。socket OPEN 且 ≥20s 无任何帧才探
+// (流式期间帧本身就是活性信号);presence 不支持时 probeAISocket 自身是空操作。
+// 探测确认已死才走 recoverFromSilence → onclose 的既有重连预算与退避——不新增
+// 任何重连路径,退避/熔断/限流不动。
+export const AI_SOCKET_IDLE_PROBE_MS = 20_000;
+export function shouldIdleProbeAiSocket({ disposed, readyState, idleMs }) {
+  if (disposed) return false;
+  // 1 = WebSocket.OPEN(不直接引用 WebSocket,纯函数可在 node 测试环境运行)
+  if (readyState !== 1) return false;
+  return Number.isFinite(idleMs) && idleMs >= AI_SOCKET_IDLE_PROBE_MS;
+}
+
 // 详情分页拉全（导出纯函数）：openDeviceSession 与草稿↔journal 对账
 // （reconcileDraftWithJournal）同源实现——翻页方向「向更早」（before = 上一页
 // 最旧行的 message_id），每页新行前插保持时间正序；中途页失败降级为已取到
@@ -54,7 +66,7 @@ export async function fetchFullJournalTranscript(id, fetchDetail, { limit = DEVI
 // （aiSessionId 存在）+ journal 清单有同 id 会话 + 非 running（流式气泡
 // 保护）+ TTL 外」时才需要以 journal 重建历史。running 中跳过——重建会把
 // 流式中的气泡换成 journal 块级快照；run 终态由既有快照对账接管。
-export function draftNeedsJournalReconcile(conv, journalSessions) {
+export function draftNeedsJournalReconcile(conv, journalSessions, { ignoreTtl = false } = {}) {
   if (!conv || conv.running) return false;
   // 流式气泡保护（2026-11-09 审计 REAL-high）：running 标记只在设备壳上置位，
   // 本地草稿流式中恒 undefined，旧守卫放行——journal 全量重建把直播气泡换成
@@ -64,8 +76,68 @@ export function draftNeedsJournalReconcile(conv, journalSessions) {
     && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running')) return false;
   if (!conv.aiSessionId) return false;
   if (!Array.isArray(journalSessions) || !journalSessions.some(s => s && s.id === conv.aiSessionId)) return false;
-  if (Date.now() - (conv.deviceLoadedAt || 0) <= DEVICE_SESSION_DETAIL_TTL_MS) return false;
+  // ignoreTtl:中断对账(untilInterrupted)由调用方显式要求现拉——同一会话 5 分钟内
+  // 连续中断时,上一次对账刚盖的戳会把后面几次全挡在门外(240 真机:第 2/3 次中断
+  // 一次详情都没拉,熔断永不触发)。running 气泡/清单成员等守卫照常。
+  if (!ignoreTtl && Date.now() - (conv.deviceLoadedAt || 0) <= DEVICE_SESSION_DETAIL_TTL_MS) return false;
   return true;
+}
+
+// journal 详情里的「回合被中断」说明行(agent VibeSessionDetail 在上报成功后追加,
+// id 固定 interrupted- 前缀)。agent 崩溃重启场景里 agent 的 HTTP 比这行落盘早
+// 十几秒就起来了——此时详情拉得到但没有说明,直接 apply 会把错误气泡换成光秃秃
+// 的提问并停止重试,原因永远进不来。
+export function isInterruptedNoteId(id) {
+  return typeof id === 'string' && id.startsWith('interrupted-');
+}
+
+export function isInterruptedNoteRow(row) {
+  return !!row && row.role === 'system' && isInterruptedNoteId(row.id);
+}
+
+export function transcriptHasInterruptedNote(transcript) {
+  return Array.isArray(transcript) && transcript.some(isInterruptedNoteRow);
+}
+
+// interruptedNoteReady RUN-04/09:中断对账「本次中断的说明已到位」判据。新 agent
+// 详情顶层带 interrupted_active(标记当前是否激活)——说明行持久化后,只看转录里
+// 有没有 interrupted- 行会被上一次的旧说明满足,在上报前就提前 apply 把在跑气泡
+// 顶掉(243 真机)。字段缺席(旧 agent)退回转录判定。
+export function interruptedNoteReady(lastDetail, transcript) {
+  if (lastDetail && typeof lastDetail.interrupted_active === 'boolean') return lastDetail.interrupted_active;
+  return transcriptHasInterruptedNote(transcript);
+}
+
+// 断线/中断占位气泡:错误态,或正文就是 markRunsInterrupted 写的那两句占位文案
+// ——它们绝不是模型回答;被旧版洗白律翻成 done 后仍留在屏上(2026-12-06 真机),
+// 都要当对账触发条件。文案由调用方按当前语言传入。
+export function isInterruptedPlaceholderBubble(m, offlineText, interruptedText) {
+  if (!m || m.role !== 'assistant' || m.kind) return false;
+  if (m.status === 'error') return true;
+  const c = typeof m.content === 'string' ? m.content : '';
+  return !!c && (c === offlineText || c === interruptedText);
+}
+
+// 末尾的「真」助手气泡:跳过系统胶囊(kind system)——订阅快照先到时会把中断
+// 说明行追加在红泡之后,拿「最后一条 assistant 消息」判错误态会撞上说明行
+// (2026-12-06 真机:hook 因此不触发,红泡 + 离线文案留在屏上)。
+export function lastPlainAssistantBubble(conv) {
+  const msgs = Array.isArray(conv?.messages) ? conv.messages : [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m && m.role === 'assistant' && !m.kind) return m;
+  }
+  return null;
+}
+
+// RUN-04 熔断:同一回合链连续中断达到此次数,不再提供一键续跑(用户可见原因与
+// 次数,系统不再自动发起下一次执行;人工处理后再手动输入)。
+export const INTERRUPTED_CHAIN_BREAKER = 3;
+
+// isResumableInterruptedNote 可挂「继续 / 重新开始」动作的说明行:详情/快照注入的
+// run_interrupted,或终态帧补的 run_terminal 且 reason=agent_restart。
+export function isResumableInterruptedNote(m) {
+  return !!m && m.kind === 'system' && (m.note === 'run_interrupted' || (m.note === 'run_terminal' && m.resume === true));
 }
 
 // 对账 TTL 复用 openDeviceSession 语义，re-export 供调用方/测试单一来源。
@@ -93,7 +165,7 @@ import {
   recallCreatePayload,
   sliceMessagesBefore,
 } from '../utils/chatRecall';
-import { applySubagentEvent, hasActiveSubagents } from '../utils/subagentPanel';
+import { applySubagentEvent, hasActiveSubagents, summarizeSubagentsByMessage } from '../utils/subagentPanel';
 import { chatTurnBareId } from '../utils/chatTimeline';
 
 const STORAGE_KEY = 'aliang-chat-data';
@@ -160,10 +232,14 @@ export function normalizeApprovalDecisions(values) {
 // 系统条先例（审批取消/运行提示条：role:'assistant'+kind:'system'+note+
 // status:'done'）渲染为居中弱化胶囊。note='turn_failed' 供 testid 分流；文案
 // server 已人话化，原样展示。
-export function deviceSystemNoteBubble(content, ts, seq = 0) {
+// kind:turn_failed(journal end(error) 折出的失败说明)/ run_interrupted(agent
+// 注入的中断说明,RUN-05/09 据此挂「继续 / 重新开始」动作);interruptCount 为
+// 回合链连续中断次数(RUN-04:≥3 次不再提供一键续跑)。
+export function deviceSystemNoteBubble(content, ts, seq = 0, kind = 'turn_failed', interruptCount = 0) {
   return {
-    role: 'assistant', kind: 'system', note: 'turn_failed', content, status: 'done', ts,
+    role: 'assistant', kind: 'system', note: kind, content, status: 'done', ts,
     ...(seq > 0 ? { seq } : {}),
+    ...(kind === 'run_interrupted' ? { interruptCount: interruptCount || 1 } : {}),
   };
 }
 
@@ -259,7 +335,13 @@ export function deviceDetailTranscriptToMessages(rows, provider, fallbackTs, run
       && ((typeof m.content === 'string' && m.content) || hasAtts(m)))
   )));
   const messages = renderable.map(m => m.role === 'system'
-    ? deviceSystemNoteBubble(m.content || '', Date.parse(m.timestamp) || fallbackTs, chatMessageSeq(m))
+    ? deviceSystemNoteBubble(
+      m.content || '',
+      Date.parse(m.timestamp) || fallbackTs,
+      chatMessageSeq(m),
+      isInterruptedNoteRow(m) ? 'run_interrupted' : 'turn_failed',
+      Number(m.interrupt_count || 0),
+    )
     : {
       role: m.role,
       content: m.content || '',
@@ -371,6 +453,7 @@ export function beginRunWindow(conv, ts, { ownPending = false, turnMessageId = '
   if (!conv) return null;
   conv.runActive = true;
   conv.running = true;
+  conv.stopRequested = false;
   conv.runningTurnMessageId = turnMessageId || '';
   if (!ownPending) {
     const msgs = Array.isArray(conv.messages) ? conv.messages : [];
@@ -409,6 +492,8 @@ export function endRunWindow(conv) {
   }
   conv.runActive = false;
   conv.running = false;
+  // SUB-16:「停止中」是过程态,随终态关窗一并清掉(停止已落地或被终态取代)。
+  conv.stopRequested = false;
   // 回合归属跟踪随窗口关闭清零（与 beginRunWindow 置位对称）——残留的旧
   // turn id 会让下一回合的 ai.error 归属守卫误判成 mismatch。
   conv.runningTurnMessageId = '';
@@ -572,7 +657,10 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
       const r = rounds[rounds.length - 1];
       if (typeof row.text !== 'string' || !row.text) continue;
       if (row.role === 'system') {
-        r.notes.push({ text: row.text, ts: tsOf(row), seq: chatMessageSeq(row) });
+        r.notes.push({
+          text: row.text, ts: tsOf(row), seq: chatMessageSeq(row),
+          mid: String(row.message_id || ''), count: Number(row.interrupt_count || 0),
+        });
         continue;
       }
       r.texts.push(row.text);
@@ -672,7 +760,7 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
       }
       if (answer.status !== 'error') {
         answer.status = streaming ? 'running' : 'done';
-      } else if (settled && !r.notes.length && typeof answer.content === 'string' && answer.content) {
+      } else if (settled && text && !r.notes.length && typeof answer.content === 'string' && answer.content) {
         // error 洗白律（症状1修复 2026-11-26）：journal 定谳（settled）且该
         // 回合没有 end(error) 折出的系统条（r.notes=journal 权威失败信号）且
         // 有正文 → 误染红洗白。误染源（看门狗假红/断线画法/外来帧误染）
@@ -813,7 +901,10 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
           // 唯一权威失败信号是 end(error) 折出的 anchorRound.notes。误染（无
           // notes）定谳即翻绿；真失败（notes 非空）保留红。洗白后不会重复补
           // 失败条（补条段 failedMessageId 去重兜底）。
-          if (candidate.status === 'error' && anchorRound.notes.length === 0
+          // 洗白前提是「journal 有成功正文」:没有正文的红壳(断线占位/中断)
+          // 没有可洗的东西,洗成 done 只会把「设备 agent 不在线」当成答案留
+          // 在屏上(2026-12-06 真机:重开页时快照先于详情到达)。
+          if (candidate.status === 'error' && anchorTexts && anchorRound.notes.length === 0
             && typeof candidate.content === 'string' && candidate.content) {
             candidate.status = 'done';
             result.changed = true;
@@ -894,7 +985,11 @@ export function reconcileLocalSnapshotMessages(localMessages, rows, opts = {}) {
           && (chatTurnBareId(m.failedMessageId) === chatTurnBareId(failedMessageId) || (n.seq && m.seq === n.seq) || m.content === n.text))
           || (m?.status === 'error' && m.content && n.text.endsWith(`：${m.content}`)))) continue;
         messages.push({
-          ...deviceSystemNoteBubble(n.text, n.ts, n.seq),
+          ...deviceSystemNoteBubble(
+            n.text, n.ts, n.seq,
+            isInterruptedNoteId(n.mid) ? 'run_interrupted' : 'turn_failed',
+            n.count,
+          ),
           failedMessageId,
         });
         result.appended++;
@@ -937,6 +1032,13 @@ export function subagentFrameToReducerMsg(e) {
     totalTokens: e.total_tokens ?? null,
     durationMs: e.duration_ms ?? null,
     summary: e.summary ?? null,
+    // SUB-02:子 run 实时输出尾部(agentcore 子 run 的 text_delta 经 ai.subagent
+    // progress 帧 ≤1 帧/秒下发;claude 子 agent 不流式,恒 null)。
+    text: e.text ?? null,
+    statusDetail: e.status_detail ?? null,
+    messageId: typeof e.message_id === 'string' ? e.message_id : null,
+    // SUB-15:实时帧没有 started_at,客户端收到时刻作为运行中已用时的起点。
+    receivedAt: Date.now(),
   };
 }
 
@@ -1082,16 +1184,29 @@ export function subagentDetailToReducerEntry(detail) {
     description: detail.description || null,
     // 缺 finish 行的条目 Go 读侧保持 started；空缺/未知按 started 兜底。
     phase: (typeof detail.status === 'string' && detail.status) ? detail.status : 'started',
-    currentStep: null,
-    lastTool: null,
-    toolUses: 0,
+    // SUB-14:详情读面(AgentVibeSubagent)与实时帧同源,同样带 current_step /
+    // last_tool / tool_uses / status_detail——此前硬写 null/0,面板一打开重拉就把
+    // 已显示的运行步骤清空。
+    currentStep: typeof detail.current_step === 'string' && detail.current_step ? detail.current_step : null,
+    lastTool: typeof detail.last_tool === 'string' && detail.last_tool ? detail.last_tool : null,
+    toolUses: Number.isFinite(detail.tool_uses) ? detail.tool_uses : 0,
     totalTokens: Number.isFinite(detail.total_tokens) ? detail.total_tokens : null,
     durationMs: Number.isFinite(detail.duration_ms) ? detail.duration_ms : null,
     summary: detail.summary || null,
+    statusDetail: typeof detail.status_detail === 'string' && detail.status_detail ? detail.status_detail : null,
+    messageId: typeof detail.message_id === 'string' && detail.message_id ? detail.message_id : null,
     result: detail.result || null,
     startedAt: detail.started_at || null,
     endedAt: detail.ended_at || null,
     tools,
+    // SUB-19:逐回合输出(只读查看入口,详情 API 专供;帧态条目无此字段)。
+    turns: Array.isArray(detail.turns) ? detail.turns.map(t => ({
+      turn: Number(t?.turn) || 0,
+      text: typeof t?.text === 'string' ? t.text : '',
+      thinking: typeof t?.thinking === 'string' ? t.thinking : '',
+      tokens: Number(t?.tokens) || 0,
+      ts: typeof t?.ts === 'string' ? t.ts : '',
+    })).filter(t => t.text || t.thinking) : [],
   };
 }
 
@@ -1117,11 +1232,37 @@ export function ingestDetailSubagents(store, sessionId, detail) {
     // 已知边界：排队者终态帧在 WS 断窗内丢失时该条目永卡 queued（journal
     // 无行可对账）——接受，会话重开装配仍保留原样，比整包抹掉的当代交付
     // 损伤小一个量级。
+    const live = Array.isArray(store[sid]) ? store[sid] : [];
     const incomingIds = new Set(incoming.map(s => s && s.taskId).filter(Boolean));
-    const carried = (Array.isArray(store[sid]) ? store[sid] : []).filter(
+    const carried = live.filter(
       s => s && s.phase === 'queued' && !incomingIds.has(s.taskId)
     );
-    store[sid] = carried.length ? [...carried, ...incoming] : incoming;
+    // SUB-14:详情重拉不得清空已显示的实时字段——同 task 的详情条目**仍在运行**
+    // (started/progress/queued)且缺 current_step / last_tool / status_detail 时沿用
+    // 本地帧态值,tool_uses 取大者(帧序只进不退,详情计数可能落后一拍);phase 仍以
+    // 详情为准(journal 是真值);终态条目整体以详情为准,不复活旧的「当前步骤」。
+    const liveById = new Map(live.filter(s => s && s.taskId).map(s => [s.taskId, s]));
+    const merged = incoming.map(entry => {
+      const prev = liveById.get(entry.taskId);
+      // SUB-05:父回合归属——同 task 的条目详情没带 message_id(旧 journal 行)时
+      // 沿用帧态,重拉不得把「同一次派发属于哪个父回合」洗成 null(洗掉后按父
+      // 回合归并就散了);终态条目同样保留。
+      const owned = (!entry.messageId && prev && prev.messageId)
+        ? { ...entry, messageId: prev.messageId }
+        : entry;
+      if (!prev || !['started', 'progress', 'queued'].includes(entry.phase)) return owned;
+      return {
+        ...owned,
+        currentStep: entry.currentStep ?? prev.currentStep ?? null,
+        lastTool: entry.lastTool ?? prev.lastTool ?? null,
+        toolUses: Math.max(Number(entry.toolUses) || 0, Number(prev.toolUses) || 0),
+        statusDetail: entry.statusDetail ?? prev.statusDetail ?? null,
+        // SUB-02:运行中条目的实时文本尾部以帧态为准(详情无此字段)。
+        text: prev.text ?? entry.text ?? null,
+        startedAt: entry.startedAt ?? prev.startedAt ?? null,
+      };
+    });
+    store[sid] = carried.length ? [...carried, ...merged] : merged;
   }
 }
 
@@ -1570,6 +1711,10 @@ export function useAliangChat() {
   let aiSocket = null;
   let aiSocketPromise = null;
   let probeAISocket;
+  // 最近一次收到任何 AI 帧的时刻(composable 作用域,跨 socket 重建;周期探针用)。
+  let lastAiTrafficAt = -Infinity;
+  // 本 composable 是否已成功建过 AI socket(重连判定:非首次 onopen = 经历过断线)。
+  let aiSocketOpenedBefore = false;
   let clearAISocketProbe;
   // 挂起中建连 Promise 的 settle 句柄（2026-11-20 审计②）：onclose/onopen
   // 之外的出口此前只有构造器 throw——「CONNECTING 即断」时 Promise 永不落定，
@@ -1640,6 +1785,12 @@ export function useAliangChat() {
   });
   // 入口条「有无活动子agent」谓词（Task 7 渲染开关），reducer 同源实现。
   const activeHasRunningSubagents = computed(() => hasActiveSubagents(activeSubagents.value));
+  // SUB-16「停止中」：用户已点停止、终态还没到的窗口（stopRun 置位，终态关窗
+  // 清零）。入口条据此把「运行中」改写成「停止中」。
+  const activeStopRequested = computed(() => activeConversation.value?.stopRequested === true);
+  // SUB-20:按派发消息(父 assistant message id)聚合当前会话的子 agent,消息气泡
+  // 下方的聚合条按 msg.id 取用。无 messageId 的条目不参与。
+  const activeSubagentsByMessage = computed(() => summarizeSubagentsByMessage(activeSubagents.value));
 
   // 「正在看该子agent详情」判定（spec M1 的 hook）：面板打开且选中某条目时才
   // 允许终态帧触发详情静默重拉。Task 8 面板选中态的落点（先声明占位 ref，
@@ -2244,19 +2395,112 @@ export function useAliangChat() {
   // running 中跳过——流式气泡保护，run 终态由既有快照对账接管）。TTL 语义
   // 与设备壳一致：deviceLoadedAt 是瞬态（conversationForStorage 剥离），
   // 跨页重开必重建。
-  async function reconcileDraftWithJournal(conv) {
-    if (!draftNeedsJournalReconcile(conv, deviceSessions.value)) return;
-    const { transcript } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
-    if (!transcript.length) return;
+  // 返回 'applied' | 'skip' | 'skip-running' | 'error':error = 详情拉取失败(agent
+  // 本地服务未起等);skip-running = 会话仍标 running(重订阅快照在服务端收口前会把
+  // 会话重新标成 running,流式保护守卫放行不了)——两者都可由调用方有界重试;
+  // deviceLoadedAt 不盖戳,下次触发仍会重拉。
+  // opts.untilInterrupted:agent 崩溃重启的对账重试用——转录里没有中断说明行
+  // 时不 apply、返回 'skip'(错误气泡留着,原因落盘后下一次重试再换上)。
+  async function reconcileDraftWithJournal(conv, { untilInterrupted = false } = {}) {
+    if (!draftNeedsJournalReconcile(conv, deviceSessions.value, { ignoreTtl: untilInterrupted })) {
+      return conv && conv.running ? 'skip-running' : 'skip';
+    }
+    const { transcript, lastDetail, pageError } = await fetchFullJournalTranscript(conv.aiSessionId, getAgentSessionDetail);
+    if (pageError) return 'error';
+    if (!transcript.length) return 'skip';
+    if (untilInterrupted && !interruptedNoteReady(lastDetail, transcript)) return 'skip';
     // apply 前复查（守卫的 TOCTOU 缝）：守卫判定与 fetch 完成之间用户可能
     // 已发出新消息并建了 running 气泡——此时替换仍会吞流，宁可放弃本次对账
     // （下次 TTL 外/终态后再对）。
     if (conv.running
       || (Array.isArray(conv.messages)
-        && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return;
+        && conv.messages.some(m => m && m.role === 'assistant' && m.status === 'running'))) return 'skip-running';
     applyDeviceTranscript(conv, transcript);
     conv.deviceLoadedAt = now();
+    // SUB-05:对账已拿到详情,顺手装配子 agent 面板——详情 subagents[] 是会话级
+    // 持久真值;此前只装配转录,重开的本地草稿要等下一帧才有入口条,终态会话
+    // 永远等不到帧。
+    if (conv.aiSessionId) ingestDetailSubagents(subagentsBySession, conv.aiSessionId, lastDetail);
+    // 中断对账成功 = agent 已在服务(详情经核心代理到达 agent 并 200):标中断时
+    // 留在设置条上的「设备 agent 不在线 / 连接已中断」横幅已过时,清掉。只清这
+    // 两句(它们只由 markRunsInterrupted 写入),其它错误文案(模型必填等)不动。
+    if (untilInterrupted) clearStaleOfflineBanner();
+    // RUN-02 真机(2026-12-06):等审批时 agent 崩溃——对账把原因换上了,但断线前
+    // 挂着的审批卡还在(详情路径不碰审批),输入框被「有待审批请求」永久锁死,
+    // 而那张卡永远不可能被作答(消费方进程已死)。中断收口即清该会话在挂审批
+    // (键位记 handled,迟到的重投不复活)。
+    if (untilInterrupted) clearApprovalsForSession(conv, conv.aiSessionId);
     saveToStorage();
+    return 'applied';
+  }
+
+  function clearStaleOfflineBanner() {
+    const v = createError.value;
+    if (v && (v === t('chat_agentOffline') || v === t('chat_connInterrupted'))) createError.value = '';
+  }
+
+  // reconcileDraftWithJournalRetry 对账失败(典型:agent 崩溃重启窗口里核心代理到
+  // 56433 被拒 → 500)或会话仍标 running(服务端收口前)有界重试:5s 起翻倍、最多
+  // 5 次(+0/+5/+15/+35/+75s,覆盖 agent 启动 + 上报收口 + 清单刷新),成功即停。
+  // RUN-01/09 真机(2026-12-06):重连触发的对账撞上 agent 未起,一次失败后原因就
+  // 再也拉不进来。
+  const reconcileRetryTimers = new Map();
+  function reconcileDraftWithJournalRetry(conv, attempts = 5, delayMs = 5000, opts = {}) {
+    if (!conv || chatDisposed) return;
+    // 除 'applied' 外都继续重试。重试前先刷新设备会话清单:agent 断线期间
+    // /api/agent/sessions 拉失败会把清单清空,而它之后不会自动重拉——不刷新的话
+    // 每次重试都卡在「清单里有该会话」这道门上,一个请求都不发(226 真机)。
+    void Promise.resolve()
+      .then(() => loadDeviceSessions())
+      .catch(() => {})
+      .then(() => reconcileDraftWithJournal(conv, opts))
+      .then(result => {
+        // 'skip-running'/'skip'/'error' 都继续:'skip' 不发详情请求,代价只有一次清单
+        // 拉取;untilInterrupted 模式下 'applied' 已含「说明行已在转录里」。
+        if (result === 'applied' || attempts <= 1 || chatDisposed) return;
+        const prev = reconcileRetryTimers.get(conv.id);
+        if (prev) clearTimeout(prev);
+        const timer = setTimeout(() => {
+          reconcileRetryTimers.delete(conv.id);
+          reconcileDraftWithJournalRetry(conv, attempts - 1, delayMs * 2, opts);
+        }, delayMs);
+        timer.unref?.();
+        reconcileRetryTimers.set(conv.id, timer);
+      }).catch(() => {});
+  }
+
+  // 重开页面(228 真机):上次激活的草稿自动选中,不走侧栏点击路径,末尾的错误态
+  // 气泡(agent 崩溃/断线时标的)在 journal 已有中断说明后仍一直显示旧错误。
+  // 清单拉完后给它补一次对账;守卫与重试口径同 onopen 重连分支。
+  function reconcileRestoredActiveDraft() {
+    const active = activeConversation.value;
+    if (!active || active.deviceSession || active.running) return;
+    const lastAsst = lastPlainAssistantBubble(active);
+    if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
+      reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
+      return;
+    }
+    // SUB-05:非中断形态的重开草稿不走转录对账(本地稿已是全量),但子 agent 面板
+    // 状态是瞬态(不落 localStorage)——从详情装配一次,入口条才有得点。
+    if (active.aiSessionId) refreshSubagentsFromDetail(subagentsBySession, active.aiSessionId);
+  }
+
+  // RUN-05/09 中断回合的一键续跑 / 重新开始:同一会话直接发下一条消息,模型按
+  // journal 原上下文接上(记录不丢);续跑文案带「先核对已完成的动作」提示,重新
+  // 开始则重发上一条提问并经确认(之前完成的动作不会撤销)。RUN-04:连续中断
+  // ≥INTERRUPTED_CHAIN_BREAKER 次不再一键续跑,返回 false 由调用方保持人工输入。
+  async function resumeInterrupted(conv, { restart = false } = {}) {
+    if (!conv || conv.id !== activeId.value || isConversationRunning(conv) || sending.value) return false;
+    const note = [...conv.messages].reverse().find(isResumableInterruptedNote);
+    if (!note) return false;
+    if (Number(note.interruptCount || 1) >= INTERRUPTED_CHAIN_BREAKER) return false;
+    if (restart && !confirm(t('chat_runRestartConfirm'))) return false;
+    const lastUser = [...conv.messages].reverse().find(m => m && m.role === 'user');
+    inputText.value = restart
+      ? t('chat_runRestartPrompt', { prompt: String(lastUser?.content || '') })
+      : t('chat_runResumePrompt');
+    await sendMessage();
+    return true;
   }
 
   function selectConversation(id) {
@@ -2794,6 +3038,31 @@ export function useAliangChat() {
       aiSocketConnectTimer = connectTimer;
       sock.onopen = () => {
         console.log('[aliang-chat] ws open', aiSocketUrl());
+        // RUN-01/09 重连对账(2026-12-06 真机):agent 崩溃重启窗口里本端 WS 也断
+        // 了、错过终态帧,气泡被标成「!」;重连后 5 分钟 TTL 内选中会话不会重拉
+        // journal,原因(服务端/agent 在详情里补的系统说明)一直看不到。非首次连上
+        // 即视为经历过断线:把末尾是错误态气泡的会话的 deviceLoadedAt 清零,并对
+        // 当前会话立即对账一次。
+        if (aiSocketOpenedBefore) {
+          let activeEndedInError = false;
+          for (const c of conversations.value) {
+            const lastAsst = lastPlainAssistantBubble(c);
+            if (isInterruptedPlaceholderBubble(lastAsst, t('chat_agentOffline'), t('chat_connInterrupted'))) {
+              c.deviceLoadedAt = 0;
+              if (c.id === activeId.value) activeEndedInError = true;
+            }
+          }
+          const active = activeConversation.value;
+          // 清单门不在这里判:断线期间 /api/agent/sessions 经核心代理拿到 200 空列表
+          // 会把清单清空,且之后不会自动重拉——拿它做入口守卫等于把重试整个掐掉
+          // (227 真机:一个对账请求都没发)。reconcileDraftWithJournalRetry 自己先
+          // 刷新清单,reconcileDraftWithJournal 再复查守卫;untilInterrupted 让它在
+          // agent 已起、原因尚未落 journal 的窗口里继续等。
+          if (active && activeEndedInError && !active.running) {
+            reconcileDraftWithJournalRetry(active, 5, 5000, { untilInterrupted: true });
+          }
+        }
+        aiSocketOpenedBefore = true;
         if (aiSocketConnectTimer && aiSocketConnectTimer.sock === sock) {
           clearTimeout(aiSocketConnectTimer.handle);
           aiSocketConnectTimer = null;
@@ -2822,6 +3091,7 @@ export function useAliangChat() {
         }
         if (parsed && parsed.type) {
           lastTrafficAt = now();
+          lastAiTrafficAt = lastTrafficAt;
           clearProbe();
           if (parsed.type === 'presence.ready') {
             presenceSupported = true;
@@ -2974,6 +3244,7 @@ export function useAliangChat() {
   // 绝不自动落「连接已中断」假中断（本分支主诉求；旧实现关窗/断线即污染
   // 气泡并持久化）。
   function markRunsInterrupted(convList, closeCode) {
+    const interrupted = [];
     for (const conv of convList) {
       const inFlight = conv.id === activeId.value && sending.value;
       const asst = findRunningAssistant(conv);
@@ -2989,6 +3260,7 @@ export function useAliangChat() {
         conv.recoveredRun = true;
         disarmIdleWatchdog(conv);
         endRunWindow(conv);
+        interrupted.push(conv);
       }
       conv.aiSessionCreated = false; // 下条消息经确认门重发 create 重试
       // 离线语义下同步压住设置条的 serviceUnavailable（先设 createError，
@@ -3001,6 +3273,13 @@ export function useAliangChat() {
       if (inFlight) finishRun(conv);
     }
     saveToStorage();
+    // 229 真机:错误态是在这里(重连预算耗尽)才打上的,而两次 onopen 都发生在
+    // 这之前、气泡还是 running——onopen 入口等不到错误态。从这一刻起 WS 不再
+    // 重连,journal 里随后落盘的中断说明只能靠 HTTP 对账拉进来:对刚标红的
+    // 会话起对账重试(agent 起来+上报成功后原因换上错误气泡)。
+    for (const conv of interrupted) {
+      reconcileDraftWithJournalRetry(conv, 5, 5000, { untilInterrupted: true });
+    }
   }
 
   // Ask the agent for the active provider's `/`-command surface. Cached per
@@ -3135,6 +3414,11 @@ export function useAliangChat() {
       // 不存则模板倒计时永远渲染不出。已过/缺失由 approvalExpiresLabel 折叠为空。
       expiresAt: event.expires_at || existing?.expiresAt || '',
       availableDecisions: normalizeApprovalDecisions(event.available_decisions || event.availableDecisions || existing?.availableDecisions),
+      // SUB-04:子 run 内工具审批的任务身份(主层审批不带)——卡片显示
+      // 「哪个子 agent 的哪个任务在等」。
+      subagentTaskId: event.subagent_task_id || event.subagentTaskId || existing?.subagentTaskId || '',
+      subagentType: event.subagent_type || event.subagentType || existing?.subagentType || '',
+      subagentDescription: event.subagent_description || event.subagentDescription || existing?.subagentDescription || '',
       error: '',
       // 首建时刻（症状2锚点，同 upsertOptionCard 口径）：时间线内联依据。
       createdAt: existing?.createdAt || now(),
@@ -3154,6 +3438,7 @@ export function useAliangChat() {
   // 倒计时刷新时钟：30s 粒度足够（文案最小单位是分钟级「即将超时」）。
   const nowTick = ref(now());
   let nowTickTimer = null;
+  let aiIdleProbeTimer = null;
   // 断线自愈第二生命线的拆卸句柄（见 recoverChatSocketAfterInterruption）。
   let disposeChatSocketRecovery = null;
 
@@ -3961,6 +4246,45 @@ export function useAliangChat() {
     }
   }
 
+  // --- 子 agent 单停 / 追加指令（快赢 #9 / SUB-03 网页侧） ---
+  // ai.subagent.control 下行(session_id+task_id 定位在跑子 run;action=stop|steer),
+  // agent 回 ai.subagent.control.ack(result=ok|stopping|queued|not_found|not_running|
+  // unsupported|error)。按 task_id 落定等待中的 Promise;10s 无回执按 timeout。
+  const subagentControlWaiters = new Map(); // taskID -> settle[]
+  function controlSubagent(taskId, action, content = '') {
+    const sid = activeConversation.value?.aiSessionId || '';
+    if (!sid || !taskId) {
+      return Promise.resolve({ result: 'error', error: 'no active session or task', code: '' });
+    }
+    if (!sendAI({ type: 'ai.subagent.control', session_id: sid, task_id: taskId, action, content })) {
+      return Promise.resolve({ result: 'error', error: 'socket closed', code: '' });
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle({ result: 'timeout', error: 'agent 未回应', code: '' }), 10000);
+      const settle = (res) => {
+        clearTimeout(timer);
+        const list = subagentControlWaiters.get(taskId) || [];
+        const idx = list.indexOf(settle);
+        if (idx >= 0) list.splice(idx, 1);
+        if (!list.length) subagentControlWaiters.delete(taskId);
+        resolve(res);
+      };
+      const list = subagentControlWaiters.get(taskId) || [];
+      list.push(settle);
+      subagentControlWaiters.set(taskId, list);
+    });
+  }
+
+  function settleSubagentControl(e) {
+    const taskId = String(e?.task_id || '');
+    const list = subagentControlWaiters.get(taskId);
+    if (!taskId || !list || !list.length) return;
+    const result = String(e.result || '');
+    const error = String(e.error || '');
+    const code = String(e.code || '');
+    for (const settle of [...list]) settle({ result, error, code });
+  }
+
   // --- 停止当前运行（Task 9，动作槽对齐手机端） ---
   // running 时可停：stop 帧不是终态——后端只回 ai.status "stopping" + 取消
   // 审批，终态由被取消 run 的 done/error 既有路径收敛（这里不新增等待/超时
@@ -3976,6 +4300,8 @@ export function useAliangChat() {
       await ensureAISocket();
       const ok = sendAI({ type: 'ai.stop', session_id: target });
       if (!ok) throw new Error('socket-closed');
+      // SUB-16:停止帧已发出即显示「停止中」(已受理),终态关窗时清零。
+      if (conv && conv.id === activeId.value) conv.stopRequested = true;
     } catch (_) {
       // 既有错误呈现口径：设置条内联错误（socket 不可用时不静默；下次发送自清）。
       // !createError.value 防覆盖：帧路由（ai.error 等）已落的错误不被兜底文案
@@ -3988,6 +4314,12 @@ export function useAliangChat() {
 
   function handleAIEvent(e, timingReceipt) {
     if (!e || !e.type) return;
+    // 快赢 #9 / SUB-03:子 agent 单停 / 追加指令的回执不带 session_id(agent 的
+    // reply 只回 task_id),必须在「无目标会话」路由守卫之前按 task_id 落定。
+    if (e.type === 'ai.subagent.control.ack') {
+      settleSubagentControl(e);
+      return;
+    }
     if (e.type === 'ai.session.rename.ack' || e.type === 'ai.session.title.updated') {
       if (e.type === 'ai.session.title.updated' || e.accepted === true) receiveConversationTitle(e);
       if (e.type === 'ai.session.rename.ack') pendingRenames.get(e.request_id)?.(e.accepted === true);
@@ -4344,8 +4676,39 @@ export function useAliangChat() {
           // 文案行与渲染腿同门（二轮评审 major 探针实证）：own-send 期外来
           // 终态不得把停止文案写进本端在途占位泡（真 delta 会续写在污染文本
           // 之后并随 persist 落盘）。
-          if (asst && !asst.content && (matchedById || !isOwnSendInFlight(conv))) {
+          // 在途发送让位口径(评审 R-major):own-send 期的外来终态不得改写本端占位泡。
+          const mayTouchBubble = matchedById || !isOwnSendInFlight(conv);
+          const reasonWrittenToBubble = Boolean(asst && !asst.content && mayTouchBubble);
+          if (reasonWrittenToBubble) {
             asst.content = e.error || t('chat_runStopped');
+          }
+          // RUN-01/RUN-09:终态带人话原因但运行气泡已不在(断线时被标成错误态)
+          // 或已有正文时,原因此前直接丢掉——用户只看到「!」不知道为什么。补一条
+          // 系统胶囊(命中与否都补:命中会话的气泡同样可能已关/已有正文);同一原因
+          // 在尾部已存在时不重复(重连重放同帧)。
+          if (e.error && !reasonWrittenToBubble && mayTouchBubble) {
+            const text = String(e.error);
+            // 去重扫全会话(242 真机:中间夹了审批留痕条时只看尾部 3 条漏判,同一
+            // 原因被补了两条);系统说明条数量极少,全扫代价可忽略。
+            const dup = conv.messages.some(
+              m => m && m.kind === 'system' && (m.note === 'run_terminal' || m.note === 'run_interrupted') && m.content === text,
+            );
+            if (!dup) {
+              conv.messages.push({
+                role: 'assistant',
+                kind: 'system',
+                note: 'run_terminal',
+                content: text,
+                status: 'done',
+                ts: now(),
+                // RUN-05/09:agent 重启导致的中断可一键续跑(与详情/快照注入的
+                // run_interrupted 说明同款动作);RUN-04:带链计数,≥3 次收起。
+                ...(e.reason === 'agent_restart'
+                  ? { resume: true, interruptCount: Number(e.interrupt_count || 1) }
+                  : {}),
+              });
+              scrollToBottom();
+            }
           }
           // 账务腿归属门控（评审 R-major：第三条终态腿——手动停止/看门狗击杀/
           // 限流类终止只发终态 ai.status 不发 ai.done/error，恰是迟到终态最常见
@@ -4968,11 +5331,27 @@ export function useAliangChat() {
   onMounted(() => {
     console.log('[aliang-chat] ChatPage mounted build=stream-v4 ws=' + aiSocketUrl());
     loadFromStorage();
-    loadDeviceSessions(); // 设备会话清单：每次进页拉取（权威在后端，不进 localStorage）
+    // 设备会话清单：每次进页拉取（权威在后端，不进 localStorage）。拉完给上次
+    // 激活的草稿补一次对账:重开页面自动选中的会话此前不走侧栏点击路径,末尾
+    // 的错误态气泡(agent 崩溃/断线时标的)在 journal 已有中断说明后仍一直显示
+    // 旧错误(228 真机:点侧栏项才换上原因)。
+    loadDeviceSessions()
+      .then(reconcileRestoredActiveDraft)
+      .catch(() => {});
     ensureAISocket().catch(() => {}); // Idle viewers also receive title updates.
     resubscribeRestoredRuns(); // 后台静默运行对账：恢复的 running 气泡向真值收敛
     // 审批卡 expires_at 倒计时刷新（30s 粒度，见 ChatApprovalCard 的 approvalExpiresLabel）
     nowTickTimer = setInterval(() => { nowTick.value = now(); }, 30000);
+    // SYNC-13 / 快赢 #8:每 10s 看一次,空闲连接死而 readyState 仍 OPEN 时最多
+    // ~24s(20s 空闲 + 4s 探针超时)察觉,不再等用户下一次发消息。
+    aiIdleProbeTimer = setInterval(() => {
+      if (!shouldIdleProbeAiSocket({
+        disposed: chatDisposed,
+        readyState: aiSocket ? aiSocket.readyState : undefined,
+        idleMs: now() - lastAiTrafficAt,
+      })) return;
+      probeAISocket?.();
+    }, 10_000);
     disposeChatSocketRecovery = wireChatSocketRecovery(document, window, recoverChatSocketAfterInterruption);
   });
 
@@ -4981,6 +5360,13 @@ export function useAliangChat() {
   // disposeChat 供 onUnmounted 与未来调用点共用。
   function disposeChat() {
     chatDisposed = true;
+    aiSocketOpenedBefore = false;
+    for (const timer of reconcileRetryTimers.values()) clearTimeout(timer);
+    reconcileRetryTimers.clear();
+    if (aiIdleProbeTimer) {
+      clearInterval(aiIdleProbeTimer);
+      aiIdleProbeTimer = null;
+    }
     if (aiReconnectTimer) {
       clearTimeout(aiReconnectTimer);
       aiReconnectTimer = null;
@@ -5002,6 +5388,10 @@ export function useAliangChat() {
   }
 
   onUnmounted(() => {
+    if (aiIdleProbeTimer) {
+      clearInterval(aiIdleProbeTimer);
+      aiIdleProbeTimer = null;
+    }
     if (nowTickTimer) {
       clearInterval(nowTickTimer);
       nowTickTimer = null;
@@ -5098,6 +5488,12 @@ export function useAliangChat() {
     subagentsBySession,
     activeSubagents,
     activeHasRunningSubagents,
+    activeStopRequested,
+    activeSubagentsByMessage,
+    reconcileDraftWithJournalRetry,
+    reconcileRestoredActiveDraft,
+    resumeInterrupted,
+    controlSubagent,
     subagentWatchingTaskId,
     refetchSubagentsForSession,
     // 会话诊断（spec 2026-11-26-chat-info-drawer）：信息抽屉实时（progress

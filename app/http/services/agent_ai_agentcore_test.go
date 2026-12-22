@@ -324,18 +324,18 @@ func TestAgentCoreSystemPromptIncludesEnvBlock(t *testing.T) {
 // 2026-10-28 边界降级后，审批卡必须带人话原因——用户看到的不再只是
 // matched_rule_id，而是「为什么问您」。普通策略命中的审批不额外编造原因。
 func TestBuildAgentCoreApprovalRequestCarriesBoundaryReason(t *testing.T) {
-	req := buildAgentCoreApprovalRequest(agentAIRun{matchedRuleID: "outside-project-path"}, agentcore.ApprovalRequest{ToolName: "Grep"})
+	req := buildAgentCoreApprovalRequest(context.Background(), agentAIRun{matchedRuleID: "outside-project-path"}, agentcore.ApprovalRequest{ToolName: "Grep"})
 	if req.Reason == "" {
 		t.Fatal("outside-project-path 审批卡缺少 reason")
 	}
-	req = buildAgentCoreApprovalRequest(agentAIRun{matchedRuleID: "outside-project-bash"}, agentcore.ApprovalRequest{
+	req = buildAgentCoreApprovalRequest(context.Background(), agentAIRun{matchedRuleID: "outside-project-bash"}, agentcore.ApprovalRequest{
 		ToolName: "Bash",
 		Input:    map[string]interface{}{"command": "cat /etc/passwd"},
 	})
 	if req.Reason == "" {
 		t.Fatal("outside-project-bash 审批卡缺少 reason")
 	}
-	req = buildAgentCoreApprovalRequest(agentAIRun{}, agentcore.ApprovalRequest{ToolName: "Bash"})
+	req = buildAgentCoreApprovalRequest(context.Background(), agentAIRun{}, agentcore.ApprovalRequest{ToolName: "Bash"})
 	if req.Reason != "" {
 		t.Fatalf("普通审批不应携带边界 reason，得到 %q", req.Reason)
 	}

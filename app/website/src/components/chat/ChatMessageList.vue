@@ -52,7 +52,9 @@
               :now-tick="nowTick"
               :recall-enabled="recallEnabled"
               :hidden-option-ids="hiddenOptionIds"
+              :subagent-summary="subagentsByMessage && item.id ? subagentsByMessage.get(item.id) : null"
               @recall="emit('recall', $event)"
+              @resume-interrupted="emit('resume-interrupted', item, $event)"
             />
             <!-- 插话气泡（原 Task 4 轻量条融入时间线）：⚡ 徽 + 插话标签 +
                  状态 chip（steerStatusLabel 六态）+ 正文/失败详情。v-else-if
@@ -136,6 +138,9 @@ const props = defineProps({
   // 在挂交互卡的 option_id 集合 → 气泡层静态围栏卡防双份（Task 14）。
   hiddenOptionIds: { type: Array, default: () => [] },
   nowTick: { type: Number, default: 0 },
+  // SUB-20:按父消息聚合的子 agent 摘要(Map<messageId, summary>,来自
+  // useAliangChat.activeSubagentsByMessage);气泡下方聚合条按 msg.id 取用。
+  subagentsByMessage: { type: Object, default: null },
   // 滚动容器元素交接：scrollToBottom 由 useAliangChat 在流式增量/转录装载/
   // 发送等时点驱动（与拆分前 ref="messagesContainer" 的字符串 ref 语义等价）。
   setContainer: { type: Function, required: true },
@@ -148,7 +153,7 @@ const props = defineProps({
   scrollToBottom: { type: Function, required: true },
 });
 
-const emit = defineEmits(['approval-respond', 'option-respond', 'tool-ask-respond', 'recall']);
+const emit = defineEmits(['approval-respond', 'option-respond', 'tool-ask-respond', 'recall', 'resume-interrupted']);
 
 const { t } = useI18n();
 

@@ -327,7 +327,10 @@ func (s *Server) publicKeyCallback(meta gossh.ConnMetadata, key gossh.PublicKey)
 			}}, nil
 		}
 	}
-	if keyInList(key, s.rc.AuthorizedKeys) {
+	// DEBT-03:通用 SSH 认证按开关放行。只开 mesh 的部署 BareAuthEnabled
+	// 恒 false,即便 AuthorizedKeys 非空(存量配置)也一律拒——关掉通用
+	// 入口后面必须真的关。
+	if !s.rc.BareAuthDisabled && keyInList(key, s.rc.AuthorizedKeys) {
 		if s.blockedNow(BlockQuery{Fingerprint: fp}) {
 			s.limiter.Fail(ip)
 			logger.Debug(fmt.Sprintf("SSH ingress blocked bare key %s for %q from %s",

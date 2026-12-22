@@ -126,6 +126,12 @@ type agentCoreSubagentControl struct {
 	seq   atomic.Int64
 	subs  map[string]*agentCoreSubagentHandle
 	order []string
+	// gate 是设备级子 run 并发总闸（SUB-12）。sem 是每个 run 各一份的旧闸,
+	// 三个会话各派两个 = 3×上限;gate 由同设备所有 run 共享,每次 acquire 现读
+	// limit(设置页运行期可改上限),超限排队等 release。二者互斥:生产走 gate,
+	// 显式上限的测试路径走 sem,nil 都不放闸。
+	gate  *agentCoreSubagentDeviceGate
+	limit func() int
 	// sem 是并行子 run 的并发闸（2026-11-10 vm130 事故根治）。nil = 不设限
 	// （配置关闸/测试路径）。容量按 customer.agentcore.subagent_max_parallel
 	// 在 run 装配期定死——run 内固定、跨 run 热更新（新 run 读新配置）。
@@ -133,8 +139,77 @@ type agentCoreSubagentControl struct {
 	sem chan struct{}
 }
 
+// agentCoreSubagentDeviceGate 设备级子 run 并发总闸。inUse 是全设备在跑的
+// 子 run 数;acquire 现读 limit(),超限的等待 notify(release 时关闭重建广播,
+// 所有等待者重新竞争——不保证 FIFO,与旧 chan 信号量语义一致)。
+type agentCoreSubagentDeviceGate struct {
+	mu     sync.Mutex
+	inUse  int
+	notify chan struct{}
+}
+
+func newAgentCoreSubagentDeviceGate() *agentCoreSubagentDeviceGate {
+	return &agentCoreSubagentDeviceGate{notify: make(chan struct{})}
+}
+
+// agentCoreSubagentDeviceGateShared 是本设备所有 agentcore run 共用的子 run 并发
+// 总闸(进程级单例;测试需要隔离时自建 newAgentCoreSubagentDeviceGate())。
+var agentCoreSubagentDeviceGateShared = newAgentCoreSubagentDeviceGate()
+
+// acquire 拿一个全设备并发槽。同时听 parent(父回合死)与 queued(该子 agent 被
+// 单独 stop)两个取消源,错误区分来源(与 acquireRunQueued 同语义)。limit<=0
+// 视为不设限。
+func (g *agentCoreSubagentDeviceGate) acquire(parent, queued context.Context, limit func() int) error {
+	if g == nil {
+		return nil
+	}
+	for {
+		g.mu.Lock()
+		if limit == nil || limit() <= 0 || g.inUse < limit() {
+			g.inUse++
+			g.mu.Unlock()
+			return nil
+		}
+		ch := g.notify
+		g.mu.Unlock()
+		select {
+		case <-parent.Done():
+			return parent.Err()
+		case <-queued.Done():
+			return errQueuedStopped
+		case <-ch:
+			// 被唤醒,重新竞争(可能被别的等待者抢到)。
+		}
+	}
+}
+
+// release 归还一个槽并广播唤醒所有等待者。与 acquire 严格配对(桥 Execute 的
+// defer 恰好一次)。
+func (g *agentCoreSubagentDeviceGate) release() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.inUse > 0 {
+		g.inUse--
+	}
+	close(g.notify)
+	g.notify = make(chan struct{})
+	g.mu.Unlock()
+}
+
 func newAgentCoreSubagentControl() *agentCoreSubagentControl {
 	return newAgentCoreSubagentControlWithLimit(0)
+}
+
+// newAgentCoreSubagentControlDeviceGated 生产装配:所有 run 共享同一设备闸,
+// limit 每次现读(配置运行期可改)。
+func newAgentCoreSubagentControlDeviceGated(gate *agentCoreSubagentDeviceGate, limit func() int) *agentCoreSubagentControl {
+	return &agentCoreSubagentControl{
+		subs:  make(map[string]*agentCoreSubagentHandle),
+		gate:  gate,
+		limit: limit,
+	}
 }
 
 // newAgentCoreSubagentControlWithLimit 按上限建表。max<=0 不设闸（测试路径/
@@ -150,8 +225,11 @@ func newAgentCoreSubagentControlWithLimit(max int) *agentCoreSubagentControl {
 // acquireRun 排队拿一个子 run 并发槽。ctx 取消（主回合停止/超时）时放弃排队
 // ——排队者不该在主 run 死后还占着 tool slot 空等。nil 表/nil 闸直接放行。
 func (c *agentCoreSubagentControl) acquireRun(ctx context.Context) error {
-	if c == nil || c.sem == nil {
+	if c == nil || (c.sem == nil && c.gate == nil) {
 		return nil
+	}
+	if c.gate != nil {
+		return c.gate.acquire(ctx, ctx, c.limit)
 	}
 	select {
 	case <-ctx.Done():
@@ -168,8 +246,11 @@ var errQueuedStopped = errors.New("subagent queued wait stopped")
 // 源——parent（父回合）死=回合取消；queued（该子 agent 的子 ctx）死=排队期
 // 被单独 stop。错误区分来源，调用方据此发不同语义的终态帧。
 func (c *agentCoreSubagentControl) acquireRunQueued(parent, queued context.Context) error {
-	if c == nil || c.sem == nil {
+	if c == nil || (c.sem == nil && c.gate == nil) {
 		return nil
+	}
+	if c.gate != nil {
+		return c.gate.acquire(parent, queued, c.limit)
 	}
 	select {
 	case <-parent.Done():
@@ -184,7 +265,11 @@ func (c *agentCoreSubagentControl) acquireRunQueued(parent, queued context.Conte
 // releaseRun 归还并发槽。幂等安全由 chan 语义保证（多还只会 panic 于容量外
 // ——桥 Execute 的 defer 恰好一次，与 acquire 严格配对）。
 func (c *agentCoreSubagentControl) releaseRun() {
-	if c == nil || c.sem == nil {
+	if c == nil || (c.sem == nil && c.gate == nil) {
+		return
+	}
+	if c.gate != nil {
+		c.gate.release()
 		return
 	}
 	<-c.sem

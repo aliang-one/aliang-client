@@ -16,6 +16,7 @@ package services
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -400,6 +401,52 @@ func (m *agentAIManager) subscribeAndEnqueueSnapshot(socketID, sessionID string,
 	m.mu.Unlock()
 }
 
+// agentAISnapshotJob 一次订阅快照构建任务(见 buildAndSubscribeSnapshot)。
+type agentAISnapshotJob struct {
+	socketID  string
+	sessionID string
+	writeJSON agentTerminalWriter
+}
+
+// agentAISnapshotQueueCap 待建快照队列上限。订阅是低频事件(进页 / 重连 / 续订),
+// 64 足以吃下一次全量重连的突发;满了阻塞入队而不是丢——丢订阅 = 该连接收不到
+// 快照且未订阅,静默失联。
+const agentAISnapshotQueueCap = 64
+
+// enableSnapshotBuildOffLoop 启用离读循环构建(生产接线处调用一次)。默认关闭:
+// 测试与直构路径同步建,「订阅 → 快照入队」断言保持确定性。
+func (m *agentAIManager) enableSnapshotBuildOffLoop() {
+	m.snapshotJobs = make(chan agentAISnapshotJob, agentAISnapshotQueueCap)
+	m.snapshotBuildOffLoop = true
+}
+
+// buildAndSubscribeSnapshot 读 journal 建快照,再原子「订阅 + 快照入队」。
+//
+// 快照构建要整读并逐行解析 journal——长会话是几十毫秒级,此前同步跑在 WS 读循环
+// 上,期间该连接的入站帧(审批答复 / 心跳 / 其它订阅)全部排队(快赢 #5 的串行
+// 阻塞)。离读循环模式把构建挪到单 worker 的 FIFO 队列:读循环立即返回;FIFO
+// 保证同一连接上先后两次订阅的快照按序入队——旧快照后到会整体替换掉新状态
+// (2026-11-09 审计吞流根因的同款形态)。读仍在订阅之前发生:构建期间本连接尚未
+// 订阅,期间的 delta 不会投递,快照(读取时点的全量)覆盖它们;订阅后的 delta 恒在
+// 快照之后。
+func (m *agentAIManager) buildAndSubscribeSnapshot(socketID, sessionID string, writeJSON agentTerminalWriter) {
+	if m == nil {
+		return
+	}
+	if !m.snapshotBuildOffLoop || m.snapshotJobs == nil {
+		m.subscribeAndEnqueueSnapshot(socketID, sessionID, m.buildSessionSnapshotPayload(sessionID), writeJSON)
+		return
+	}
+	m.snapshotJobs <- agentAISnapshotJob{socketID: socketID, sessionID: sessionID, writeJSON: writeJSON}
+	m.snapshotWorkerOnce.Do(func() { go m.runSnapshotWorker() })
+}
+
+func (m *agentAIManager) runSnapshotWorker() {
+	for job := range m.snapshotJobs {
+		m.subscribeAndEnqueueSnapshot(job.socketID, job.sessionID, m.buildSessionSnapshotPayload(job.sessionID), job.writeJSON)
+	}
+}
+
 // sessionHasActiveRunLocked 报告会话是否挂着活跃 run。要求持有 m.mu。
 func (m *agentAIManager) sessionHasActiveRunLocked(sessionID string) bool {
 	s := m.sessions[sessionID]
@@ -504,6 +551,10 @@ func (m *agentAIManager) buildSessionSnapshotPayload(sessionID string) map[strin
 			if msg.Seq > 0 {
 				row["seq"] = msg.Seq
 			}
+			// RUN-09:持久化的中断说明行带链计数(与注入行同口径)。
+			if msg.InterruptCount > 0 {
+				row["interrupt_count"] = msg.InterruptCount
+			}
 			if !msg.CreatedAt.IsZero() {
 				row["ts"] = msg.CreatedAt.UTC().Format(time.RFC3339)
 			}
@@ -511,6 +562,30 @@ func (m *agentAIManager) buildSessionSnapshotPayload(sessionID string) map[strin
 				row["attachments"] = msg.Attachments
 			}
 			tr = append(tr, row)
+		}
+		// RUN-01/RUN-09:上一回合因 agent 重启中断的说明行与详情接口
+		// (VibeSessionDetail)同口径追加在尾部。订阅快照是前端「本地草稿对账」
+		// 的权威来源,缺这一行时前端按「journal 无失败行」把断线标红的气泡洗白
+		// 成 done、原因永远补不上(2026-12-06 真机)。不占传输限幅(至多多 1 行)。
+		if marker, ok := InterruptedMarkerFor(sessionID); ok {
+			dup := false
+			if n := len(tr); n > 0 {
+				lastText, _ := tr[n-1]["text"].(string)
+				lastRole, _ := tr[n-1]["role"].(string)
+				dup = lastRole == "system" && lastText == marker.Reason
+			}
+			if !dup {
+				row := map[string]interface{}{
+					"role":       "system",
+					"text":       marker.Reason,
+					"message_id": "interrupted-" + strconv.FormatInt(marker.At.UnixNano(), 36),
+					"ts":         marker.At.UTC().Format(time.RFC3339),
+				}
+				if marker.Count > 0 {
+					row["interrupt_count"] = marker.Count
+				}
+				tr = append(tr, row)
+			}
 		}
 		payload["transcript"] = tr
 	}

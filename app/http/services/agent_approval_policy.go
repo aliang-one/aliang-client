@@ -450,6 +450,19 @@ func applyApprovalModeOverride(mode string, decision policyDecision, toolName st
 	}
 }
 
+// mcpDefaultGateDecision MCP 默认门(spec 2026-11-05 §7;RUN-07 三内核一致):
+// 没有显式设备规则命中(matchedID 为空 = 落到策略 DefaultDecision)的 mcp__* 调用
+// 一律要求手机审批——显式规则(含放行)优先于本默认。放在会话模式覆盖之前:
+// bypass_all 仍放过、ask_all 照 require(设计 §4.2 矩阵)。
+// 此前只有 agentcore 内核有这道门,Claude hook / Codex 按策略默认放行——
+// 同一 MCP 调用切内核即放宽(2026-12-06 RUN-07 核对)。
+func mcpDefaultGateDecision(matchedID, toolName string, decision policyDecision) policyDecision {
+	if matchedID == "" && strings.HasPrefix(toolName, "mcp__") {
+		return decisionRequireApproval
+	}
+	return decision
+}
+
 // approvalModeSkipsSessionMemory 该模式下跳过会话批准记忆检查点。
 // read_only 只对写/执行族跳过——读工具的记忆照常生效,写/执行工具的记忆
 // 即使命中也不能复活被 read_only 压制的操作,由调用方按工具名分流。
