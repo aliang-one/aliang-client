@@ -28,6 +28,16 @@ func codexRolloutBoundaryLine(ordinal int64, event, turnID string) string {
 	return fmt.Sprintf(`{"timestamp":"2026-12-20T01:59:20.000Z","ordinal":%d,"type":"event_msg","payload":{"type":%q,"turn_id":%q}}`, ordinal, event, turnID)
 }
 
+// codexRolloutTaskStartedLine 造 0.174+ 形态的 task_started：带 turn_attribution，
+// parentTurnID 为空 = 顶层回合，非空 = 子 agent 回合。
+func codexRolloutTaskStartedLine(ordinal int64, turnID, parentTurnID string) string {
+	parent := "null"
+	if parentTurnID != "" {
+		parent = fmt.Sprintf("%q", parentTurnID)
+	}
+	return fmt.Sprintf(`{"timestamp":"2026-12-20T01:59:20.000Z","ordinal":%d,"type":"event_msg","payload":{"type":"task_started","turn_id":%q,"turn_attribution":{"turn_id":%q,"parent_turn_id":%s,"root_turn_id":%q}}}`, ordinal, turnID, turnID, parent, turnID)
+}
+
 // codexRolloutBoundaryLineNoOrdinal 造 0.164 桌面版形态的边界行（行无 ordinal）。
 func codexRolloutBoundaryLineNoOrdinal(event, turnID string) string {
 	return fmt.Sprintf(`{"timestamp":"2026-12-20T01:59:20.000Z","type":"event_msg","payload":{"type":%q,"turn_id":%q}}`, event, turnID)
@@ -112,14 +122,17 @@ func TestCodexRolloutTurnState(t *testing.T) {
 		{
 			// 子 agent 回合有独立 turn_id 且插在父回合中间：按 turn_id 配对不混，
 			// 子回合闭合不能把仍在跑的父回合带成 idle。
+			// child 用带 parent_turn_id 的 0.174+ 形态：子回合不是顶层，不清父的悬空。
+			// （老格式的 child 会被当顶层取代父——那是老格式下的保守取舍，见下方
+			// legacy 用例；真实子 agent 回合一定带 attribution。）
 			name:            "sub-agent turn closed while parent still open → running",
-			lines:           []string{codexRolloutBoundaryLine(1, "task_started", "parent-turn"), codexRolloutBoundaryLine(2, "task_started", "child-turn"), codexRolloutBoundaryLine(3, "task_complete", "child-turn")},
+			lines:           []string{codexRolloutTaskStartedLine(1, "parent-turn", ""), codexRolloutTaskStartedLine(2, "child-turn", "parent-turn"), codexRolloutBoundaryLine(3, "task_complete", "child-turn")},
 			wantRunning:     true,
 			wantLastOrdinal: 3,
 		},
 		{
 			name:            "parent and sub-agent both closed → idle",
-			lines:           []string{codexRolloutBoundaryLine(1, "task_started", "parent-turn"), codexRolloutBoundaryLine(2, "task_started", "child-turn"), codexRolloutBoundaryLine(3, "task_complete", "child-turn"), codexRolloutBoundaryLine(4, "task_complete", "parent-turn")},
+			lines:           []string{codexRolloutTaskStartedLine(1, "parent-turn", ""), codexRolloutTaskStartedLine(2, "child-turn", "parent-turn"), codexRolloutBoundaryLine(3, "task_complete", "child-turn"), codexRolloutBoundaryLine(4, "task_complete", "parent-turn")},
 			wantLastOrdinal: 4,
 		},
 		{
@@ -136,6 +149,40 @@ func TestCodexRolloutTurnState(t *testing.T) {
 			lines:           []string{codexRolloutBoundaryLine(1, "task_complete", codexRolloutTestTurnA), codexRolloutBoundaryLine(2, "task_started", codexRolloutTestTurnA)},
 			wantRunning:     true,
 			wantLastOrdinal: 2,
+		},
+		{
+			// 生产实锤（2026-12-22 liang-dev 线程 01a2991b）：agent 被重启/杀掉的回合
+			// 不写 task_complete/turn_aborted，rollout 留下悬空 task_started；之后线程
+			// 跑了完整的新顶层回合。按 turn_id 配对会让悬空回合永不闭合 → 线程被永久
+			// 判「运行中」→ 撞锁投递永远走 behind_turn 顺延、观察器等一个早已死掉的
+			// 回合终结 → 零回传。规则：新的顶层 task_started（parent_turn_id 空）取代
+			// 之前所有悬空回合——codex 一个线程同一时刻只有一个顶层活跃回合。
+			name:            "stale dangling top-level turn superseded by a later complete top-level turn → idle",
+			lines:           []string{codexRolloutTaskStartedLine(1, "stale-turn", ""), codexRolloutTaskStartedLine(2, "fresh-turn", ""), codexRolloutBoundaryLine(3, "task_complete", "fresh-turn")},
+			wantRunning:     false,
+			wantLastOrdinal: 3,
+		},
+		{
+			// 悬空 + 新顶层回合也在跑：running（新回合才是「当前回合」）。
+			name:            "stale dangling turn superseded by a later RUNNING top-level turn → running",
+			lines:           []string{codexRolloutTaskStartedLine(1, "stale-turn", ""), codexRolloutTaskStartedLine(2, "fresh-turn", "")},
+			wantRunning:     true,
+			wantLastOrdinal: 2,
+		},
+		{
+			// 子 agent 回合（parent_turn_id 非空）不是顶层，不能清父回合的悬空。
+			name:            "sub-agent task_started does not supersede the dangling parent → running",
+			lines:           []string{codexRolloutTaskStartedLine(1, "parent-turn", ""), codexRolloutTaskStartedLine(2, "child-turn", "parent-turn"), codexRolloutBoundaryLine(3, "task_complete", "child-turn")},
+			wantRunning:     true,
+			wantLastOrdinal: 3,
+		},
+		{
+			// 老格式（0.164，无 turn_attribution）：task_started 一律视为顶层——保守
+			// 地让新回合取代旧的，避免老线程被永久判忙。
+			name:            "legacy task_started without attribution counts as top-level",
+			lines:           []string{codexRolloutBoundaryLine(1, "task_started", "stale-turn"), codexRolloutBoundaryLine(2, "task_started", "fresh-turn"), codexRolloutBoundaryLine(3, "task_complete", "fresh-turn")},
+			wantRunning:     false,
+			wantLastOrdinal: 3,
 		},
 		{
 			name:            "lastOrdinal is the file high-water mark incl. non-boundary lines",
@@ -228,7 +275,7 @@ func TestCodexRolloutTurnStateDoublesTailWindow(t *testing.T) {
 	t.Run("tail holds sub-turn terminal while parent start lies ahead → doubles → running", func(t *testing.T) {
 		// 尾窗只有子回合的 task_complete：不能「见到终结事件就停」判 idle，
 		// 必须翻倍到父回合的 task_started 再配对。
-		lines := append(append([]string{codexRolloutBoundaryLine(1, "task_started", "parent-turn"), codexRolloutBoundaryLine(2, "task_started", "child-turn")}, codexRolloutFillerLines(3, 300)...), codexRolloutBoundaryLine(303, "task_complete", "child-turn"))
+		lines := append(append([]string{codexRolloutTaskStartedLine(1, "parent-turn", ""), codexRolloutTaskStartedLine(2, "child-turn", "parent-turn")}, codexRolloutFillerLines(3, 300)...), codexRolloutBoundaryLine(303, "task_complete", "child-turn"))
 		path := writeCodexRollout(t, lines...)
 		running, lastOrdinal, err := codexRolloutTurnState(path)
 		require.NoError(t, err)

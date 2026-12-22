@@ -55,6 +55,11 @@ type codexRolloutTurnLine struct {
 	Payload struct {
 		Type   string `json:"type"`
 		TurnID string `json:"turn_id"`
+		// TurnAttribution 0.174+ 形态：顶层回合 parent_turn_id 为 null，子 agent
+		// 回合非空；0.164 老格式整个字段缺失（零值 = 视为顶层）。
+		TurnAttribution struct {
+			ParentTurnID string `json:"parent_turn_id"`
+		} `json:"turn_attribution"`
 	} `json:"payload"`
 }
 
@@ -66,6 +71,9 @@ type codexRolloutTurnEvent struct {
 	kind   string
 	turnID string
 	seq    int64
+	// topLevel 仅对 task_started 有意义：true = 顶层回合（parent_turn_id 空，
+	// 或老格式无 attribution）。子 agent 回合为 false，不参与「取代」。
+	topLevel bool
 }
 
 // codexRolloutGlobPath 按线程 id 直接定位 rollout 文件，返回该线程当前正在追加
@@ -219,7 +227,12 @@ func codexRolloutWindowEvents(data []byte, prev byte) (events []codexRolloutTurn
 		default:
 			continue
 		}
-		events = append(events, codexRolloutTurnEvent{kind: row.Payload.Type, turnID: row.Payload.TurnID, seq: seq})
+		events = append(events, codexRolloutTurnEvent{
+			kind:     row.Payload.Type,
+			turnID:   row.Payload.TurnID,
+			seq:      seq,
+			topLevel: strings.TrimSpace(row.Payload.TurnAttribution.ParentTurnID) == "",
+		})
 	}
 	return events, lastOrdinal
 }
@@ -243,6 +256,13 @@ func codexRolloutRunningTurn(events []codexRolloutTurnEvent) bool {
 	open := make(map[string]int64)
 	for _, event := range events {
 		if event.kind == codexRolloutEventTaskStarted {
+			if event.topLevel {
+				// 新的顶层回合取代之前所有悬空回合：codex 一个线程同一时刻只有
+				// 一个顶层活跃回合，更早还没闭合的只可能是被中断/崩溃没写终结
+				// 事件的历史（agent 重启实锤 2026-12-22，见 TestCodexRolloutTurnState
+				// 「stale dangling top-level turn」用例）。不清会让线程被永久判忙。
+				open = make(map[string]int64)
+			}
 			open[event.turnID] = event.seq
 			continue
 		}
