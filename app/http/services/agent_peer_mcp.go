@@ -534,6 +534,8 @@ func warnPeerMCPFailures(prefix string, results []PeerMCPApplyResult) {
 // 旧要么拿新、各自视为不可变,天然免竞争。只动内存,磁盘持久化仍归
 // customer 配置通道。
 func syncPeerMCPConfigInMemory(cfg *config.PeerMCPConfig) {
+	runtimeConfigSwapMu.Lock() // 与 openviking 段、记忆开关的同步互斥,防交叠的读-写丢段
+	defer runtimeConfigSwapMu.Unlock()
 	old := config.GetGlobalConfig()
 	if old == nil {
 		return

@@ -66,9 +66,9 @@ func TestApplyAgentMemoryEnabledTriState(t *testing.T) {
 	}
 }
 
-// 两条写时复制同步(openviking 段 / 记忆开关)各自「读快照 → 改一段 → 换指针」。
-// 并发而不加锁时,交叠的读-写会让后写者拿旧快照覆盖掉先写者改的那一段——runtime
-// 内存与磁盘配置从此不一致,要等下一次 apply 才恢复。
+// 三条写时复制同步(openviking 段 / 记忆开关 / peer MCP)各自「读快照 → 改一段 →
+// 换指针」。并发而不加锁时,交叠的读-写会让后写者拿旧快照覆盖掉先写者改的那一段
+// ——runtime 内存与磁盘配置从此不一致,要等下一次 apply 才恢复。
 func TestRuntimeConfigSwapSyncsAreSerialized(t *testing.T) {
 	old := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(old) })
@@ -77,19 +77,23 @@ func TestRuntimeConfigSwapSyncsAreSerialized(t *testing.T) {
 		config.SetGlobalConfig(&config.Config{Customer: &config.CustomerConfig{
 			OpenViking: &config.OpenVikingConfig{Enabled: boolPtr(false), Endpoint: "base"},
 			AgentCore:  &config.AgentCoreTuningConfig{MemoryEnabled: boolPtr(false)},
+			PeerMCP:    &config.PeerMCPConfig{Enable: boolPtr(false)},
 		}})
 		ep := fmt.Sprintf("ep-%d", i)
 		start := make(chan struct{})
 		var wg sync.WaitGroup
-		for k := 0; k < 4; k++ {
+		for k := 0; k < 6; k++ {
 			wg.Add(1)
 			go func(k int) {
 				defer wg.Done()
 				<-start
-				if k%2 == 0 {
+				switch k % 3 {
+				case 0:
 					syncOpenVikingConfigInMemory(&config.OpenVikingConfig{Enabled: boolPtr(true), Mode: "managed", Endpoint: ep, APIKey: "k"})
-				} else {
+				case 1:
 					syncAgentCoreMemoryEnabledInMemory(true)
+				default:
+					syncPeerMCPConfigInMemory(&config.PeerMCPConfig{Enable: boolPtr(true)})
 				}
 			}(k)
 		}
@@ -97,10 +101,13 @@ func TestRuntimeConfigSwapSyncsAreSerialized(t *testing.T) {
 		wg.Wait()
 		cust := config.GetGlobalConfig().Customer
 		if cust == nil || cust.OpenViking == nil || cust.OpenViking.Endpoint != ep {
-			t.Fatalf("第 %d 轮:openviking 段的最后一次写入被并发的记忆开关同步覆盖: %+v", i, cust)
+			t.Fatalf("第 %d 轮:openviking 段的最后一次写入被并发的其它同步覆盖: %+v", i, cust)
 		}
 		if cust.AgentCore == nil || cust.AgentCore.MemoryEnabled == nil || !*cust.AgentCore.MemoryEnabled {
-			t.Fatalf("第 %d 轮:记忆开关的写入被并发的 openviking 同步覆盖: %+v", i, cust)
+			t.Fatalf("第 %d 轮:记忆开关的写入被并发的其它同步覆盖: %+v", i, cust)
+		}
+		if cust.PeerMCP == nil || cust.PeerMCP.Enable == nil || !*cust.PeerMCP.Enable {
+			t.Fatalf("第 %d 轮:peer MCP 段的写入被并发的其它同步覆盖: %+v", i, cust)
 		}
 	}
 }

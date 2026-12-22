@@ -673,10 +673,9 @@ func DecodeOpenVikingApplyBody(body []byte) (OpenVikingApplyRequest, error) {
 }
 
 // runtimeConfigSwapMu 串行化 runtime 侧的写时复制配置同步:「读快照 → 改一段 →
-// 换指针」。openviking 段与记忆开关两条同步并发时,交叠的读-写会让后写者拿旧
-// 快照覆盖掉先写者改的那一段(内存与磁盘从此不一致,要等下一次 apply 才恢复)。
-// 只包住「读快照到换指针」这一小段;读取方仍无锁读指针。既有的 peer MCP 同步
-// (syncPeerMCPConfigInMemory)不属本批改动,目前不在这把锁里。
+// 换指针」。openviking 段、记忆开关、peer MCP 三条同步两两并发时,交叠的读-写会
+// 让后写者拿旧快照覆盖掉先写者改的那一段(内存与磁盘从此不一致,要等下一次 apply
+// 才恢复)。只包住「读快照到换指针」这一小段;读取方仍无锁读指针。
 var runtimeConfigSwapMu sync.Mutex
 
 // syncOpenVikingConfigInMemory 把载荷同步进本进程内存全局配置(载荷即真相):
@@ -685,7 +684,7 @@ var runtimeConfigSwapMu sync.Mutex
 // Config、浅拷贝 CustomerConfig、在拷贝上设深拷贝后的 OpenViking(含 Enabled
 // 指针),再 SetGlobalConfig 换指针(与 syncPeerMCPConfigInMemory 同纪律)。
 func syncOpenVikingConfigInMemory(ov *config.OpenVikingConfig) {
-	runtimeConfigSwapMu.Lock() // 与记忆开关的同步互斥,防交叠的读-写丢段
+	runtimeConfigSwapMu.Lock() // 与记忆开关、peer MCP 的同步互斥,防交叠的读-写丢段
 	defer runtimeConfigSwapMu.Unlock()
 	old := config.GetGlobalConfig()
 	if old == nil {
