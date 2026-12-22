@@ -3464,3 +3464,36 @@ JS 只能看到异常并回落。
 systemd auto-restart。§9.85 记的「重启风暴」同根。不影响功能(core 的 WS 连接与
 LAN listener 都在 agent 进程里,但 core 会在需要时 `ensure_started` 拉起 agent),
 但日志会被刷。待单独排查 systemd unit 的 `ExecStart` 应该是什么。
+
+### 9.88 RUN-10 设计对齐——steer 为主、队列为兜底,验收口径改写（2026-12-22）
+
+**偏离是怎么发现的**:真机验 RUN-10,回合中发第二条,用户感知「立马执行了」。
+查 222.1 agent.log:只有一个 run(runSeq=6, 00:44:15→00:45:57),**没有 runSeq=7**;
+查 PostgreSQL `ai_sessions.pending_message_queue` = **null**。transcript 实证:
+```
+00:44:38 [user] 以及优缺点          ← 第二条
+00:44:41 [assistant] 我继续深入代码层,最后会把架构、数据流、工程机制和优缺点一起整理。
+```
+第二条**被当成 steer 注入到正在跑的回合**,助手把「优缺点」并进第一个任务一起答,
+没有独立回合、没有入队。
+
+**根因**:两套设计在打架——
+- 手机 `shouldSendAsSteer`:回合进行中 → 发 `ai.steer`(codex/agentcore 无条件,
+  claude_code 看能力位)。这是 T3 Code 借鉴的核心能力(跨端共享 runtime 的实时性)。
+- PhoneServer RUN-10 `queueWhenBusy`:忙时 → 入队。只对 `ai.message` 生效。
+手机在回合中永远走 steer,永远不走 `ai.message`——RUN-10 的队列路径只在「回合不在跑」
+时才触发,而那时会话本来就空闲,入队没意义。**服务端队列是真值,但手机侧的发送策略
+绕过了它**。
+
+**用户拍板**:保留 steer 为主。claude_code/opencode 不支持 steer 是它们的产品约束,
+不管;codex 支持就保留。RUN-10 的队列降级为「steer 不可用时的兜底」。
+
+**改动**:
+1. 需求清单 RUN-10 验收口径改写为四条(steer 路径/队列路径/失败停队/steer 失败标错),
+   不再是「一律排队」。
+2. RN `f963e33`:`AgentMessage.steered`(client-only)→ `DisplayTranscriptMessage` 透传
+   → 气泡 eyebrow 显示「user · 插话 <时间>」。普通消息不带。
+   i18n `transcript.steeredTag`(插话 / steered)。12 套件全绿。
+
+**方法论**:真机验证的价值再次印证——单测里 steer 和 queue 是两个独立函数各自全绿,
+只有真机 transcript 能暴露「用户以为排队了,实际是插话」的感知错位。
