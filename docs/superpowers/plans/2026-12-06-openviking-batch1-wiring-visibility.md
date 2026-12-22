@@ -12,7 +12,9 @@
 
 ## 执行记录与勘误(2026-12-13 至 12-15)
 
-**执行结果**:分支 `feat/openviking-batch1-wiring`,基线 `origin/master` `d5513e3c`,终态 `fb24f08b`,共 21 个提交:`02219ae3`(并入 `feat/data-privacy-disclosure`)→ Task 0–9 的检查点与评审修订 → `abc18e55`、`fb24f08b` 两笔评审收口。每个任务过了规格符合性评审与代码质量评审;Task 10 全量回归本批范围全绿;整体终审通过。与 `origin/master`(`7f828b1a`)合并预检零冲突。**未 push、未合 master**。
+**执行结果**:分支 `feat/openviking-batch1-wiring`,基线 `origin/master` `d5513e3c`,终态 `82ca1c0f`,共 22 个提交:`02219ae3`(并入 `feat/data-privacy-disclosure`)→ Task 0–9 的检查点与评审修订 → `abc18e55`、`fb24f08b` 两笔评审收口 → `82ca1c0f`(peer MCP 同步纳入互斥)。每个任务过了规格符合性评审与代码质量评审;Task 10 全量回归本批范围全绿;整体终审通过。与 `origin/master` 合并预检零冲突。**2026-12-22 经站长明示(「先提交+本地合并」)已合入本地 `master`**:合并提交 `280fb0f3`(`--no-ff`);**未 push**。
+
+**本地 `master` 的现状(推送前须知)**:合并发生在主工作树里当时检出的 `master` 上——它停在 `4a5b1c25`(2026-12-05),带着 2 个从未推送的旧本地提交(`9090daa2`、`4a5b1c25`),且落后 `origin/master` 几十个提交;主工作树里另有别的会话未提交的改动(`app/website/src/stores/auth.js`、`auth.test.js`,未触碰)。推送前需要先把 `origin/master` 合进本地 `master`,并先处理掉那处未提交改动与 2 个旧本地提交。
 
 **执行方式与下文不同之处**:Task 0–4 的检查点由子代理按授权提交(并产生了三笔评审修订提交);Task 5 起子代理不再做 git 提交,评审对着未提交 diff 做,评审通过后由主会话提交。
 
@@ -24,7 +26,9 @@
 2. `TestReapOrphanedHostedTrees` 在 macOS 26.2 上确定性失败:`ps -axwwE` 读不到 `/bin/bash`、`/bin/sleep` 等平台二进制的环境变量,RUN-03 的清理器在 Mac 上因此扫不到托管树。
 3. `TestZombieStoppedRunRevokesResumePoint` 约 50% 偶发(RUN 批)。
 
-**评审留下、未处理的边界**:关闭态清理时 `~/.claude.json` 瞬时读失败仍会删注册表条目→指纹丢失→本平台写的 claude 条目永久保留(按 spec 字面;建议那种情况下本轮先不删注册表);脱敏规则 6 不认单引号赋值、规则 4 误伤「Bearer 下划线词」;把 peer MCP 的同步也纳入 `runtimeConfigSwapMu` 需要改本计划清单之外的 `agent_peer_mcp.go`(3 行补丁已备好,未提交)。
+**评审留下、未处理的边界**:关闭态清理时 `~/.claude.json` 瞬时读失败仍会删注册表条目→指纹丢失→本平台写的 claude 条目永久保留(按 spec 字面;建议那种情况下本轮先不删注册表);脱敏规则 6 不认单引号赋值、规则 4 误伤「Bearer 下划线词」;把 peer MCP 的同步也纳入 `runtimeConfigSwapMu`(要改本计划清单之外的 `agent_peer_mcp.go`)——2026-12-22 经站长同意后已提交 `82ca1c0f`,压测用例相应从两条同步扩到三条。
+
+**合并后在本地 `master` 上复跑 services 整包时多出的失败(均非本批引入)**:`TestSSHIngressReconcileStartsAndStops`、`TestSSHIngressReconcileStartFailureDoesNotBlockCommit`、`TestReconcileSSHIngressFromConfigBootRestore` 三条绑死默认专用口 `127.0.0.1:56442`,而本机安装的 aliang agent 现在占着这个口(`bind: address already in use`;`lsof` 无权限看不到该进程,`netstat` 可见属主 `aliang`)——在批次 2 的工作树里同样失败,属环境问题,这三个用例应该改用空闲端口。
 
 **装机验收(文末)未执行**;执行前须 PhoneServer 的 purge 修复先部署。
 

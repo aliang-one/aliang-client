@@ -12,7 +12,7 @@
 
 ## 执行记录(2026-12-13)
 
-**执行结果**:分支 `feat/openviking-purge-remint`(基线 `a0abcf5`),终态 `c2c9c5f`,4 个提交,每个任务各一个检查点,均通过规格符合性评审与代码质量评审,零修订。全量回归全绿(`npm run typecheck`、`npm test` 439 passed / 3925 passed、`npm run build`、`npm run contract:agent` 38 samples),未触发已知 flake;整体终审通过。**未 push、未合 main、未部署**。
+**执行结果**:分支 `feat/openviking-purge-remint`(基线 `a0abcf5`),终态 `c2c9c5f`,4 个提交,每个任务各一个检查点,均通过规格符合性评审与代码质量评审,零修订。全量回归全绿(`npm run typecheck`、`npm test` 439 passed / 3925 passed、`npm run build`、`npm run contract:agent` 38 samples),未触发已知 flake;整体终审通过。**2026-12-22 经站长明示(「先提交+本地合并」)已合入本地 `main`**:合并提交 `f4afee6`(`--no-ff`,基点 `a0abcf5`,与 `main` 零冲突);**未 push、未部署**。合并后复跑:`npm run typecheck`、`npm run build`、`npm run contract:agent` 通过;`npm test` 449 文件 / 4005 用例全过——另两次整包运行各出现过 1–2 条顺序相关偶发(`server/test/transfer/service.test.ts` 的 uploader_busy 时钟偶发;`server/test/tool-registry-service-users.test.ts` 的 401 用例在整包负载下偶发),单独复跑均过,与本分支无关。
 
 **执行方式与下文不同之处**:子代理按授权提交了检查点;之后的 alianggate 两批改为「子代理不提交、主会话提交」。
 

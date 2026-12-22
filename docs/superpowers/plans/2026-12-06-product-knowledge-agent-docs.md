@@ -12,13 +12,13 @@
 
 ## 执行记录与勘误(2026-12-13 至 12-16)
 
-**执行结果**:分支 `feat/product-knowledge-agent-docs`,建在批次 1 分支 `feat/openviking-batch1-wiring`(终态 `fb24f08b`)之上——不是下文「执行前置」写的 `origin/master`;原因见批次 1 的执行记录(技能文案按「批次 1 已合入」口径写,合入顺序先批次 1 再批次 2)。终态 `934d7cfe`,共 19 个提交:Task 1–16 各一个检查点,加三笔打磨 / 终审修订(`5cb9fcb8`、`fe1d224d`、`934d7cfe`)。每个任务过了规格符合性评审与代码质量评审;Task 17 全量回归本批范围全绿(失败只有 origin/master 的预存红);整体终审通过。**未 push、未合 master**。
+**执行结果**:分支 `feat/product-knowledge-agent-docs`,建在批次 1 分支 `feat/openviking-batch1-wiring`(终态 `fb24f08b`)之上——不是下文「执行前置」写的 `origin/master`;原因见批次 1 的执行记录(技能文案按「批次 1 已合入」口径写,合入顺序先批次 1 再批次 2)。终态 `2f608766`,共 21 个提交:Task 1–16 各一个检查点,加三笔打磨 / 终审修订(`5cb9fcb8`、`fe1d224d`、`934d7cfe`),再加 2026-12-22 的两笔(`d19ce97b` cherry-pick 批次 1 的互斥提交、`2f608766` 三处过时注释)。每个任务过了规格符合性评审与代码质量评审;Task 17 全量回归本批范围全绿(失败只有 origin/master 的预存红);整体终审通过。**2026-12-22 经站长明示(「先提交+本地合并」)已合入本地 `master`**:合并提交 `6263340a`(`--no-ff`,在批次 1 的合并 `280fb0f3` 之后);**未 push**。本地 `master` 的现状与推送前须知见批次 1 计划的执行记录。
 
 **执行方式与下文不同之处**:子代理一律不做 git 提交(任务文本里的「站长已明示」不构成站长本人的授权),评审对着「工作树相对 HEAD 的未提交 diff」做,评审通过后由主会话按检查点提交;因此各任务末尾「提交检查点」的命令没有被子代理执行过。
 
 **执行中对本计划草稿的勘误(技能文件里是修正后的内容;若照本计划重新推导文案,以这里为准)**:
 
-1. **Task 13 第 4480 行的审批模式表是错的**。「空(默认)」行写「文件改写、危险命令与未匹配操作交用户审批」——代码(`agent_approval_policy.go` 的 `builtinBalancedPolicy`)对项目内的文件改写、只读工具与常规命令是**自动放行**的,只有危险命令(含 `curl`、`wget`)、项目外路径、未命中显式规则的 `mcp__*` 与未匹配操作才交审批。技能已按代码改写,并写明「空」不等于「改文件会先问」。同一句错误注释还留在 `agent_approval_policy.go:372-381` 的头注释里(本批未动),下一个照注释写文案的人还会犯同样的错。
+1. **Task 13 第 4480 行的审批模式表是错的**。「空(默认)」行写「文件改写、危险命令与未匹配操作交用户审批」——代码(`agent_approval_policy.go` 的 `builtinBalancedPolicy`)对项目内的文件改写、只读工具与常规命令是**自动放行**的,只有危险命令(含 `curl`、`wget`)、项目外路径、未命中显式规则的 `mcp__*` 与未匹配操作才交审批。技能已按代码改写,并写明「空」不等于「改文件会先问」。同一句错误注释还留在 `agent_approval_policy.go:372-381` 的头注释里,下一个照注释写文案的人还会犯同样的错——2026-12-22 经站长同意后已在 `2f608766` 改到与实现一致。
 2. **Task 13 步骤 0 的第二条 grep 目标过时**:`capture_paused_by_memory` 在 `agent_openviking_wiring_state.go`,不在 `agent_openviking.go`。在本分支上两条检测都应命中「批次 1 已合入」那一支。
 3. **Task 13 的 OpenViking 归属一句与代码相反**:自带(卡片自带)模式下注册表与 codex 无条件跟随卡片真值;「平台不改写」的是托管模式下遇到非本平台写的条目。已改写。
 4. **Task 14 的 `Task` 工具名**:agentcore 派发子 agent 的工具名是小写 `task`(`Task` 是 claude 内核的原生名)。已改。
@@ -28,7 +28,7 @@
 8. **Task 17 步骤 4 的「预期:diff 无输出」不成立**:`go test` 的失败汇总行带耗时,两侧同一失败包也必然不同;应按包名(剥掉耗时)比较失败集合。
 9. **Task 17 的基线对照点**在本分支应是 `fb24f08b`(批次 1 终态),不是 `origin/master`;PhoneServer 那一步与本批无关,已跳过。
 
-**评审留下、未处理的 Minor(留给后续)**:`codexAgentDocsFile.hasBlock` 只写不读;总闸在同一次编排里被读三次(翻转窗口极窄);`~/.codex` 读不到时的权限类错误被降级成 Info 日志;boot 挂点测试用裸 `strings.Contains` 扫源码(注释里出现函数名会误判);`claudeAppendSystemPrompt()` 可以写成 const;`agent_ai_phone_contract.go` 与 `agent_ai_manager.go` 里关于 `--append-system-prompt` 只承载 option 提示的注释已过时(纯注释补丁已备好,未提交——在计划文件清单之外)。
+**评审留下、未处理的 Minor(留给后续)**:`codexAgentDocsFile.hasBlock` 只写不读;总闸在同一次编排里被读三次(翻转窗口极窄);`~/.codex` 读不到时的权限类错误被降级成 Info 日志;boot 挂点测试用裸 `strings.Contains` 扫源码(注释里出现函数名会误判);`claudeAppendSystemPrompt()` 可以写成 const。(`agent_ai_phone_contract.go` 与 `agent_ai_manager.go` 里关于 `--append-system-prompt` 只承载 option 提示的过时注释,原属清单之外,2026-12-22 经站长同意后已在 `2f608766` 修正。)
 
 **验收仍然待做**:codex 行为验收(spec §10)与装机验收(第 5223 行起)都没有执行;其中「未下发 `claude_remote_policy` 时非只读 run 等同 isolated、claude 内核看不到用户域技能」这条限制仍然成立,claude 内核的验收必须在下发了策略的部署上做。
 
