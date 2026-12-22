@@ -18,7 +18,8 @@ import "strings"
 //
 // headless 通道（claude -p / codex / agentcore）一律不注入本契约：它们由宿主
 // 自己拉起，行为约束走 settings.permissions.deny（硬拦 AskUserQuestion）与
-// --append-system-prompt 的 agentAIOptionSystemPrompt。往用户内容前面塞
+// --append-system-prompt 的 claudeAppendSystemPrompt()（产品知识库身份块 + 单空格
+// + agentAIOptionSystemPrompt）。往用户内容前面塞
 // system-reminder 会把提示写进原生 transcript（--resume 后还翻得出来），
 // 且 2026-10-27 明确这不是期望行为。
 //
