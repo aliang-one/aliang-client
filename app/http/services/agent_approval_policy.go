@@ -374,10 +374,13 @@ func remoteApprovalPolicyHash(msg, device map[string]interface{}) string {
 // The agent owns a per-project approval policy (fetched from the cloud, cached
 // locally keyed by project path). Before escalating a tool call to the cloud for
 // human approval, the hook evaluates the current session's project policy
-// locally: read-only / safe operations are auto-approved without a round-trip;
-// only file mutation, dangerous commands, and unmatched (fail-safe) operations
-// escalate. A session whose cwd is not a known project uses the built-in
-// balanced policy. See
+// locally: what auto-approves is decided by the policy's rules — under the
+// built-in balanced policy that is file edits, read-only tools, and common dev
+// commands (NOT only read-only work: the default posture does not ask before a
+// file mutation); dangerous / destructive commands, MCP tools without an
+// explicit rule, and unmatched (fail-safe) operations escalate. See
+// builtinBalancedPolicy for the rule set. A session whose cwd is not a known
+// project uses the built-in balanced policy. See
 // docs/superpowers/specs/2026-06-22-project-scoped-approval-policy-design.md.
 
 // policyDecision is the outcome of evaluating a policy rule (or the default).

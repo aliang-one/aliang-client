@@ -2,6 +2,7 @@
 name: mesh-runbook
 description: 组网(mesh/设备互访)故障的诊断与取证流程:先进程活性自检,再按症状族走只读诊断端点序列逐层归因。凡任务涉及 LAN 发现、打洞、STUN、mesh 出口链路、SSH 入口、身份不一致或组网页不通,先按本文件第①节顺序取证,再跳到匹配的症状族。
 ---
+<!-- managed-by: aliang-agent-docs -->
 
 # mesh-runbook:组网故障取证流程
 

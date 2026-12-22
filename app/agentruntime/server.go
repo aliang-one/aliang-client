@@ -119,12 +119,13 @@ func StartLocalServer() error {
 	// OpenViking 心跳拨测(spec Phase2 §7.5):每 10 分钟轻探 /health,连续
 	// 3 次失败置「不可达」状态(仪表盘卡消费)。进程级一次;不做自动关停。
 	services.StartOpenVikingProbe()
-	// mesh runbook 自愈安装(D-9):内嵌 SKILL.md → ~/.claude/skills/mesh-runbook/。
-	// 归属用户技能域,非 mesh 装配族(boot 接线审计 bootFiles 只扫 start.go/
-	// core.go,server.go 不在其表,刻意不扩)。挂在 agent(56433)启动位:
-	// core(SYSTEM)可能无用户家目录,装不动也无害。错误仅日志不阻断 boot;
-	// 总闸关时安装器内诚实日志一条。
-	services.EnsureMeshRunbookInstalled()
+	// 产品知识库自愈(spec 2026-12-06 §5.4):内嵌 assets/skills/ →
+	// ~/.claude/skills/<name>/(mesh-runbook 自此只是其中一个产品技能),并按
+	// 同一份清单对齐 ~/.codex/AGENTS.md 的托管块。归属用户技能域,非 mesh 装配族
+	// (boot 接线审计 bootFiles 只扫 start.go/core.go,server.go 不在其表,刻意
+	// 不扩)。挂在 agent(56433)启动位:core(SYSTEM)可能无用户家目录,装不动也
+	// 无害。错误仅日志不阻断 boot;总闸关时技能不落盘、codex 托管块摘除。
+	services.EnsureProductSkillsInstalled()
 	// 持久附件缓存全局帽清扫(1GiB,按会话最旧驱逐):recall/truncateBefore 的
 	// 孤儿文件统一在此收敛。只 Warn 不阻断启动。
 	if err := services.AgentAttachmentSweepStartup(); err != nil {

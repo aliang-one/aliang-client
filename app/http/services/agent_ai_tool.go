@@ -180,7 +180,9 @@ func newClaudeCodeAIToolForOSWithInput(goos string, id string, path string, prom
 		// 双向 stream-json：stdin 保持打开，后续 steer 以 JSON 行追加。
 		args = append(args, "--input-format", "stream-json")
 	}
-	args = append(args, "--append-system-prompt", agentAIOptionSystemPrompt)
+	// 产品知识库批次 2:身份块 + 单个空格 + option 围栏提示,整值不含换行
+	// (Windows .cmd shim 的 argv 路径,见 product_knowledge_prompt.go)。
+	args = append(args, "--append-system-prompt", claudeAppendSystemPrompt())
 	if resumeSessionID != "" {
 		args = append(args, "--resume", resumeSessionID)
 	} else if len(newSessionID) > 0 && strings.TrimSpace(newSessionID[0]) != "" {

@@ -1,29 +1,25 @@
 package services
 
 import (
-	"bytes"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
+	"testing/fstest"
 
 	"aliang.one/nursorgate/app"
 	"aliang.one/nursorgate/common/logger"
-	"aliang.one/nursorgate/processor/config"
 )
 
 // mesh runbook 自愈安装(D-9):内嵌 SKILL.md → ~/.claude/skills/mesh-runbook/。
 //
-// 对齐 peer MCP 托管注册先例(agent_peer_mcp.go)的 managed 纪律:
-//   - managed 范围:只碰本技能名下 mesh-runbook 目录这一个路径,绝不列举、
-//     绝不触碰用户自装技能(~/.claude/skills 下其余条目本安装器连读都不读);
-//   - 内容寻址:目标已存在且字节相等 → 幂等跳写(不刷 mtime);内容变了 →
-//     同目录 tmp + rename 整体替换(无半写窗口);
-//   - 尊重 skills_enabled 总闸:关 = 跳过,诚实日志一条(不偷偷装);
-//   - 失败只返回结果/记日志,绝不 panic、绝不阻断 boot。
+// 产品知识库批次 2(spec 2026-12-06 §5.4)之后,本文件只是多文件安装器的薄包装:
+//   - MeshRunbookSkillContent 从产品技能目录嵌入集读 mesh-runbook/SKILL.md;
+//   - ensureMeshRunbookInstalledFor 用注入的内容造一份内存 FS,走安装器主体
+//     (总闸、家目录、幂等、原子写全部同源),且只走技能安装、不触发 codex 托管块;
+//   - EnsureMeshRunbookInstalled 与 meshRunbookHome 换挂点后没有生产调用方,
+//     保留为 test-only(boot 挂点改调 EnsureProductSkillsInstalled)。
 //
-// 装好下一 run 即生效(agentcore 技能注入每 run 现读磁盘清单),无需内核
-// 重启。归属用户技能域,非 mesh 装配族(boot 接线审计 bootFiles 只含
-// start.go/core.go,本文件不在其 scanning 范围,刻意不扩表)。
+// 归属用户技能域,非 mesh 装配族(boot 接线审计 bootFiles 只含 start.go/core.go,
+// 本文件不在其 scanning 范围,刻意不扩表)。
 const meshRunbookSkillDirName = "mesh-runbook"
 
 // meshRunbookHome 与 peerMCPHome 同款的测试注入点:生产走 agentHome()。
@@ -31,20 +27,23 @@ var meshRunbookHome = agentHome
 
 // MeshRunbookInstallResult 安装结果(诚实回显,启动位只按此记日志)。
 type MeshRunbookInstallResult struct {
-	// Installed true=本次新写或替换落盘;false=幂等跳过(内容未变)。
+	// Installed true=本次新写或替换落盘;false=幂等跳过(内容未变)或写失败(见 Error)。
 	Installed bool
 	// Skipped 非空 = 本次跳过原因("agentcore skills disabled"/"agent home unavailable")。
 	Skipped string
-	// Error 非空 = 写失败原因(只 Warn 不阻断)。
+	// Error 非空 = 失败原因(嵌入内容读取失败,或安装器主体回填的整技能跳过原因——
+	// 预检不过/建目录或写文件失败;只 Warn 不阻断)。
 	Error string
 }
 
 // MeshRunbookSkillContent 取 runbook SKILL.md 源真值字节(embed,二进制自带)。
+// mesh-runbook 自此只是产品技能目录嵌入集里的一个顶层目录,不再有单文件 embed。
 func MeshRunbookSkillContent() ([]byte, error) {
-	return app.MeshRunbookSKILL.ReadFile("assets/skills/mesh-runbook/SKILL.md")
+	return fs.ReadFile(app.ProductSkillsFS, productSkillsEmbedFile(meshRunbookSkillDirName, productSkillEntryName))
 }
 
-// EnsureMeshRunbookInstalled 启动自愈(runtime/agent 56433 进程启动位专用):
+// EnsureMeshRunbookInstalled mesh-runbook 单技能安装入口(产品知识库批次 2 之后为
+// test-only,boot 挂点改调 EnsureProductSkillsInstalled):
 // 按 embed 源真值对齐 ~/.claude/skills/mesh-runbook/SKILL.md。结果只由调用方
 // 记日志,本函数自身不抛、不阻断。
 func EnsureMeshRunbookInstalled() MeshRunbookInstallResult {
@@ -57,48 +56,18 @@ func EnsureMeshRunbookInstalled() MeshRunbookInstallResult {
 	return ensureMeshRunbookInstalledFor(meshRunbookHome(), content)
 }
 
-// ensureMeshRunbookInstalledFor 安装本体(home/content 注入缝,测试直测)。
+// ensureMeshRunbookInstalledFor 安装入口(home/content 注入缝,测试直测)。
+// 薄包装:用注入的内容构造一个只含 mesh-runbook/SKILL.md 的内存 FS,走多文件
+// 安装器主体。不触发 codex AGENTS.md 托管块——那会写出只含 mesh-runbook 的索引。
 func ensureMeshRunbookInstalledFor(home string, content []byte) MeshRunbookInstallResult {
-	// 总闸先行:skills_enabled=false → 跳过,诚实日志一条(与技能注入同源
-	// 三态:nil/缺块=默认开)。关闸期间绝不落盘,开闸后下次安装调用即补齐
-	// (每 run 现读磁盘,进程周期语义)。
-	if !config.GetGlobalConfig().EffectiveAgentCoreSkillsEnabled() {
-		logger.Info("mesh-runbook: install skipped reason=agentcore skills disabled")
-		return MeshRunbookInstallResult{Skipped: "agentcore skills disabled"}
-	}
-	if home == "" {
-		// home 缺失时绝不落盘(filepath.Join("",...) 会写进进程 CWD,同
-		// peer-mcp 家目录纪律)。
-		logger.Info("mesh-runbook: install skipped reason=agent home unavailable")
-		return MeshRunbookInstallResult{Skipped: "agent home unavailable"}
-	}
-
-	dir := filepath.Join(home, ".claude", "skills", meshRunbookSkillDirName)
-	target := filepath.Join(dir, "SKILL.md")
-	// 内容寻址幂等:目标已存在且字节相等 → 零写入(不刷 mtime,现场可拿
-	// mtime 当「上次变更时间」读)。
-	if cur, err := os.ReadFile(target); err == nil && bytes.Equal(cur, content) {
-		return MeshRunbookInstallResult{}
-	}
-
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		res := MeshRunbookInstallResult{Error: fmt.Sprintf("mkdir %s: %v", dir, err)}
+	skills, _, err := loadProductSkills(fstest.MapFS{
+		productSkillsEmbedFile(meshRunbookSkillDirName, productSkillEntryName): &fstest.MapFile{Data: content},
+	})
+	if err != nil {
+		res := MeshRunbookInstallResult{Error: fmt.Sprintf("build in-memory skills: %v", err)}
 		logger.Warn("mesh-runbook: install failed err=" + res.Error)
 		return res
 	}
-	// 原子写:同目录 tmp + rename,目标永不为半份内容。
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, content, 0o644); err != nil {
-		res := MeshRunbookInstallResult{Error: fmt.Sprintf("write %s: %v", tmp, err)}
-		logger.Warn("mesh-runbook: install failed err=" + res.Error)
-		return res
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		res := MeshRunbookInstallResult{Error: fmt.Sprintf("rename %s: %v", target, err)}
-		logger.Warn("mesh-runbook: install failed err=" + res.Error)
-		return res
-	}
-	logger.Info("mesh-runbook: installed path=" + target)
-	return MeshRunbookInstallResult{Installed: true}
+	res := ensureProductSkillsInstalledFor(home, skills)
+	return MeshRunbookInstallResult{Installed: res.Installed, Skipped: res.Skipped, Error: res.Error}
 }

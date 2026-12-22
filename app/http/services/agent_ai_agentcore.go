@@ -680,16 +680,21 @@ func agentCoreSystemPrompt(projectPath string) string {
 	return agentCoreSystemPromptWithContext(projectPath, "")
 }
 
-// agentCoreSystemPromptWithContext 在基础 system prompt 后追加会话级上下文
+// agentCoreSystemPromptWithContext 组装基础 system prompt,并在其后追加会话级上下文
 // （system 角色历史，如 initial_context）。子 agent 调 agentCoreSystemPrompt：
 // 它继承主 run 的身份与环境说明，但不该继承会话初始上下文。
+//
+// 产品知识库身份块(spec 2026-12-06 §5.3)紧跟第一段身份句、<env> 之前:主 run 与
+// 子 agent 都经过本函数,行为一致。内容确定、不依赖开关(护 prompt cache)。
 func agentCoreSystemPromptWithContext(projectPath, sessionContext string) string {
 	var b strings.Builder
 	b.WriteString("You are Aliang Agent, a coding assistant running inside the Aliang remote agent. ")
 	b.WriteString("You work directly in the user's project directory and can read, write and edit files, ")
 	b.WriteString("search the codebase, and run shell commands through the provided tools. ")
 	b.WriteString("Prefer doing the work over describing it: inspect the relevant files first, then make ")
-	b.WriteString("the smallest change that solves the problem. Reply in the user's language.\n\n")
+	b.WriteString("the smallest change that solves the problem. Reply in the user's language. ")
+	b.WriteString(productKnowledgeIdentityPrompt())
+	b.WriteString("\n\n")
 
 	// 环境块：CLI provider 场景由 claude CLI 自动注入（cwd/git/平台/OS 版本/
 	// 日期），内核没有 CLI，没人注入 → 模型对环境全盲，只能靠可能失真的 Bash
@@ -1704,9 +1709,9 @@ func (m *agentAIManager) runAgentCore(ctx context.Context, run agentAIRun, write
 
 	// MCP 工具注入（spec §3）：采集→建连→包桥→注册。全部失败也只是空桥，
 	// run 照常（纯内置 8 工具）。内核 Registry 后注册者胜，桥与内置工具
-	// 名空间不重叠（mcp__ 前缀），互不遮蔽。建连是逐 server 串行同步 dial、
-	// 10s 超时/个、条目上限 24——最坏给 run 起跑加约 4 分钟。关停已解耦，
-	// 建连未并行是 v1 取舍（spec §5 未承诺并行）。
+	// 名空间不重叠（mcp__ 前缀），互不遮蔽。建连并发度 agentCoreMCPDialConcurrency
+	// （8）、每个 server 独立 10s 超时、条目上限 24——全超时时墙钟按批算而非
+	// 逐个相加（见 agent_ai_agentcore_mcp.go 常量注释）。关停已解耦。
 	raws := agentCoreMCPRawServersIn(agentHome())
 	// 全局开关（仪表盘「能力接入 › MCP 全局开关」）：显式关闭时一个 server 都
 	// 不连。默认开启——MCP 是既有能力，不能让没配过的人被这个开关误关。

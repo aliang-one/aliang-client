@@ -19,8 +19,10 @@ const (
 )
 
 // agentAIOptionSystemPrompt 引导 Claude 在需要用户多方案抉择时，输出结构化 aliang-options 块，
-// 以便 agent 提取并发 ai.option.request。claude(--append-system-prompt)与
-// agentcore(拼进 system)两路注入；codex 不注入（走原生 requestUserInput 映射）。
+// 以便 agent 提取并发 ai.option.request。claude(经 --append-system-prompt 下发
+// claudeAppendSystemPrompt() = 产品知识库身份块 + 单空格 + 本提示)与 agentcore
+// (agentCoreSystemPromptWithContext 把身份块写在第一段身份句之后、本提示拼在 system
+// 末尾)两路注入；codex 不注入（走原生 requestUserInput 映射）。
 // v2 契约：新增 header/summary/response/previews 全部可选；围栏换行格式是硬规则
 // （JSON 粘着标签行/收尾行会被提取正则静默丢弃），必须向模型言明。
 

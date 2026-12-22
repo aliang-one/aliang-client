@@ -14,10 +14,15 @@ import (
 //go:embed all:website/dist
 var WebsiteFS embed.FS
 
-// MeshRunbookSKILL 组网诊断 runbook 技能源真值(mesh-runbook 自愈安装 D-9):
-// 单文件 embed 二进制自带,现场 ~/.claude/skills/mesh-runbook/SKILL.md 只是
-// 派生物(内容寻址对齐,变了才重写)。唯一消费方
-// services.EnsureMeshRunbookInstalled。
+// ProductSkillsFS 产品技能源真值(产品知识库批次 2,spec
+// docs/superpowers/specs/2026-12-06-product-knowledge-agent-docs-design.md §5.4):
+// assets/skills/ 下每个顶层目录是一个产品技能(mesh-runbook 与 aliang-*),
+// 二进制自带;现场的 ~/.claude/skills/<dir>/ 只是派生物,由安装器
+// services.EnsureProductSkillsInstalled 在 agent 启动位对齐。
 //
-//go:embed assets/skills/mesh-runbook/SKILL.md
-var MeshRunbookSKILL embed.FS
+// 必须用 all:(理由同上:参考文件若以下划线或点开头,不带 all: 的目录形态会把
+// 它们静默剔除出嵌入 FS——装机缺文件且零报错)。all: 读的是构建时的工作区,
+// 本地出包可能把 .DS_Store 一起带进来,所以安装器遍历嵌入集时跳过点开头的条目。
+//
+//go:embed all:assets/skills
+var ProductSkillsFS embed.FS

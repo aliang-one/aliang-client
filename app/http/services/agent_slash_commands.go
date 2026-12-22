@@ -670,10 +670,17 @@ func parseSlashFrontmatter(path string) (slashFrontmatter, bool) {
 	if err != nil {
 		return slashFrontmatter{}, false
 	}
+	return parseSlashFrontmatterBytes(data), true
+}
+
+// parseSlashFrontmatterBytes 是 parseSlashFrontmatter 的字节版:产品技能安装器
+// 要从嵌入内容里取 description 建 codex 索引,没有磁盘文件可读。与注入侧共用
+// 同一份解析逻辑——两份拷贝漂移会让索引与内核看到的技能清单对不上。
+func parseSlashFrontmatterBytes(data []byte) slashFrontmatter {
 	text := strings.TrimPrefix(string(data), "\uFEFF")
 	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return slashFrontmatter{}, true
+		return slashFrontmatter{}
 	}
 	var fm slashFrontmatter
 	for i := 1; i < len(lines); i++ {
@@ -712,7 +719,7 @@ func parseSlashFrontmatter(path string) (slashFrontmatter, bool) {
 			fm.tools = value
 		}
 	}
-	return fm, true
+	return fm
 }
 
 func parseSlashFrontmatterBool(value string) (bool, bool) {

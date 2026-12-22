@@ -64,7 +64,7 @@ func TestWithAgentReadOnlyPolicyStdinPromptNoTrailingFlags(t *testing.T) {
 			idx = i
 		}
 	}
-	if idx < 0 || pol.args[idx+1] != agentAIOptionSystemPrompt {
+	if idx < 0 || pol.args[idx+1] != claudeAppendSystemPrompt() {
 		t.Errorf("--append-system-prompt 值被污染: %v", pol.args)
 	}
 	if !containsExact(pol.args, "--permission-mode") {
