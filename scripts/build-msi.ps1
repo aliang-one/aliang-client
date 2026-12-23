@@ -229,16 +229,6 @@ $iconDefXml
                                         Vital="yes"
                                         Account="LocalSystem"
                                         Arguments="core">
-                            <!-- RUN-11:服务异常退出自动恢复(三次失败均重启,间隔 30s,
-                                 恢复计数 1 天后清零)。Windows 服务恢复只对非零退出
-                                 生效,主动 net stop 保持停止——验收「正常主动停止时
-                                 保持停止」由系统语义保证,无需额外配置。 -->
-                            <ServiceConfig Id="AliangServiceRecovery"
-                                           FirstFailureActionType="restart"
-                                           SecondFailureActionType="restart"
-                                           ThirdFailureActionType="restart"
-                                           RestartServiceDelayInSeconds="30"
-                                           ResetPeriodInDays="1"/>
                         </ServiceInstall>
                         <ServiceControl Id="AliangServiceControl"
                                         Name="$SERVICE_NAME"
@@ -313,6 +303,28 @@ $iconDefXml
                 <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Aliang" Type="string" Value="&quot;[INSTALLFOLDER]$BINARY_NAME&quot; companion --autostart" KeyPath="yes"/>
             </Component>
         </DirectoryRef>
+        <!-- RUN-11:服务异常退出自动恢复(三次失败均重启,间隔 30s,恢复计数
+             1 天后清零)。Windows 服务恢复只对非零退出生效,主动 net stop
+             保持停止——验收「正常主动停止时保持停止」由系统语义保证。
+             不用 util:ServiceConfig:该元素属 WixUtilExtension,v1.1.127
+             CI 实证 candle 无法绑定该扩展(CNDL0200);去掉 util: 前缀后
+             又会落到核心 wix 命名空间的另一张 MsiServiceConfig 表
+             (OnInstall/DelayedAutoStart 等),v1.1.181 因此 CNDL0004/
+             CNDL0044 挂掉 Windows 构建。故改用核心 WiX 延迟自定义动作
+             在 StartServices 之后(服务已创建)以 LocalSystem 执行
+             sc.exe failure——与真机(0.196)验证过的同款命令(reset=86400s
+             即 1 天,restart/30000 即 30s)。Return="ignore":恢复策略
+             配置失败不阻断安装,服务本身仍正常安装与自启。条件
+             REMOVE~ 仅在安装时执行,卸载时服务已移除不再调用。 -->
+        <CustomAction Id="ConfigureServiceRecovery"
+                      Directory="SystemFolder"
+                      ExeCommand="sc.exe failure $SERVICE_NAME reset= 86400 actions= restart/30000,restart/30000,restart/30000"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore"/>
+        <InstallExecuteSequence>
+            <Custom Action="ConfigureServiceRecovery" After="StartServices">REMOVE~</Custom>
+        </InstallExecuteSequence>
     </Product>
 </Wix>
 "@

@@ -91,8 +91,22 @@ function applySessionReadFailure(error) {
 
 // Auth-like failures from feature APIs are signals to reconcile with the
 // authority. They are never themselves authoritative logout events.
+//
+// Dashboard-session middleware 401s ("Authenticated dashboard session is
+// required") mean the local management credential is gone while the upstream
+// session may still look active via the pre-auth /api/startup/status. Without
+// this pin the UI keeps acting authenticated and every gated call (usage
+// stats, software-update status, …) 401s and pops the global error dialog.
+// Pinning the login view short-circuits those calls (isAuthenticated=false)
+// until a real login issues the cookie. The middleware phrase is matched the
+// same way authFailure.js whitelists it; matching here on the message keeps
+// every feature API's 401 handler wiring unchanged.
 export function syncUnauthenticatedAuthState(message = '') {
   if (message) state.restoreError = message;
+  if (message && message.toLowerCase().includes('authenticated dashboard session is required')) {
+    markDashboardSessionRequired(message);
+    return;
+  }
   void restoreAuthSession({ background: true });
 }
 

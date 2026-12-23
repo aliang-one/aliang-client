@@ -150,3 +150,102 @@ describe('auth store dashboard-session deadlock guard', () => {
     expect(store.isAuthenticated.value).toBe(true);
   });
 });
+
+// 特性 API(dashboard 用量/软件更新等)收到 dashboard 会话中间件 401 时,
+// 必须把 UI 钉进登录态,而不是只跑一条注定失败的后台恢复循环——否则
+// isAuthenticated 仍为 true,已登录区请求继续 401,全局错误弹窗反复出现。
+describe('auth store syncUnauthenticatedAuthState dashboard-session 401 pin', () => {
+  let auth;
+
+  beforeAll(async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {}
+    });
+    auth = await import('./auth');
+  });
+
+  function jsonResponse(status, body) {
+    return { ok: status >= 200 && status < 300, status, json: async () => body };
+  }
+
+  function stubFetch(handler) {
+    vi.stubGlobal('fetch', vi.fn((url) => Promise.resolve(handler(String(url)))));
+  }
+
+  // auth 模块是单例,前一个 describe 的用例会留下真实登录态;用一条完整
+  // 成功登录链把模块状态归一到「已认证 + 未钉登录态」的基线。
+  async function resetToCleanAuth() {
+    stubFetch((url) => {
+      if (url === '/api/dashboard/session') {
+        return jsonResponse(200, { code: 0, msg: 'ok', data: { status: 'success' } });
+      }
+      if (url === '/api/auth/login') {
+        return jsonResponse(200, { code: 0, msg: 'ok', data: { status: 'success', message: 'welcome' } });
+      }
+      return jsonResponse(200, { code: 0, msg: 'ok', data: activeSnapshot() });
+    });
+    await auth.loginWithPassword({ email: 'alice@example.com', password: 'secret' });
+  }
+
+  function activeSnapshot() {
+    return {
+      type: 'session_snapshot',
+      instance_id: `backend-pin-${Math.random().toString(36).slice(2, 8)}`,
+      revision: Date.now(),
+      state: 'active',
+      user: { id: 7, username: 'alice', email: 'alice@example.com' }
+    };
+  }
+
+  it('pins the login view on the middleware 401 phrase and blocks snapshot unlock', async () => {
+    await resetToCleanAuth();
+    const store = auth.useAuthStore();
+
+    // 先建立"已登录"假象(镜像/远程场景:startup 免闸快照显示 active)。
+    stubFetch(() => jsonResponse(200, { code: 0, msg: 'ok', data: activeSnapshot() }));
+    await auth.restoreAuthSession({ force: true });
+    expect(store.isAuthenticated.value).toBe(true);
+
+    // 特性 API(dashboardApi/softwareUpdateApi)统一回调收到中间件文案。
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve(jsonResponse(401, { code: 101, msg: 'Authenticated dashboard session is required' }))
+    );
+    stubFetch(fetchSpy);
+    auth.syncUnauthenticatedAuthState('Authenticated dashboard session is required');
+
+    expect(store.dashboardSessionRequired.value).toBe(true);
+    expect(store.isAuthenticated.value).toBe(false);
+    expect(store.restoreError.value).toBe('Authenticated dashboard session is required');
+
+    // 钉住期间:恢复循环即使拿到 active 快照也不得解锁登录视图。
+    stubFetch(() => jsonResponse(200, { code: 0, msg: 'ok', data: activeSnapshot() }));
+    await auth.restoreAuthSession({ force: true });
+    expect(store.isAuthenticated.value).toBe(false);
+    expect(store.dashboardSessionRequired.value).toBe(true);
+  });
+
+  it('keeps background-reconcile behavior for non-dashboard-session messages', async () => {
+    await resetToCleanAuth();
+    const store = auth.useAuthStore();
+
+    let sessionCalls = 0;
+    stubFetch((url) => {
+      if (url === '/api/auth/session') {
+        sessionCalls += 1;
+        return Promise.resolve(
+          jsonResponse(200, { code: 0, msg: 'ok', data: activeSnapshot() })
+        );
+      }
+      return Promise.resolve(jsonResponse(200, { code: 0, msg: 'ok', data: {} }));
+    });
+    auth.syncUnauthenticatedAuthState('');
+
+    // 非 dashboard 会话文案 → 仍走后台恢复(权威快照循环),不置位强制登录。
+    await vi.waitFor(() => {
+      expect(sessionCalls).toBeGreaterThanOrEqual(1);
+    });
+    expect(store.dashboardSessionRequired.value).toBe(false);
+  });
+});
