@@ -317,7 +317,7 @@ $iconDefXml
              配置失败不阻断安装,服务本身仍正常安装与自启。条件
              REMOVE~ 仅在安装时执行,卸载时服务已移除不再调用。 -->
         <CustomAction Id="ConfigureServiceRecovery"
-                      Directory="SystemFolder"
+                      Directory="System64Folder"
                       ExeCommand="sc.exe failure $SERVICE_NAME reset= 86400 actions= restart/30000,restart/30000,restart/30000"
                       Execute="deferred"
                       Impersonate="no"
