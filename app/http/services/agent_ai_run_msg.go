@@ -526,9 +526,11 @@ func (m *agentAIManager) stop(msg map[string]interface{}, writeJSON agentTermina
 		m.mu.Unlock()
 		// Imported sessions are conversations Claude Code spawned outside this
 		// agent (nothing in m.sessions, no cancel func). The turn may be
-		// running in a live TUI process on this machine: try the external
-		// interrupt (SIGINT = one Esc press) when the stop carries the native
-		// session id, and fall back to the legacy "stopped" reply otherwise.
+		// running in a live TUI process on this machine: try to inject one Esc
+		// key when the stop carries the native session id. Delivered → the
+		// terminal turn aborts ("stopping"); not delivered (terminal not under
+		// tmux / no live TUI) → the terminal turn is still running, and the
+		// reply must say so (see externalStopReply).
 		interrupted := false
 		if sourceSessionID != "" {
 			_, interrupted = interruptExternalClaudeTurn(externalTUIHome(), sourceSessionID)
@@ -567,8 +569,12 @@ func (m *agentAIManager) stop(msg map[string]interface{}, writeJSON agentTermina
 	} else if sourceSessionID != "" {
 		// Registered but idle: the previous agent-spawned turn already
 		// finished, so the turn being stopped may belong to the external TUI.
-		// Best-effort interrupt; the reply below is unchanged either way.
-		interruptExternalClaudeTurn(externalTUIHome(), sourceSessionID)
+		// Esc 送不进去（终端不在 tmux 里）时不能回「stopping」——终端里的回合
+		// 还在跑，回 stopping 就是对用户撒谎（2026-12-14 真机）。
+		if _, ok := interruptExternalClaudeTurn(externalTUIHome(), sourceSessionID); !ok {
+			_ = runWrite(externalStopReply(sessionID, false))
+			return
+		}
 	}
 	m.emitApprovalCancelled(runWrite, sessionID, cancelledApprovals, "run_cancelled")
 	_ = runWrite(map[string]interface{}{

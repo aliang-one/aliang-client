@@ -259,7 +259,7 @@ func TestAgentCoreSubagentToolsAssembly(t *testing.T) {
 
 	m := newAgentAIManager()
 	router := m.agentCoreSubagentTaskTool(agentAIRun{sessionID: "s", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if router == nil {
 		t.Fatal("router 不应为 nil")
 	}
@@ -277,7 +277,7 @@ func TestAgentCoreSubagentToolsAssembly(t *testing.T) {
 	setTestAgentHome(t)
 	m2 := newAgentAIManager()
 	router2 := m2.agentCoreSubagentTaskTool(agentAIRun{sessionID: "s2", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if router2 == nil || len(router2.types) == 0 {
 		t.Fatalf("空定义集应回落内置默认: %+v", router2)
 	}
@@ -293,7 +293,7 @@ func TestAgentCoreSubagentBridgeCarriesParentEgressRow(t *testing.T) {
 	parentRow := &config.LLMEndpoint{ID: "ep-parent", BaseURL: "http://127.0.0.1:9101", APIKey: "sk-p"}
 
 	router := m.agentCoreSubagentTaskTool(agentAIRun{sessionID: "s-row", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil, parentRow)
+		nil, nil, nil, nil, nil, nil, nil, nil, parentRow)
 	if router == nil {
 		t.Fatal("router 不应为 nil")
 	}
@@ -311,7 +311,7 @@ func TestAgentCoreSubagentBridgeCarriesParentEgressRow(t *testing.T) {
 
 	// 缺省形态：不传行 → 桥行 nil → 缝不接（现状：子 run 失败不上报）。
 	router2 := m.agentCoreSubagentTaskTool(agentAIRun{sessionID: "s-row-2", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	for name, b := range router2.bridges {
 		if b.egressRow != nil {
 			t.Fatalf("缺省形态桥 %s 不应带行, got %+v", name, b.egressRow)
@@ -443,7 +443,7 @@ func TestAgentCoreSubagentTaskRouterShape(t *testing.T) {
 
 	m := newAgentAIManager()
 	tools := m.agentCoreSubagentTools(agentAIRun{sessionID: "s", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if len(tools) != 1 || tools[0].Name() != "task" {
 		t.Fatalf("应为唯一 task 工具, got %+v", tools)
 	}
@@ -484,7 +484,7 @@ func TestAgentCoreSubagentTaskRouterRouting(t *testing.T) {
 		func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error) {
 			return agentcore.ApprovalResponse{Approved: true}, nil
 		},
-		nil, nil, nil, nil)
+		nil, nil, nil, nil, nil)
 	if len(tools) != 1 {
 		t.Fatalf("工具数 = %d", len(tools))
 	}
@@ -514,12 +514,12 @@ func TestAgentCoreSubagentBuiltinDefaults(t *testing.T) {
 	setTestAgentHome(t) // 空目录
 	m := newAgentAIManager()
 	tools := m.agentCoreSubagentTools(agentAIRun{sessionID: "s", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if len(tools) != 1 {
 		t.Fatalf("空目录也应有内置 task 工具, got %d", len(tools))
 	}
 	router := m.agentCoreSubagentTaskTool(agentAIRun{sessionID: "s", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if router == nil || len(router.types) == 0 {
 		t.Fatalf("内置类型缺失: %+v", router)
 	}
@@ -534,7 +534,7 @@ func TestAgentCoreSubagentBuiltinDefaults(t *testing.T) {
 		"---\nname: researcher\ndescription: 用户自定义调研\n---\n用户正文。")
 	m2 := newAgentAIManager()
 	router2 := m2.agentCoreSubagentTaskTool(agentAIRun{sessionID: "s2", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, nil)
+		nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if router2 == nil {
 		t.Fatal("router 不应为 nil")
 	}
@@ -874,7 +874,7 @@ func TestAgentCoreSubagentParallelContract(t *testing.T) {
 		"---\nname: researcher\ndescription: 调研任务\n---\n你是调研员。")
 	mgr := newAgentAIManager()
 	router := mgr.agentCoreSubagentTaskTool(agentAIRun{sessionID: "s", projectPath: "/tmp/p"},
-		nil, nil, nil, nil, nil, nil, newAgentCoreSubagentControlWithLimit(2))
+		nil, nil, nil, nil, nil, nil, newAgentCoreSubagentControlWithLimit(2), nil)
 	if router == nil {
 		t.Fatal("router 不应为 nil")
 	}

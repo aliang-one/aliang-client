@@ -59,6 +59,16 @@ type agentCoreSubagentDef struct {
 	ToolsWhitelist []string // 空=全量
 	Model          string
 	Body           string // frontmatter 之后的正文（子 run 指令），已截 8KB
+	// Worktree SUB-08：frontmatter `worktree: true` 时子 run 在独立 git
+	// worktree 中执行（写任务并行互不干扰，主工作区干净）。默认 false =
+	// 共享目录（既有行为）。创建失败/非 git 项目回退共享并告知。
+	Worktree bool
+	// Kernel SUB-09：frontmatter `kernel: codex` 时子 run 经一次性 codex
+	// app-server 子进程执行（跨内核委派，设计
+	// specs/2026-12-16-sub09-cross-kernel-delegate-design.md）。空/agentcore =
+	// 进程内子 run（既有行为）。claudecode 不在本机实现范围（CLI Task 工具
+	// 无内核参数，能力矩阵显式声明不支持）。
+	Kernel string
 }
 
 // agentCoreSubagentFrontmatter 解析单文件。name 缺省回落文件名（经段白名单
@@ -94,6 +104,10 @@ func agentCoreSubagentFrontmatter(path, content string) (agentCoreSubagentDef, b
 					def.Description = truncateAgentText(v, agentCoreSubagentDescCap)
 				case "model":
 					def.Model = v
+				case "worktree":
+					def.Worktree = v == "true" || v == "1" || v == "yes" || v == "on"
+				case "kernel":
+					def.Kernel = strings.ToLower(strings.TrimSpace(v))
 				case "tools":
 					for _, t := range strings.Split(v, ",") {
 						if t = strings.TrimSpace(t); t != "" {
@@ -188,17 +202,35 @@ func agentCoreSubagentBridgeName(raw string, reserved, seen map[string]bool) str
 
 // agentCoreSubagentBridge 把一个子 agent 定义包成内核 agentcore.Tool。
 type agentCoreSubagentBridge struct {
-	client         *agentcore.Client
-	mainModel      string // 主 run 模型（兜底）
-	defModel       string // frontmatter model（策略见 agentCoreSubagentModel）
-	name           string // 已消解工具名
-	description    string
-	body           string // 定义正文（子 run 指令）
-	projectPath    string
-	toolsWhitelist []string
-	env            *agentcore.ToolEnv // 主 run 的 ToolEnv（围栏/shell 策略共用）
-	approve        func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error)
-	logf           func(string, ...interface{})
+	client      *agentcore.Client
+	mainModel   string // 主 run 模型（兜底）
+	defModel    string // frontmatter model（策略见 agentCoreSubagentModel）
+	name        string // 已消解工具名
+	description string
+	body        string // 定义正文（子 run 指令）
+	projectPath string
+	// worktreeIsolated SUB-08：frontmatter `worktree: true` 时子 run 在独立
+	// git worktree 执行（拿到并发槽后创建，收尾清理+diff 摘要进报告）。
+	// false=共享目录（既有行为）。
+	worktreeIsolated bool
+	// delegateKernel SUB-09：非空（当前仅 "codex"）时子 run 跨内核委派。
+	delegateKernel string
+	// parentWriter SUB-09：父回合的 wire writer。跨内核委派（codex 子进程）
+	// 的审批卡经它落父会话（验收「父会话可处理该子任务的审批」）。nil=无
+	// 审批面（审批请求将拒绝）。
+	parentWriter agentTerminalWriter
+	// delegateRun SUB-09：委派回合的输入快照（父回合只读视图）。codex 子进程
+	// 的策略门/projectPath/messageID 语义全部沿用父回合（验收「权限不因委派
+	// 而扩大」）——快照而非活引用，父回合推进不影响已派发委派的策略基线。
+	delegateRun agentAIRun
+	// approvalHandler SUB-09：manager 的审批请求处理链（handleCodexAppServer-
+	// Request 的函数化注入——桥不持有 manager 引用，避免把整个 manager 拖进
+	// 桥的生命周期；构造期捕获一次）。
+	approvalHandler func(ctx context.Context, run agentAIRun, writeJSON agentTerminalWriter, method string, params map[string]interface{}, fileChanges json.RawMessage) (map[string]interface{}, int, error)
+	toolsWhitelist  []string
+	env             *agentcore.ToolEnv // 主 run 的 ToolEnv（围栏/shell 策略共用）
+	approve         func(context.Context, agentcore.ApprovalRequest) (agentcore.ApprovalResponse, error)
+	logf            func(string, ...interface{})
 	// mcpTools：主 run 已建连的 mcp__ 桥工厂（子 run 继承同一 session，零重复建连）。
 	// nil=无 MCP。
 	mcpTools func() []agentcore.Tool
@@ -257,7 +289,36 @@ func (b *agentCoreSubagentBridge) Parallelizable() bool { return true }
 // subSystem 组装子 run System prompt：基础提示 + 技能清单 + 定义正文。
 // skillsBlock 为空时与历史拼接（prompt + "\n\n" + body）逐字节等价。
 func (b *agentCoreSubagentBridge) subSystem() string {
-	return agentCoreSystemPrompt(b.projectPath) + b.skillsBlock + "\n\n" + b.body
+	return b.subSystemWithProject(b.env)
+}
+
+// subSystemWithProject SUB-08：system prompt 的项目根与实际执行目录同源——
+// worktree 隔离时子 run 的环境说明指向 worktree（否则模型被告知在主目录
+// 干活，实际文件在别处）。共享目录路径返回同一串（缓存友好不必要，串拼接
+// 便宜）。
+func (b *agentCoreSubagentBridge) subSystemWithProject(env *agentcore.ToolEnv) string {
+	root := b.projectPath
+	if env != nil && strings.TrimSpace(env.ProjectPath) != "" {
+		root = env.ProjectPath
+	}
+	prompt := agentCoreSystemPrompt(root) + b.skillsBlock + "\n\n" + b.body
+	if b.worktreeIsolated {
+		prompt += worktreeCommitInstruction()
+	}
+	return prompt
+}
+
+// worktreeCommitInstruction SUB-08：隔离子 run 的成果留存指令。worktree 在
+// 专属分支 aliang-wt/<taskID> 上，子 agent 的 commit 留在分支（worktree
+// 目录清理后分支仍在，报告给出 cherry-pick 指引）；**不 commit 的改动随
+// worktree 清理永久丢失**（2026-12-17 真机：主工作区干净但改动全没了）。
+// 这段指令拼进子 run system prompt 尾部——只对 worktreeIsolated 的桥生效。
+func worktreeCommitInstruction() string {
+	return "\n\n[工作区隔离——成果留存]\n" +
+		"你正在一个独立的 git worktree 中工作（分支 aliang-wt/<taskID>）。" +
+		"完成文件改动后，必须在收尾前用 git add -A && git commit -m \"<简短说明>\" 提交你的改动。" +
+		"未提交的改动会随 worktree 清理永久丢失，用户将无法看到你的成果。" +
+		"提交后正常报告你改了什么即可——合并回主分支由用户决定，不要自行 merge。"
 }
 
 // truncateAgentCoreSubagentTask 把 task 入参封到 maxBytes 字节内（rune 安全：
@@ -288,6 +349,12 @@ type agentCoreSubagentMirror struct {
 	textMu     sync.Mutex
 	textLast   map[string]time.Time
 	textTimers map[string]*time.Timer
+	// SUB-08 工作区归属台账:taskID → 是否隔离(worktree)。queue 时记入;
+	// beginRun 时非隔离任务若发现同回合已有隔离任务在跑/排队,把「共享工作区,
+	// 与隔离子 agent 并行」的警示写进 current_step(验收「用户可看出任务的工作
+	// 区归属;不具备隔离能力时明确告知」)。终态自然随任务退场,无泄漏面。
+	workspaceMu     sync.Mutex
+	worktreeTaskIDs map[string]bool
 }
 
 // agentCoreSubagentLiveTextCap 实时文本尾部保留的 rune 数——预览用,全文在终态
@@ -327,19 +394,53 @@ func (m *agentCoreSubagentMirror) start(bridgeName, description, task string) (s
 // 可丢；started 行在真正起跑（beginRun）时才落。tracked=false（registry
 // 拒收）时排队期静默，与 start 的 fail-soft 同口径。
 func (m *agentCoreSubagentMirror) queue(bridgeName, description, task string) (string, bool) {
+	return m.queueWorkspace(bridgeName, description, task, false)
+}
+
+// queueWorkspace SUB-08:isolated=true 的任务记入工作区台账,供 beginRun 的
+// 共享目录告警判定。isolated=false(默认)走原 queue 语义。
+func (m *agentCoreSubagentMirror) queueWorkspace(bridgeName, description, task string, isolated bool) (string, bool) {
 	if m == nil {
 		return "", false
+	}
+	if isolated && m != nil {
+		m.workspaceMu.Lock()
+		if m.worktreeTaskIDs == nil {
+			m.worktreeTaskIDs = map[string]bool{}
+		}
+		m.workspaceMu.Unlock()
 	}
 	taskID := fmt.Sprintf("agentcore-%s-%s-%d", m.messageID, bridgeName, m.seq.Add(1))
 	record, ok := m.registry.startQueued(taskID, taskID, m.messageID, description, bridgeName, 1, "", false, time.Now())
 	if !ok {
 		return taskID, false
 	}
-	// current_step 给排队一行可见文案（payload 键 current_step 空值省键，
-	// queued 帧必带）。
-	record.CurrentStep = "排队等待并发槽"
+	if isolated {
+		m.workspaceMu.Lock()
+		m.worktreeTaskIDs[taskID] = true
+		m.workspaceMu.Unlock()
+	}
+	// SUB-08 告警腿：非隔离（共享目录）任务与隔离子 agent 同回合并行时，把
+	// 工作区归属写进 current_step（验收「用户可看出任务的工作区归属」——非
+	// 隔离的并行写任务必须能从面板看出「我和谁共享目录」）。
+	step := "排队等待并发槽"
+	if !isolated && m.hasWorktreeTasksLocked() {
+		step += " · 共享主工作区（另有隔离子 agent 并行，本任务未隔离）"
+	}
+	record.CurrentStep = step
 	m.emitRecord(record)
 	return taskID, true
+}
+
+// hasWorktreeTasksLocked 本回合是否已有隔离子 agent 在册（跑/排队都算——
+// 排队中的隔离任务即将持有 worktree，共享目录任务与它并行同样有交织面）。
+func (m *agentCoreSubagentMirror) hasWorktreeTasksLocked() bool {
+	if m == nil {
+		return false
+	}
+	m.workspaceMu.Lock()
+	defer m.workspaceMu.Unlock()
+	return len(m.worktreeTaskIDs) > 0
 }
 
 // beginRun 拿到并发槽后 queued → started：journal start 行此刻才落（排队期
@@ -472,6 +573,10 @@ func (m *agentCoreSubagentMirror) finish(bridgeName, taskID, phase, summary stri
 	if m == nil || taskID == "" {
 		return
 	}
+	// SUB-08:任务退场清工作区台账(幂等;终态后不再参与告警判定)。
+	m.workspaceMu.Lock()
+	delete(m.worktreeTaskIDs, taskID)
+	m.workspaceMu.Unlock()
 	// 测量粒度下限：极快子 run（本地回环可亚毫秒）取整后为 0，payload
 	// builder 对 0 值省键——手机端就看不到耗时字段了，标 1ms 兜底。
 	ms := duration.Milliseconds()
@@ -798,6 +903,45 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 	// 不含排队等待）。
 	startedAt := time.Now()
 	b.mirror.beginRun(subTaskID, b.name, b.description, taskBrief)
+
+	// SUB-09 跨内核委派分叉：kernel: codex 的定义在此进入一次性 codex
+	// app-server 子进程（不建会话/不绑定/无 steer/goal）。审批经父回合
+	// writeJSON 落父会话（同一道策略门）；进度经 mirror 喂面板；终态经
+	// 统一的 finish defer（下面 tracked 块）落台账——面板语义与 agentcore
+	// 子 run 完全一致。走完即返回，不走 agentcore 子 run。
+	if b.delegateKernel == "codex" {
+		uses := 0
+		text, err := b.codexDelegateRun(subCtx, b.delegateRun, task, b.parentWriter, func(step string) {
+			uses++
+			if tracked {
+				b.mirror.codexDelegateEmitProgress(subTaskID, step, "codex", uses)
+			}
+		})
+		if tracked {
+			finishText := text
+			if err != nil {
+				finishText = strings.TrimSpace(firstNonEmpty(text, err.Error()))
+			}
+			if b.worktreeIsolated {
+				// 工作区隔离与跨内核互斥（设计 §5）：委派子进程跑在共享目录，
+				// 不吃 worktree 分叉——如实告知而非静默混用。
+				finishText = strings.TrimSpace(finishText + worktreeFallbackNote())
+			}
+			phase := "completed"
+			if err != nil {
+				phase = "failed"
+				if subCtx.Err() != nil {
+					phase = "interrupted"
+				}
+			}
+			b.mirror.finish(b.name, subTaskID, phase, finishText, time.Since(startedAt), 0)
+		}
+		if err != nil {
+			return agentcore.ToolResult{Content: fmt.Sprintf("codex 委派失败: %v", err), IsError: true}
+		}
+		return agentcore.ToolResult{Content: text}
+	}
+
 	var mcpTools []agentcore.Tool
 	if b.mcpTools != nil {
 		mcpTools = b.mcpTools()
@@ -846,12 +990,50 @@ func (b *agentCoreSubagentBridge) Execute(ctx context.Context, input map[string]
 			defModel = trimmed
 		}
 	}
+	// SUB-08 工作区隔离：`worktree: true` 的定义在拿到并发槽后创建独立
+	// git worktree，子 run 的 ToolEnv.ProjectPath 指向它（相对路径解析/
+	// system prompt/围栏全部落 worktree）。共享 b.env 的其余字段（Shell
+	// 策略/审批/围栏闭包）语义不变——隔离的是文件系统视角，不是权限。
+	// 创建失败/非 git 项目回退共享目录 + 报告说明（验收「不具备隔离能力
+	// 时明确告知」），绝不 fail-closed 卡死任务。收尾 defer 清理 worktree
+	// 并把 diff 摘要并入 text（报告尾部）。
+	taskEnv := b.env
+	wtPath := ""
+	wtNote := ""
+	if b.worktreeIsolated && b.delegateKernel == "" {
+		if wt, ok := worktreeCreate(b.projectPath, subTaskID); ok {
+			wtPath = wt
+			clone := *b.env
+			clone.ProjectPath = wt
+			taskEnv = &clone
+			b.mirror.progress(subTaskID, "工作区隔离: "+wt, "", 0)
+		} else {
+			wtNote = worktreeFallbackNote()
+		}
+	}
+	if wtPath != "" {
+		defer func() {
+			diffStat := worktreeDiff(b.projectPath, wtPath)
+			branch := worktreeBranchOf(wtPath)
+			branchCommits := worktreeBranchSummary(b.projectPath, branch)
+			if text != "" || diffStat != "" || branchCommits != "" {
+				text = strings.TrimSpace(text + worktreeReportBlock(wtPath, diffStat, branch, branchCommits))
+			}
+			// 清 worktree 目录但保留分支（分支上的 commit 是成果留存面）；
+			// worktree remove 只删工作目录与 admin 记录，分支引用不受影响。
+			worktreeRemove(b.projectPath, wtPath)
+		}()
+	} else if wtNote != "" {
+		defer func() {
+			text = strings.TrimSpace(text + wtNote)
+		}()
+	}
 	cfg := &agentcore.Config{
 		Client:  b.client,
 		Model:   agentCoreSubagentModel(defModel, b.mainModel),
-		System:  b.subSystem(),
+		System:  b.subSystemWithProject(taskEnv),
 		Tools:   b.subRegistry(mcpTools, toolHook),
-		Env:     b.env,
+		Env:     taskEnv,
 		Approve: b.taskApprove(subTaskID, taskDesc),
 		Logf:    b.logf,
 		// 与主 run 同窗口：子 run 的自动压缩阈值跟随会话设置。
@@ -970,8 +1152,9 @@ func (m *agentAIManager) agentCoreSubagentTools(run agentAIRun,
 	mcpTools []agentcore.Tool,
 	mirror *agentCoreSubagentMirror,
 	control *agentCoreSubagentControl,
+	parentWriteJSON agentTerminalWriter,
 	egressRow ...*config.LLMEndpoint) []agentcore.Tool {
-	router := m.agentCoreSubagentTaskTool(run, client, env, approve, logf, mcpTools, mirror, control, egressRow...)
+	router := m.agentCoreSubagentTaskTool(run, client, env, approve, logf, mcpTools, mirror, control, parentWriteJSON, egressRow...)
 	if router == nil {
 		return nil
 	}
@@ -1050,12 +1233,38 @@ func (r *agentCoreSubagentTaskRouter) InputSchema() map[string]interface{} {
 				"type":        "string",
 				"description": "可选：续跑一个上一回合被中断的子 agent（填 <interrupted-subagents> 里那条的 task_id）。系统会把它的逐回合进展作为前置简报注入，接着干而不是从头再来",
 			},
+			// SUB-11 一句话并行调度：tasks 数组形态 = 宿主编排（按并发上限派发
+			// → 等齐 → 汇总），替代模型在同回合手写 N 次 task 调用。单 task 形态
+			// 的既有语义完全不变（required 仍是 subagent_type+task，tasks 是
+			// 额外可选键——两者互斥，同时给时 tasks 优先并报错提示）。
+			"tasks": map[string]interface{}{
+				"type":        "array",
+				"description": "SUB-11：并行调度多个子任务。每项 {subagent_type, task, model?}；宿主按并发上限执行、等全部终态后汇总成一份报告返回。一支失败不中断其余，报告里标失败原因；需要人工决定是否重试",
+				"items": map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"subagent_type": map[string]interface{}{"type": "string"},
+						"task":          map[string]interface{}{"type": "string"},
+						"model":         map[string]interface{}{"type": "string"},
+					},
+					"required": []interface{}{"subagent_type", "task"},
+				},
+			},
 		},
 		"required": []interface{}{"subagent_type", "task"},
 	}
 }
 
 func (r *agentCoreSubagentTaskRouter) Execute(ctx context.Context, input map[string]interface{}, env *agentcore.ToolEnv) agentcore.ToolResult {
+	// SUB-11：tasks[] 形态 = 宿主并行调度（一句话「调研 A、B、C 并汇总」）。
+	// 与单 task 形态互斥：tasks 优先；同时给 subagent_type/task 时报错提示
+	//（模型把两种形态混用通常是 schema 误解，静默取一边会让另一边凭空消失）。
+	if rawTasks, ok := input["tasks"].([]interface{}); ok {
+		if strings.TrimSpace(remoteString(input, "task")) != "" {
+			return agentcore.ToolResult{Content: "tasks[] 与 subagent_type/task 互斥：多任务并行请只给 tasks[]", IsError: true}
+		}
+		return r.executeOrchestrated(ctx, rawTasks, env)
+	}
 	typ, _ := input["subagent_type"].(string)
 	typ = strings.TrimSpace(typ)
 	if typ == "" {
@@ -1079,6 +1288,7 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 	mcpTools []agentcore.Tool,
 	mirror *agentCoreSubagentMirror,
 	control *agentCoreSubagentControl,
+	parentWriteJSON agentTerminalWriter,
 	egressRow ...*config.LLMEndpoint) *agentCoreSubagentTaskRouter {
 
 	var parentEgressRow *config.LLMEndpoint
@@ -1141,27 +1351,32 @@ func (m *agentAIManager) agentCoreSubagentTaskTool(run agentAIRun,
 		// <subagents> 机制块（原生派发面 2026-11-09）。桥已不可直接注册，
 		// 逐桥前缀只会污染机制块的类型枚举。
 		bridges[name] = &agentCoreSubagentBridge{
-			client:         client,
-			mainModel:      mainModel,
-			defModel:       def.Model,
-			name:           name,
-			description:    desc,
-			body:           def.Body,
-			projectPath:    run.projectPath,
-			toolsWhitelist: def.ToolsWhitelist,
-			env:            env,
-			approve:        approve,
-			logf:           logf,
-			mcpTools:       mcpFactory,
-			peerTools:      peerFactory,
-			bgTools:        bgFactory,
-			onToolCall:     onToolCall,
-			contextWindow:  run.contextWindow,
-			toolCeiling:    agentCoreSubagentToolCeiling(),
-			skillsBlock:    skillsBlock,
-			mirror:         mirror,
-			control:        control,
-			egressRow:      parentEgressRow,
+			client:           client,
+			mainModel:        mainModel,
+			defModel:         def.Model,
+			name:             name,
+			description:      desc,
+			body:             def.Body,
+			projectPath:      run.projectPath,
+			worktreeIsolated: def.Worktree,
+			delegateKernel:   def.Kernel,
+			toolsWhitelist:   def.ToolsWhitelist,
+			env:              env,
+			approve:          approve,
+			logf:             logf,
+			mcpTools:         mcpFactory,
+			peerTools:        peerFactory,
+			bgTools:          bgFactory,
+			onToolCall:       onToolCall,
+			contextWindow:    run.contextWindow,
+			toolCeiling:      agentCoreSubagentToolCeiling(),
+			skillsBlock:      skillsBlock,
+			mirror:           mirror,
+			control:          control,
+			egressRow:        parentEgressRow,
+			parentWriter:     parentWriteJSON,
+			delegateRun:      run,
+			approvalHandler:  m.handleCodexAppServerRequest,
 		}
 		types = append(types, name)
 		descriptions[name] = desc

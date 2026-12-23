@@ -225,6 +225,26 @@ func gzipAsset(fsys fs.FS, path string) ([]byte, bool) {
 	return gz, true
 }
 
+// serveGzipAsset 在客户端接受 gzip 且非 Range 请求时写预压缩副本。
+// ok=false(不可压缩/不接受/Range)由调用方回落 ServeContent。/assets/ 与根
+// 路径两个静态处理器共用,避免 NET-11 这类「主包压了、同步 <script> 没压」
+// 的漏网(2026-12-16 实测 tailwind3.4.js 419KB 原样下发)。
+func serveGzipAsset(w http.ResponseWriter, r *http.Request, fsys fs.FS, path string) bool {
+	if r.Header.Get("Range") != "" || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		return false
+	}
+	gz, ok := gzipAsset(fsys, path)
+	if !ok {
+		return false
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Vary", "Accept-Encoding")
+	w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(gz)
+	return true
+}
+
 // assetsFileHandler 返回 /assets/ 的嵌入资产处理器。
 //
 // 缓存语义(2026-11-27 面板白屏残留根因修复):immutable 只允许出现在
@@ -271,15 +291,8 @@ func assetsFileHandler(websiteRoot fs.FS) http.HandlerFunc {
 		// NET-11:可压缩资产且客户端接受 gzip 且非 Range 请求时,服务预压缩
 		// 副本(仪表盘首屏 2MB 单包,家宽下传输是首屏主项)。资产是内容寻址
 		// + 一年 immutable,不需要 304/Range 语义;其余请求回落 ServeContent。
-		if r.Header.Get("Range") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-			if gz, ok := gzipAsset(websiteRoot, "assets/"+filePath); ok {
-				w.Header().Set("Content-Encoding", "gzip")
-				w.Header().Set("Vary", "Accept-Encoding")
-				w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(gz)
-				return
-			}
+		if serveGzipAsset(w, r, websiteRoot, "assets/"+filePath) {
+			return
 		}
 
 		// 使用 ServeContent（支持 Range 请求和缓存）
@@ -334,6 +347,15 @@ func registerStaticFiles() {
 					}
 					setContentType(w, requestPath)
 
+					// NET-11 补漏(2026-12-16 实测):根路径静态文件(tailwind3.4.js 等)
+					// 走的是本处理器,此前没有 gzip 分支——主包压了 3.54×,而同步
+					// <script> 的 tailwind 运行时 419KB 原样下发,首屏总量里它是
+					// 第二大项。与 /assets/ 处理器同口径:可压缩扩展名 + 客户端
+					// 接受 gzip + 非 Range 才服务预压缩副本,其余回落 ServeContent
+					// (根路径文件非内容寻址,缓存期短,304/Range 语义要保留)。
+					if serveGzipAsset(w, r, websiteRoot, requestPath) {
+						return
+					}
 					if rs, ok := file.(io.ReadSeeker); ok {
 						http.ServeContent(w, r, filepath.Base(requestPath), info.ModTime(), rs)
 					} else {

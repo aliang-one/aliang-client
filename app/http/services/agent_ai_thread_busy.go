@@ -102,7 +102,14 @@ func (m *agentAIManager) handleAgentAICodexThreadBusy(ctx context.Context, run *
 		return
 	}
 	run.threadBusyHandled = true
+	m.resolveAgentAICodexThreadBusy(ctx, run, writeJSON, threadID)
+}
 
+// resolveAgentAICodexThreadBusy 询问是否 fork 并按选择收口。「每回合至多问一次」
+// 的 threadBusyHandled 钉子由调用方把关,所以两个入口都能用:撞锁兜底
+// (handleAgentAICodexThreadBusy)与远程观察消费超时(observeRemoteTurn,spec
+// 2026-12-20 §4.4 要求直接询问、不经钉子)。
+func (m *agentAIManager) resolveAgentAICodexThreadBusy(ctx context.Context, run *agentAIRun, writeJSON agentTerminalWriter, threadID string) {
 	choice, delivered := m.askAgentAIThreadBusyFork(ctx, run, writeJSON, threadID)
 	if ctx.Err() != nil {
 		// 等待期间回合被停/取消：cancel 帧已发，终态由停机路径统一收口
@@ -125,7 +132,7 @@ func (m *agentAIManager) handleAgentAICodexThreadBusy(ctx context.Context, run *
 	forkSource := threadID
 	run.forkFromSessionID = forkSource
 	run.resumeSessionID = ""
-	outcome := m.runCodexAppServer(ctx, *run, writeJSON)
+	outcome := m.runCodexAppServer(ctx, run, writeJSON)
 	if outcome == agentAIRunThreadBusy && ctx.Err() == nil {
 		// fork 也被单写者拒（daemon 对持锁源线程 fork 的行为未知，防御兜底）：
 		// 压平历史 fresh 兜底，保证「复制继续」永远有出路。
@@ -134,7 +141,7 @@ func (m *agentAIManager) handleAgentAICodexThreadBusy(ctx context.Context, run *
 		emitAgentAICodexForkFallbackNotice(writeJSON, run)
 		run.forkFromSessionID = ""
 		run.prompt = firstNonEmpty(run.freshPrompt, run.prompt)
-		_ = m.runCodexAppServer(ctx, *run, writeJSON)
+		_ = m.runCodexAppServer(ctx, run, writeJSON)
 	}
 	// 其余 outcome（Done/停机）：帧已由 pass 内部收口——fork 成功时 ai.done
 	// 带 codex_thread_id=新 id + forked_from，服务端据此换绑。

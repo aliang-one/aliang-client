@@ -687,3 +687,124 @@ func TestAgentAIWatchdogHardCeilingZeroNeverKills(t *testing.T) {
 		t.Fatalf("硬顶为 0 不许判死,reason=%q", reason)
 	}
 }
+
+// TestAgentAIActivityRemoteObserving 覆盖「远程回合观察期」标志对两处判死入口的豁免
+// （spec 2026-12-20 codex-remote-steer-queue §4.2 第 9 条）。
+//
+// 背景：codex 线程被 TUI/VS Code 等外部客户端持有时，消息经 thread/queue/add 投递、
+// 回合在持有方进程里跑，本进程只 tail rollout 回传——静默期可长达 30min，而本地
+// 所有「无活动」判死判据都会把一个健康的远程回合判死。豁免必须两处同改：
+//   - idlePaused()：idle_timeout / no_progress / hard_ceiling 三条都挂在它下面；
+//   - staleDeathReason()：L3 常驻扫描器走这里，5min 阈值且不调 idlePaused。
+//
+// 为什么不借 setAwaitingApproval：审批钟语义勉强；解除时触发
+// approval_release_without_pending 告警；awaiting() 变真还会改掉 tool-wait 分支的
+// `!awaiting()` 判定——所以本用例单独钉「awaiting 不受影响」。
+func TestAgentAIActivityRemoteObserving(t *testing.T) {
+	// 基线先红：未置位时回拨 10min 的 activity 必须被两处判据正常命中，否则下表
+	// 会因「本来就暂停/本来就放行」而假绿。
+	baseline := newAgentAIActivity()
+	baseline.lastActivityAt.Store(time.Now().Add(-10 * time.Minute).UnixNano())
+	if baseline.idlePaused() {
+		t.Fatal("baseline: a fresh activity must not be idle-paused")
+	}
+	if reason, dead := baseline.staleDeathReason(5*time.Minute, 24*time.Hour, time.Hour, 6*time.Hour); !dead || reason != "stalled" {
+		t.Fatalf("baseline staleDeathReason = (%q, %t), want (stalled, true)", reason, dead)
+	}
+
+	cases := []struct {
+		name           string
+		configure      func(*agentAIActivity)
+		wantIdlePaused bool
+		wantAwaiting   bool
+		wantReason     string
+		wantDead       bool
+	}{
+		{
+			// 核心豁免：置位即暂停 idle 家族，stale 扫描器同时放行。
+			name:           "置位：idlePaused 为真、awaiting 不变、stale 放行",
+			configure:      func(a *agentAIActivity) { a.remoteObserving.Store(true) },
+			wantIdlePaused: true,
+			wantAwaiting:   false,
+			wantReason:     "",
+			wantDead:       false,
+		},
+		{
+			// 清零出口（observeRemoteTurn 顶部的 defer）：豁免必须随之解除，否则一次
+			// 远程观察会把回合永久钉在「永不判死」。
+			name:           "清零：两处判据恢复",
+			configure:      func(a *agentAIActivity) { a.remoteObserving.Store(true); a.remoteObserving.Store(false) },
+			wantIdlePaused: false,
+			wantAwaiting:   false,
+			wantReason:     "stalled",
+			wantDead:       true,
+		},
+		{
+			// 正交：观察期不冒充审批等待，也不遮蔽真实审批。
+			name:           "与审批正交：真实审批仍读得到 awaiting",
+			configure:      func(a *agentAIActivity) { a.remoteObserving.Store(true); a.setAwaitingApproval(true) },
+			wantIdlePaused: true,
+			wantAwaiting:   true,
+			wantReason:     "",
+			wantDead:       false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAgentAIActivity()
+			tc.configure(a)
+			// setAwaitingApproval 会 bump()，所以回拨必须放在 configure 之后，
+			// 保证每个用例的 stale 判定都面对同一个 10min 静默现场。
+			a.lastActivityAt.Store(time.Now().Add(-10 * time.Minute).UnixNano())
+			if got := a.idlePaused(); got != tc.wantIdlePaused {
+				t.Fatalf("idlePaused() = %t, want %t", got, tc.wantIdlePaused)
+			}
+			if got := a.awaiting(); got != tc.wantAwaiting {
+				t.Fatalf("awaiting() = %t, want %t", got, tc.wantAwaiting)
+			}
+			reason, dead := a.staleDeathReason(5*time.Minute, 24*time.Hour, time.Hour, 6*time.Hour)
+			if reason != tc.wantReason || dead != tc.wantDead {
+				t.Fatalf("staleDeathReason = (%q, %t), want (%q, %t)", reason, dead, tc.wantReason, tc.wantDead)
+			}
+		})
+	}
+}
+
+// TestAgentAIWatchdogLoopRemoteObservingExempt 在 loop 层验证 idlePaused 豁免真的
+// 挡住了三条挂在它下面的判据（idle_timeout / no_progress / hard_ceiling）：三窗全开
+// 且极短、活性回拨 10min，对照组必须第一拍就被判死，实验组仅多一个
+// remoteObserving=true 就必须全程存活——没有对照组，实验组会因窗口没调好而假绿。
+func TestAgentAIWatchdogLoopRemoteObservingExempt(t *testing.T) {
+	rollback := func(a *agentAIActivity) {
+		a.lastActivityAt.Store(time.Now().Add(-10 * time.Minute).UnixNano())
+		a.lastProgressAt.Store(time.Now().Add(-10 * time.Minute).UnixNano())
+	}
+
+	// 对照组：不置位 → 第一拍（10ms）即 idle_timeout。
+	cancelled, reason := runWatchdogUntilCancelled(t,
+		40*time.Millisecond,  /* idleWindow */
+		40*time.Millisecond,  /* hardCeiling：引擎时钟从第一拍起就在累加 */
+		40*time.Millisecond,  /* noProgressWindow */
+		10*time.Millisecond,  /* interval */
+		200*time.Millisecond, /* wait（5x 窗口） */
+		rollback)
+	if !cancelled || reason != "idle_timeout" {
+		t.Fatalf("control: watchdog must kill a non-observing idle run, got (cancelled=%t, reason=%q)", cancelled, reason)
+	}
+
+	// 实验组：仅多 remoteObserving=true → 三条判据全部不得触发（等待态的拍不计入
+	// 引擎时钟，所以硬顶也不会越线）。
+	cancelled, reason = runWatchdogUntilCancelled(t,
+		40*time.Millisecond,  /* idleWindow */
+		40*time.Millisecond,  /* hardCeiling */
+		40*time.Millisecond,  /* noProgressWindow */
+		10*time.Millisecond,  /* interval */
+		200*time.Millisecond, /* wait（5x 窗口） */
+		func(a *agentAIActivity) { rollback(a); a.remoteObserving.Store(true) })
+	if cancelled {
+		t.Fatal("watchdog cancelled a remote-observing run; remote observation must be exempt")
+	}
+	if reason != "" {
+		t.Fatalf("kill reason = %q, want empty (no kill)", reason)
+	}
+}

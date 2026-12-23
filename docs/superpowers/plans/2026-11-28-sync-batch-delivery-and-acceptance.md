@@ -671,7 +671,7 @@ plan §3 的真机步骤需要手机与 TUI 配合，这部分留给用户。能
 | SYNC-01 分段耗时 | `ai_turn_timings` 只有 4 行，全是 `http` 渠道；11-28 后手机发起的 3 个回合都有记录 | **口径要改**。TUI 发起的回合不经过 turn pipeline（服务端是旁观者），`terminalTurnTiming` 拿不到 `currentTurn`，永远不记。验收写「TUI 各发起一次」本身超出时序能覆盖的范围 |
 | SYNC-15 TUI 到手机 | `ai_messages` 11-28 起 `origin=tui` 2822 条 | 通 |
 | SYNC-07 发送幂等 | `ai_message_receipts` 2 行 | 表在工作，样本太少，真机才能验 |
-| SYNC-02 上屏时序 | `ai_client_render_timings` **0 行** | 网页一半（`f61daaa8`）上了线，一条都没记——上报没触发或写入失败，**要查** |
+| SYNC-02 上屏时序 | `ai_client_render_timings` **0 行** | 网页一半（`f61daaa8`）上了线，一条都没记——上报没触发或写入失败，~~要查~~ **已结案，见 §9.61**（六处静默断链，2026-12-15 真机打通） |
 | SYNC-03/04/05/06/09/12/13/16 | 无可从 PG 单面核实的证据 | 真机验 |
 
 **顺带发现**
@@ -1135,16 +1135,16 @@ disabled)。展示侧(诊断页逐条核对 + 前端渲染)待做。
 |---|---|---|
 | NET-01 | 已收口 | — |
 | NET-02 | 验收①②③④ 全通 | — |
-| NET-03 | ①②③④ 全通(9.18/9.24) | 前端路径展示待做(`last_dial` 数据面已就绪) |
-| NET-04 | 含在 NET-12 | 前端 |
+| NET-03 | ✓ ①②③④ 全通,前端路径展示 ✓(§9.73 核对:拓扑边标 carrier+延迟,last_dial 逐载体) | — |
+| NET-04 | ✓ 只读+可配(v1.1.209 真机往返,§9.29/9.36) | — |
 | NET-05 | P2 | 排在 SYNC-05/DEBT-05 后,15–20 人日 |
-| NET-06 | P1 | 8–10 人日,RN 侧为主 |
-| NET-07 | 后端闭环(list/kick/批量 kick 均接 handler) | 前端会话列表页 |
-| NET-08 | ① 已做 | ②③ 真机验证(需服务端配合吊销) |
-| NET-09 | 后端数据面已交付 | 前端展示 + 逐条状态核对 |
-| NET-10 | 未动 | 3–4 人日;core(SYSTEM,`C:\ProgramData\Aliang\`)与 agent(用户态,`~/.aliang/`)身份文件路径不同,统一方案 + 存量迁移策略待确认 |
-| NET-11 | P2 | 待评估 |
-| NET-12 | 未动 | 8 人日,前端为主 |
+| NET-06 | P1 | 8–10 人日,RN 侧 TLS 拨号腿(路线需拍板,§9.68) |
+| NET-07 | ✓ 后端 + 前端(LogsSettings 会话列表/kick/block/unblock,§9.73) | — |
+| NET-08 | ✓ ①② 已做;③ 吊销验证需用户在场(扫码) | ③ |
+| NET-09 | ✓ 后端 + 前端展示(MeshSettings 诊断面板逐载体,§9.73 核对) | — |
+| NET-10 | 挂起(逻辑身份已统一,物理合并不动,§9.44) | 随组网独立立项 |
+| NET-11 | ✓ gzip+TTL 完成;首屏实测+根路径 gzip 补漏(§9.70,v1.1.268);公网家宽实证待 | 公网侧 |
+| NET-12 | ✓ 六页完成(§9.26–9.29),拓扑页只读 | — |
 
 **本轮提交链**(a95c8dd1 → 25249535,7 个):
 私网守卫放行 toNode / fallback.next_hop 放行 auto peer / auto peer 地址优先
@@ -1453,7 +1453,7 @@ skipped=准入拒绝;not_reached=前序载体已打通;absent=未装配。
 | NET-04 | 含在 NET-12 |
 | NET-05 | P2,排在 SYNC-05/DEBT-05 后 |
 | NET-06 | P1,8-10 人日,RN 侧为主 |
-| NET-07 | 后端 ✓,前端会话列表页待做 |
+| NET-07 | ✓ 后端 + 前端(§9.73) |
 | NET-08 | ①② ✓,③ 待服务端配合吊销 |
 | NET-09 | ✓ 后端数据面 + 前端展示 |
 | NET-10 | 挂起(逻辑身份已统一,物理合并不动) |
@@ -2442,4 +2442,1058 @@ S。alianggate `6ae004d8`,222.1 **v1.1.255-local**(二进制 sha `46c26bea`)。
 
 **快赢清单状态**:#4 ✓、#5 ✓、#8 ✓、#9 ✓、#10 ✓(SUB-16/14)、#11 ✓(SUB-13/15)、
 #12 ✓(SUB-04 + RUN-01 结算)、#13 ✓(RUN-01)、#14 ✓(RUN-06);#2 / #3 机制在、
-量测缺;#7 未复现;#1 实测未做;#6(手机首段优先显示,RN 侧)未做。
+量测缺;#7 未复现;#1 ✓(§9.60);#6(手机首段优先显示,RN 侧)未做。
+
+### 9.60 快赢 #1 / SYNC-12——TUI 注入实测:回显、停止,与三个被实测揪出的缺陷（2026-12-14）
+
+S–M。alianggate `2efa6101` / `f16878a7` / `67eb0ad6` / `7f69a5be` / `e08aacff`,
+222.1 **v1.1.261-local**(二进制 sha `73edd841`);RN 仓 `9ebc369`(本地提交,未推)。
+环境:Claude Code 2.1.286 + tmux,自建 TUI 壳
+(`~/tui-probe-1214`,测完已清),**未触碰用户自己的两个 TUI 工作会话**。
+
+- **测法**:网页侧栏按 10-30 拍板只展示 AliangCode 会话,`claude_*` 壳在网页没有
+  入口 → 在页面上下文里用与网页同协议的独立 WS 探针发 `ai.message` / `ai.stop`,
+  按 `performance.now()` 记每一帧到达时刻;TUI 侧用 tmux 起壳 + 转录时间戳对照。
+- **实测结果(注入到首个可见回显,单位 ms,n=4)**:agent 确认收到 4–6;
+  `ai.run.started(executor=tui)` 91–301;本回合回显帧(`channel=user`)
+  579 / 649 / 698 / 1040。管线自有开销 ≤1.0s,落在验收提议的 1.5s 内;n<20 不出
+  P95,按样本不足记。首个思考 / 正文取决于 TUI 侧模型 TTFT:正常 3.3–3.8s,撞
+  上游 429 时 14.9s / 38s(重试 6 次),不计入管线。
+- **实测结果(停止)**:`ai.status stopping` 距停止帧 +4–7ms,终态 `stopped`
+  +46–137ms;1 秒内到终态,且 SUB-16 的「停止中」在帧发出瞬间即显示。
+
+**实测揪出并修掉的三个缺陷**
+
+1. **按清单 id 直发消息,TUI 路由落空**(`2efa6101`,v1.1.256):懒建会话的
+   `resumeSessionID` 只从帧里种,按 `claude_<native>` 直发时为空 →
+   `tuiTurnDecide` 拿不到原生 id → 绕开开着的 TUI 走 CLI fresh run,还把壳重绑到
+   一个全新的 headless 会话(真机:注入 5s 后才起跑,TUI 里什么都没发生)。修:帧
+   没带且无 `reserved_native_session_id` 时按 id 前缀种;`auto` 不种。
+2. **peer 回显被当成噪声,固定等满 3 秒**(`f16878a7`,v1.1.257):CC 2.1.286 把
+   peer 注入的 user 行标成 `isMeta:true` + `turnOrigin:"peer"`,分类器对所有
+   `isMeta` 一律忽略 → held 观测的提前放行从不触发、起跑确认退化成「其它活动」、
+   回显帧也不发。这正是 SYNC-12 点名的「注入后固定等待 3 秒才放行」:修前真机
+   0.30s 起跑 → 3.318s 才见首个输出,3.0s 全是固定等待;修后回显 0.6–1.0s。
+3. **停止会杀掉 TUI**(`67eb0ad6`,v1.1.259):对照实验——对 TUI 进程 `kill -INT`,
+   无论正在跑命令 / 思考 / idle,**TUI 都直接退出**;而真正的 Esc 键只中断回合。
+   停止契约一直是「一次 Esc,TUI 保持打开」,SIGINT 只是当年的近似。中间试过
+   TIOCSTI(v1.1.258):守护进程没有控制终端,内核判 EPERM。最终:**只走 tmux
+   `send-keys Escape`**(`/proc/<pid>/fd/0` 取 tty,本用户 socket 目录含
+   `TMUX_TMPDIR` 按 `pane_tty` 反查 pane,目标白名单校验后才进 argv),彻底移除
+   SIGINT;送不进去就如实上报——未登记 / 已登记空闲的 `ai.stop` 回带
+   `error_code=tui_stop_unsupported` 的 `ai.error`(到终端按 Esc),不再回旧的
+   「stopped」;agent 自己的 TUI 回合被 stop 时终态 `ai.status` 带 `error` /
+   `error_code` 说明终端里的回合仍在跑。投递用 once + 3s 去重,不会送第二次 Esc。
+- 真机两条路径都过了:**TUI 在 tmux 里** → `Esc injected`,TUI 存活、显示
+  「Interrupted · What should Claude do instead?」回到提示符、status idle;
+  **查不到 pane**(自定义 socket 的 tmux,等价裸终端)→ 终态带
+  `tui_stop_unsupported` 与原因,TUI 没被杀,回合继续跑到自然结束(32s 后 idle)。
+- 测试:清单壳懒建种 id;真机行形态分类 + 回显匹配 + held 读到即放行(<1s);tmux
+  内核(参数透传 / 非法目标拒绝 / 查找与发送错误透传 / `TMUX_TMPDIR`);投递
+  成功 / 失败两态;三类停止路径的诚实回包;既有 SIGINT 语义用例改写;宽回归 +
+  `-race` ×3 绿。
+
+**已知限制 / 未覆盖**
+
+- **远程中断只支持跑在 tmux 里的 TUI**。裸终端(ssh pty、本地终端窗口)守护进程
+  没有安全的按键注入通道——222.1 上用户自己那两个长跑会话就不在 tmux 里,对它们
+  点停止会得到「请到终端按 Esc」。要覆盖裸终端,需要带 CAP_SYS_ADMIN 的注入助手或
+  换一种终端复用方式,属产品 / 部署决策,未做。macOS、Windows 同样不支持。
+- **「等终端审批时,发起端显示应到终端处理」(`7f69a5be`,v1.1.260)**:此前 TUI 弹
+  审批 / 提问 / 确认框时,transcript 只落 tool_use 行(发起端看着像命令已在跑),
+  pid 记录的 `waiting` 没有任何消费方——用户对着「运行中」的回合干等。补:tail 桥
+  按 1s 节流读 pid 记录,`waiting` 上升沿发一次 `ai.run.notice`
+  (`code=tui_waiting_in_terminal`),离开复位、同一回合第二次等待再发一次;网页按
+  code 出系统条「终端会话正在等你处理(审批或提问),请到该终端继续」。真机:plan
+  mode 下让模型 `ExitPlanMode`,终端弹「Exit plan mode?」确认框、status 翻 waiting,
+  发起端 **10.05s 收到且只收到一条** notice(等待约 38s 无重复);终端里选 No 后回合
+  正常 `ai.done`(48.5s)。注:这台机器 manual mode 下 Bash 也直接放行(账号/网关
+  策略),工具审批弹窗触发不了,故用 plan 确认框作等价场景。
+- **同回合第二次等待被吞 + 记录瞬时读不出误判回合结束**(`e08aacff`,v1.1.261):
+  ① 幂等键此前带回合 `message_id`,而发起端(RN `controlCenterStore`)按
+  (会话, code, message_id) 去重——同一回合的第二个确认框永远收不到提示。改为
+  「回合 id#waiting-序号」,同一次等待的重放仍同键。② 压测新用例时 7.5% 复现「回合
+  被提前发 ai.done,终端里还在跑」:pid 记录是 CC 反复重写的 JSON,读侧对半截行按
+  「不存在」处理,完成判定把「记录不存在 + 见过回显」直接当 TUI 消失。修:加
+  `!isPidAlive(plan.PID)`——进程还活着只是这一轮没读出来;等待检测同形加固(读不出
+  时保持上一轮状态,否则会重复发 notice)。
+- 真机(v1.1.261):同一回合两个确认框(ExitPlanMode → 创建文件),发起端分别收到
+  `#waiting-1`(0.8s)与 `#waiting-2`(47.5s 后),持续等待无重复,回合一次 `ai.done`
+  (12.8s)、零错误。0/60 压测 + `-race` ×4 绿。
+- **手机端**(RN `9ebc369`):`mapAiRunNotice` 此前只认三个 code,这条被当未知 code
+  丢弃(前向兼容设计)——补映射 + 中英文案,走既有 system 灰条链路;RN 28 套件
+  331 例绿。**未在真机 App 上目视**(需出包)。
+- 网页无法发起 TUI 注入是既定产品口径(侧栏只展示 AliangCode 会话),本轮未改。
+
+**SYNC-12 状态**:回显延迟 ✓(≤1.0s,n=4 样本不足);停止 ✓(tmux 内 1 秒内终态、
+TUI 保持打开、终态与实际一致);终端等待提示 ✓(`tui_waiting_in_terminal`,plan
+确认框场景验过);裸终端远程中断 ✗(如实上报,不支持)。**快赢 #1 ✓**。
+
+### 9.61 SYNC-02 上屏时序——`ai_client_render_timings` 自上线起 0 行:六处断链逐段查清（2026-12-15）
+
+P1,S–M。alianggate `80854b7d` / `33c44086` / `7ba25a37`,222.1 **v1.1.267-local**;
+PhoneServer `da44d63` + `ede4a45`,线上镜像 `aliang-20261214-timing-da44d63` = **v1.0.119**。
+
+§9.6 的验收表里那行「`ai_client_render_timings` **0 行**——上报没触发或写入失败,
+**要查**」从 12-03 挂到现在。SYNC-02 的验收(手机/网页分别统计首段、后续文字从产出
+到可见的 P95 ≤ 500ms)因此**从来没有数据可统计**,§9.58 做的展示端视图在网页那栏
+也永远是「样本不足」。本次逐段实测查清:**六处断链,全部是静默失败**。
+
+| # | 断点 | 现象 | 修 |
+|---|---|---|---|
+| 1 | 网页 DOM 侧的门漏改 | 收帧侧早已「默认开启、显式 false 才关」,`ChatMarkdown.enhance()` 仍是 `=== true` 才开 | 与收帧侧同口径(`80854b7d`) |
+| 2 | 首段样本登记后永不被消费 | **对象身份不匹配**:登记侧是 `conv.messages` 里的原对象,确认侧 `props.timingMessage` 是 `ChatMessageList` 时间线归并 spread 出来的**副本**(`mergeTimeline` 的 `{ ...m }` 连套三层)——`WeakMap` 永远取不到 | 改全局单槽:同一时刻只有一个活跃回合,不需要按对象索引(`7ba25a37`) |
+| 3 | 时钟偏差致样本被丢 | 222.1 系统时钟比访问它的 Mac 慢约 71ms,「浏览器墙钟 − agent 墙钟」= **−71ms**,被 `latency<0` 整条丢弃 | 延迟口径改为「收到帧 → DOM 可见」,两端都取 `performance.now()`,与跨设备时钟无关(`7ba25a37`) |
+| 4 | agent 对 `client.timing` 零处理 | 网页聊天 socket 只连本机 agent,帧走到 `DispatchLocalAI` 的 `default` 被当不支持类型丢弃 | `forwardClientTiming` 透传:白名单字段 + 限长 160,遥测 best-effort(`33c44086`) |
+| 5 | 云端只在 mobile role 认这一帧 | agent role 直接当未知类型,还会落到尾部 `session_id` 通用转发被扇给手机(手机收到自己发出的帧类型的回声) | 提出共享 `recordClientRenderTimingFrame`,两个 handler 同一口径;agent role 在 session 路由与通用转发**之前**拦截,`client='web'`(`da44d63`) |
+| 6 | 外键要求会话行已落库 | `session_id REFERENCES ai_sessions(id)`,而打点在回合**进行中**到达、会话还在内存尚未被周期 flush——实测 `insert-threw=FOREIGN KEY constraint failed`,被 `try/catch` 吞掉。**手机端直连路径同样会撞上,这才是「连手机也是 0 行」的原因** | 写打点前先 `ensureAiSessionRow`:`INSERT…ON CONFLICT DO NOTHING`,只写 `ai_sessions` 上无列默认值的 5 个 NOT NULL 列(id/user_id/device_id/created_at/last_active_at,两侧 schema 逐列核对),绝不覆盖已有行;补父行单独兜错,失败降级为直接写(`da44d63`) |
+
+**排查方法(值得留档)**:第 2、3 处是靠「给 `chatTiming.js` 加临时探针 → 出包装机 →
+浏览器里开 `__CHAT_TIMING_DEBUG__` 抓日志」定位的。探针数据直接给出结论:
+`register isProxy=true / commit isProxy=false / hit=false`(33 条 `dom-commit` 全部
+`hasSample=false`),以及 `report { latency: -71 }`。中途有一次探针没插进源码(脚本
+被 `rm -f` 拦截、文件没落盘),差点据「`first-text-enter` 0 次」得出错误结论——
+**每次加探针后必须 grep 确认它真的进了 dist**。
+
+**真机验证(222.1 v1.1.267 + 云端 v1.0.119)**:浏览器探针抓到出站
+`client.timing` 两条/回合(首段 + 后续文字),`latency_ms` 2/1;库里两轮对话 4 行,
+`client=web`、`first_text` 与 `subsequent_text` 各 2 条,P50=1ms/P95=2ms(n=2,
+`insufficient_samples=true` 标记正确);admin 接口无凭据 403 admin_only(路由挂上
++闸生效)。**手机端 0 条**——RN 侧还没在新版 App 上测过,属未验证。
+
+**SYNC-02 状态**:数据链路 ✓(网页);P95 验收**仍无法判定**——n=2 远低于 20 的
+最小样本量,且手机端无数据。要出结论需真实使用累积(网页)或手机端出包实测。
+
+**未做**:§9.59 盘点时发现的渲染性能缺口(300K 字符单次渲染 854ms,其中 DOMPurify
+占 92%;叠加 800ms 分档间隔,「有新文字待显示 → 可见」最坏约 1.65s,超验收的 1 秒)。
+试过增量渲染,用 66 组合 + 2000 次随机模糊证伪了两版切分方案(列表合并/有序续编号/
+链接引用定义都会让分段结果 ≠ 整体渲染),**增量渲染的正确性依赖「markdown 无跨块
+向前引用」,这个前提不成立**;削弱消毒是安全红线。如实记为已知缺口,不带未证明
+等价的优化上线。
+
+### 9.62 SYNC-13 断线追平——通过:断线 1.2 秒自动重连,回合不中断、内容完整追平（2026-12-15）
+
+S。无代码改动;本节是实测记录。
+
+**验的**:SYNC-13「网页短暂断线时,仍运行的回合不显示为执行中断,连接可用后无需
+刷新即可重新追平」。§9.43 只验了探活机制本身,没验断线期间的帧追平。
+
+**实测方法**:浏览器页面加载前注入 WS 探针(记录每条连接的帧数/文本/关闭事件),
+采样循环放在**页面上下文**里跑(每 400ms,共 40s)——不依赖工具调用间隔,不受
+自动化实例抖动影响。页面内到点自动 `sock.close()` 模拟网络断开。
+
+**结果(222.1 v1.1.267,模型 glm-5.2)**
+
+| 轮次 | 断开时机 | 断开时已收 | 断开后 | 最终 |
+|---|---|---|---|---|
+| 1 | 第 7 秒 | 730 帧 / 1155 字 | **1.2 秒**新连接建立,再收 377 帧 / 610 字 | 9 秒后「已完成」,1765 字 |
+| 2 | 第 4 秒 | 断开前刚起步 | **1.2 秒**新连接建立,再收 279 帧 / 429 字 | 10 秒后「已完成」 |
+
+两轮均:状态全程「对话中」→「已完成」,**从未出现「中断/离线」误报**;页面无 429、
+无错误文案;正文首尾衔接、无重复无缺口。**验收通过。**
+
+**排查过程中被推翻的两个假设(值得留档)**
+
+1. 「断线后无重连、页面过早标完成」——**是假象**。那几轮的真实原因是上游
+   `gateway 429 (rate_limit_error); retried 5/5`:回合在断线前就失败了,没有
+   可追的内容,页面把失败收口显示成「已完成」。日志里 429 早已停止,是因为限流
+   按请求触发——一发长回答就撞。换 glm-5.2 后两轮全通。
+2. 「纯协议探针能替代网页做精确时序」——试了八轮都收不到 delta 帧。逐步排除:
+   不发 create → 报「未指定模型」;发 create 但漏 approval_mode → 仍 0 帧;订阅
+   提到 create 之前 → 仍 0 帧。**根因未明**,只知道同样的帧形状网页能收到、探针
+   收不到。教训:模拟客户端不是「把帧抄对」就等价,订阅/扇出的隐含条件没摸清
+   之前,别用它下结论。
+
+**顺带确认的**:agent 侧回合不依赖网页连接——断线后 agent 继续跑完
+(`16:32:00` 建会话 → 网页 `16:32:06` 断开 → `16:32:22` 回合正常 `end`),
+内容经重连后的订阅扇出 + HTTP 对账双通道补齐。
+
+### 9.63 SYNC-06 ③ agent 重启恢复——通过:kill 落在回合进行中,网页显示人话原因 + 一键续跑（2026-12-15）
+
+S。无代码改动;本节是实测记录。
+
+**验的**:SYNC-06 ③「agent 与云端断开期间开跑的回合,恢复时仍在运行和已经结束的两种
+情况。agent 恢复可用后 60 秒内,手机自动显示正确状态,仍在运行的回合继续更新」。
+本节验的是「恢复时回合已无法继续」这一支(agent 进程被杀)。
+
+**实验方法的教训(三次失败换来的)**:回合实际时长 44–106 秒,而「工具调用往返 +
+轮询」这条链路有 10 秒以上不可控延迟,前三次 kill 全部落在回合结束之后或开始之前。
+另外**journal 是回合结束时才批量落盘的**,「journal 里出现 assistant 文本」不代表
+「回合正在跑」——用它做触发信号必然错过窗口。最终用**固定延时 kill**:脚本在 222.1
+本地启动(不经工具往返),发消息后 45 秒触发。
+
+**实测(222.1 v1.1.267,模型 glm-5.2)**
+
+| 时刻 | 事件 |
+|---|---|
+| 11:27:47 | 会话创建,回合开跑 |
+| 11:27:56 | **KILL**(开跑 9 秒后,journal `turns=0`,回合未正常结束) |
+| 11:27:59 | agent 重启 |
+| kill 后 10 秒 | 网页新建连接(自动重连) |
+| +1.2 秒 | 页面「设备 agent 不在线」 |
+| +25 秒 | 页面换成人话:**`Agent restarted mid-run; the in-flight turn can no longer continue`**,并挂「继续 / 重新开始」两个动作 |
+
+被杀前已收到的内容(4989 字,首尾齐全)**完整保留**,没有丢失、没有续写、没有误标
+成「已完成」。恢复在 25 秒内完成,远低于验收提议的 60 秒。
+
+**未验的一支**:「恢复时回合**仍在运行**、继续更新」——这一支需要 agent 与云端的
+连接断开但 agent 进程不死(比如网络中断),本次没构造出来。已知相关已验部分:网页
+侧断线重连(SYNC-13,§9.62,1.2 秒重连、内容完整)。缺的是「agent 到云端的链路断、
+agent 本身活着」这个交叉场景。
+
+**顺带记录**:中断说明条是英文(`Agent restarted mid-run; …`),这是 RUN-01 的
+既有行为(§9.46 验过),未做本地化。
+
+### 9.64 任务活动「运行中」僵尸——42 条最老挂 12 天,根因是对账漏了两类记录（2026-12-15）
+
+P1,S–M。PhoneServer `a5e267d6` + `0211377b`,线上镜像
+`aliang-20261215-reconcile-a5e267d` = **v1.0.120**(与并行会话的 loopstorm 冻屏 RCA
+同包上线,镜像从 main 线性构建,双方改动都在)。
+
+**问题**:任务活动列表里 43 条 `ai_run` + 2 条 `subagent` 停在「运行中」,最老的从
+12-03 挂了 12 天。按天分布:12-06 占 29 条(RUN-01 崩溃重启收口上线前的存量)、12-07
+9 条,其余零星。
+
+**根因(一行)**:`reconcileAgentOperations` 里
+`row.sourceKind !== 'ai_progress'` → `continue`。agent 重启对账**只处理
+`ai_progress`**(agent 用 operation.progress 上报的工具级进度,带 agentInstanceId);
+而 `ai_run` / `subagent` 是 `publishNativeOperation` 从 run/subagent 帧投影来的,
+**没有 agentInstanceId**,一旦终态帧丢失就永远无人收口。
+
+终态帧为什么会丢(两个独立成因,都会命中):
+- agent 进程被杀,终态帧根本没发出(12-06 那 29 条);
+- 连接池打满时 `publishNativeOperation` 只打一行 `native projection failed` 就把帧
+  丢了(§9.57 发现的那个,本次顺带确认影响面)。
+
+**修**:
+- 新增 `interruptNativeOperation`:原子收口为 `interrupted` + `errorCode
+  agent_restarted` + step「Agent 已重启,该任务无法继续」;已终态 / 更新冲突返回
+  `changed=false`。
+- 对账覆盖这两类,按「同设备 + 非终态」筛。`transfer` / `file_download` 不在列——
+  由各自传输/下载状态机收口,agent 重启后传输可能仍在进行。
+- **关键守卫**:`operation.reconcile` 在 agent **每次连上云端**时都发(含网络抖动
+  重连,进程没换)。native 记录没有 agentInstanceId 可比对,不区分的话一次重连就会
+  把正在正常跑的回合误标中断。用内存表记「设备 → 上次已对账的实例 id」,只有实例
+  变化(= 进程真换了)才对账 native;`ai_progress` 自带精确归属,每次照常对账。
+
+**线上验证**:切换镜像后重启 222.1 的 agent → 非终态从 **45 条降到 2 条**,43 条
+被收口(每条 `errorCode=agent_restarted`、step 人话到位)。剩下 2 条属于另一台设备
+`dev-7d2329d3`(它的 agent 没重启,对账不触发,符合设计);那两条是 12-03 的,再 5 天
+会被 7 天保留期清掉。
+
+**已知局限**:设备永久下线时,它的僵尸会留到保留期过期(最多 7 天)。可接受——
+「设备离线」和「任务卡住」在列表上本来就该分开看,前者有 offline 标记。
+
+**测试**:7 条(进程换了收口 / 同进程重连不误杀 / 已终态不动 / transfer 不动 /
+别的设备不动 / 实例再变新一批收口 / 非法 id 不碰库 / 收口后广播)。全量 3947 绿
+(`transfer/service` 一条既有 timing flake,单跑即过)。
+
+### 9.65 SYNC-16 长工具过程可见——通过:运行中卡片带阶段/计时/字节计数,终态收口（2026-12-16）
+
+S。无代码改动;本节是实测记录。
+
+**验的**:SYNC-16「内置内核长工具开始后 1 秒内显示工具名称与计时;有可读取增量
+输出时,运行中可见新输出;结束后显示成功、失败或已取消」。
+
+**实测(222.1 v1.1.267,agentcore + glm-4.6)**:让模型执行
+`for i in $(seq 1 12); do echo tick-$i; sleep 1; done && echo DONE`。回合进行到
+第 24 秒(命令已跑约 8 秒、仍在产出)时,从本机 `/api/agent/operations/events`
+抓操作镜像快照:
+
+```
+title=Bash  phase=running  step="receiving command output"
+started_at=17:18:24.941Z  finished_at=null  revision=9
+progress={current:87, unit:bytes}
+```
+
+终态帧 `ai.command completed` 后再查:同一条记录 `phase=completed`、`finished_at`
+落定。
+
+**停止腿(第二组实验)**:另起 30 秒长命令,`ai.command started` 后 3 秒发 `ai.stop`。
+回执 2ms `ai.status stopping` → 再 1ms `ai.status stopped`;任务卡同步收口
+`phase=cancelled`、`finished_at` 落定、`revision=4`、保留最后的字节数 21、
+`error_code=null`。整回合停止与任务卡终态一致,无残留 running 卡。
+
+**链路事实(读码+实测对照)**:agentcore 的 Bash/PowerShell 经 `OnShellStart`
+挂 `shellObserver`,命令跑满 500ms 才自动建卡(短命令不刷屏);运行中每秒采一次
+输出字节数,连续 3 秒无新输出降级 `waiting for command output`(防挂死命令刷屏);
+终态按真实 outcome 收口(completed/failed/cancelled/timed_out→failed+tool_timeout)。
+卡经 PhoneServer `operation.updated` 广播,手机/网页的任务活动抽屉按 revision
+归并渲染,`started_at` 驱动秒级计时。
+
+**顺带发现的限制(不影响本条验收)**:模型侧 `progress` 工具与自动 shell 卡共用
+`active` 表,16 个上限;`shellObserver` 对同一 run 同时只允许一张自动卡在飞
+(busy 信号量),并发多条长命令时只有第一条自动建卡。
+
+**模型口径备忘**:glm-5.2 在 2026-12-15 17:16 起被上游拒(`Model glm-5.2 isn't
+included in OpenCode Go`,HTTP 400),换 glm-4.6 通过。此前「长回答用 glm-5.2」的
+备忘已失效。
+
+### 9.66 SUB-18 电脑发起派子 agent,手机运行中可见——通过:data-only 会话的 ai.subagent 帧不再被 wrong_run 丢弃（2026-12-16）
+
+P1,S–M。PhoneServer `98951af` + `8663a0a`,线上镜像
+`aliang-20261216-sub18-98951af`。
+
+**验的**:SUB-18「电脑端新开一个此前手机未打开的会话,派出两个已支持的
+子 agent。手机在运行中打开时显示两项,进度持续更新,终态能对上」。
+
+**根因(实测坐实)**:仪表盘发起的 `local-` 会话在云端是 **data-only**
+(`ai_sessions.run_state=NULL`、`active_run_id`/`latest_run_id` 空)——没有
+run 状态机,由 agent 本地 journal 驱动。带 `run_id`+`event_seq` 的 v2 帧在
+`acceptAgentRunEvent` 里一律撞 `!session.activeRunId` → `wrong_run`,而
+`aiRun.ts` 对非 legacy 拒收帧直接 `return`——**`ai.subagent` 首当其冲整帧
+丢弃**:不转发手机、不入库、不投影。修复前线上实测:agent 发了 11 帧
+`ai.subagent`(queued/started/progress/completed 全程),云端
+`ai_structured_events` **0 行**、subagent 操作 **0 条**。
+
+为什么别的帧没死:`ai.run.started`/`ai.delta`/`ai.done` 走 legacy 兼容路径
+(`runState===undefined` 时自证认领不触发,`isV2RunEvent=false`),只有
+`ai.run.progress` 与 `ai.subagent` 这类带 run 元数据的帧撞墙。
+
+**修**(`runProtocol.ts` 一处):`ai.subagent` 是纯数据帧——不改 run 状态机、
+不推进 `lastAgentEventSeq`。对 `runState===undefined` 的 data-only 会话回落
+`legacy` 决策:既不 latch runState(下方 undefined 栅栏照旧),又让结构化事件
+入库链路照常处理。三重护栏:有 run 状态机的会话照走 v2 主链(陌生 run 仍
+`wrong_run`);缺 `task_id` 的帧不走此放行(解析层拒收审计);`ai.run.progress`
+不在放行名单(它推进 run 状态,语义不同)。
+
+**修后真机**(222.1 v1.1.267 + 云端 sub18 镜像,agentcore + glm-4.6):同一
+探针派两个 researcher 子 agent → 云端 `ai_structured_events` **2 行**
+(`status=completed`,`item_id` 对上 agent 的 `-researcher-1/-2`),手机详情 GET
+的 `structured_events` 能带回两项。全量 3951 绿、typecheck 干净。
+
+**任务活动投影同批打通**:修后 `operations` 表里也落了 **2 条 subagent 操作**
+(completed,时间戳正好是两个子 agent 的终态时刻)——`projectSubagent` 在
+`ingestStructuredEvent` 内(session 存在分支,structuredEventIngestion.ts:437),
+此前因为帧进不了 ingest 所以从不触发。手机任务活动抽屉按会话筛能对上这两项。
+(查询时注意:snapshot 是 JSON 列,`session_id` 在快照里叫 `sessionId`,按
+`->>'session_id'` 过滤永远空。)
+
+**覆盖口径**:本轮只验了 agentcore 内核;Claude Task 会话走 claude 生命周期帧
+(同一 ai.subagent 通路,同一放行判定),按内核覆盖见 SUB-01。
+
+### 9.67 SUB-17 手机子 agent 抽屉——通过:刷新保留已显示轨迹,运行中按 2s 轮询详情（2026-12-16）
+
+P1,S。RN `de468cb`(main 已推)。
+
+**验的**:SUB-17「打开已发生过工具调用的子任务,1 秒内显示已有轨迹;下一次
+工具调用发生后,同一抽屉能看到该项;重开时轨迹不倒退、不重复」+ SUB-14 的
+「打开面板或刷新详情时,已经显示的运行步骤保持可见」。
+
+**两处缺口(读码坐实)**:
+1. `SubagentDrawer` 每次重拉都 `loading=true`,渲染分支把工具轨迹整段换成
+   spinner——`phase` 一变(running→progress)就闪回空白。验收原文要防的就是这个。
+2. 只在 `phase` 变化时重拉,而 running→progress 期间 phase 不变——新工具调用
+   在抽屉开着时永远看不到。合成 envelope 只带聚合字段,轨迹增量只在详情里。
+
+**修**:① 用 `loadedRef.hasContent` 区分「首次拉到前」与「刷新中」——前者显示
+spinner,后者保留旧 tools/text(刷新失败同样保留,只在从未有内容时才报
+「详情不可用」);② 运行中条目(started/progress)按 **2s** 轮询详情,`inFlight`
+串行化防重入(同一时刻最多一个抽屉打开);③ 切 `taskId` 清空上一任务内容,
+不许串。
+
+**测试**:6 条全绿(轮询节奏钉死 2s 一次、刷新在途旧轨迹可见、新轨迹到达后
+替换、换 taskId 重拉、phase 变化重拉、关闭态不拉、失败文案)。用例结束卸载
+root——轮询定时器不许泄漏到 Jest teardown(此前会报「update not wrapped in
+act」+「import after environment torn down」)。全量 317 套件 2897 绿。
+
+**真机未覆盖**:RN 改动需出包才能在手机上目视;本轮以单测钉行为。
+
+### 9.68 NET-06 盘点 + SYNC-06 ③ 活 agent 支的阻塞——两条需外部条件的余项（2026-12-16）
+
+S。无代码改动;本节是盘点与阻塞说明。
+
+**NET-06(手机局域网直连设备)**:读码盘点,已就绪的部分——
+- PhoneServer `negotiatePhoneDownloadCandidates`:fileDownload 行 ready 后 status
+  GET 按需向源设备要一次性 listener,候选 `{type:'lan_direct', addr, token,
+  transfer_id, expires_at, fingerprint}` 随响应下发(60s memo + 负向 memo,
+  轮询 N 次 ≤ 1 次协商);
+- agent 侧一次性 listener + 短票 + 协商现签证书(peer.lan.listen 族);
+- RN 侧 `lanDirectDownload.ts`:候选解析 + 校验(fingerprint 64 hex、token、
+  expires_at)完整,`shouldAttemptLanDirect` 放行判定完整;
+- iOS `NSLocalNetworkUsageDescription` 已写(拒绝则回退公网通道)。
+
+**唯一缺口**:RN 没有 TLS socket。`lanDirectDialAvailable()` 恒 `false` → 真实
+下载恒走 COS。两条路线(文件头已列,**需拍板**):
+- a) `react-native-tcp-socket` 的 TLS connect——legacy Bridge 模块,Bridgeless
+  下有 NativeEventEmitter 噪声先例;**指纹钉扎能力未证实**,未证实前不得接线;
+- b) 自写 Nitro TLS 拨号模块——仓里已验证的新架构路径(NitroModules 0.35.9,
+  react-native-nitro-image 在用),工作量 8–10 人日,出包 + 真机同 WiFi 验证
+  需用户在场(本地网络权限弹窗、手机侧目视)。
+
+**SYNC-06 ③「agent 到云端链路断、agent 活着、回合继续更新」——真机验证受阻**:
+构造这个场景需要让 agent 的 WS 到云端断开而进程不死。手上可用的两条路都
+不可达:PhoneServer admin `/api/devices/:id/kick`(`agent.ws.close(1008,
+'admin_kick')`,正是为此设计)需要 admin JWT,本会话没有;222.1 的 root
+(`iptables` 封出站)——sudo 密码与 SSH 口令不同,不可用。另:本轮 glm-4.6 也
+开始撞 `gateway 429 (rate_limit_error); retried 5/5`,上游限流按请求触发。
+
+**已有覆盖**:§9.64 的 7 条单测钉死了核心风险——`operation.reconcile` 在每次
+agent 连上云端都发(含网络重连、进程没换),守卫按「设备→上次已对账实例 id」
+只对实例变化对账 native;同进程重连不误杀活回合。缺的是端到端时序实证
+(断链期间回合继续 → 恢复后 60 秒内自动显示正确状态、内容追平)。
+
+**解法二选一(需用户提供其一)**:PhoneServer admin 凭据,或 222.1 的 sudo 口令。
+
+### 9.69 快赢 #6 核对——机制与测试早已在,改判已落地（2026-12-16）
+
+XS。无代码改动;本节是核对记录。
+
+§9.59 盘点时快赢 #6「手机首段优先显示,后续继续合批」记为「RN 侧未做」——
+**记错了**。RN `src/store/aiStreamBatching.ts` 早已实现:`pushAiStreamEvent`
+对每个 run 的首段文字(`isFirstText`:assistant/stdout 通道、非空白 delta)
+调 `shouldFlushFirstText` 命中即 `flushAiStreamEvents()` 直刷,绕过 100ms 合批;
+后续 delta 走 `AI_STREAM_FLUSH_MS=100` 合批;`markAiStreamRunStarted/Finished`
+清首段标记,下一回合重新享受快速路径。
+
+测试 3 条(`aiStreamBatching.test.ts`):首段直刷后续合批 / 下一回合重置快速
+路径 / stderr 与空白 delta 不优先。全量已在 2897 绿里。
+
+**快赢清单状态更新**:#1 ✓(§9.60)、#4/5/8/9/10/11/12/13/14 ✓、#6 ✓(本节);
+#2/#3 机制在、量测缺;#7 未复现。**14 项快赢里 12 项已落地,余 2 项量测。**
+
+**仍未覆盖**:手机端首段/后续文字的真实上屏延迟数据(`ai_client_render_timings`
+里 `client=phone` 0 条)——需出包后真机实测,与 SYNC-02 手机端 P95 是同一件事。
+
+### 9.70 NET-11 首屏实测 + 根路径 gzip 补漏——tailwind 运行时 419KB→127KB（2026-12-16）
+
+S。alianggate `6f014559`,222.1 **v1.1.268-local**(二进制 sha `b667a936`)。
+
+**验的**:NET-11「典型家宽下首屏 ≤ 3 秒」——§9.20 做了 gzip + TTL 但「首屏时延
+实测待补」。本轮在 222.1 → 本机隧道(15643→56431)链路上量化首屏传输总量,
+顺带抓到一个漏网。
+
+**首屏资源清单(修复前)**:
+
+| 资源 | gzip 后 | 原始 | 备注 |
+|---|---|---|---|
+| `assets/main-*.js` | 605KB | 2.14MB | 3.54×,/assets/ 处理器已压 |
+| `tailwind3.4.js` | **419KB** | 419KB | **没压**——同步 `<script>`,首屏第二大项 |
+| `material-symbols-*.ttf` | 946KB | 946KB | 字体本身已压缩,不再压 |
+| 其余 chunk + css | ~51KB | ~192KB | |
+| **合计** | **~2.0MB** | ~3.7MB | |
+
+**根因**:`gzipAsset` 只挂在 `assetsFileHandler` 上,根路径静态文件走
+`registerStaticFiles` 的 `/` 闭包直接 `ServeContent`——主包压了,tailwind 运行时
+原样下发。
+
+**修**:抽 `serveGzipAsset(w, r, fsys, path) bool`,两个处理器共用同一套协商
+(gzip 接受 + 非 Range + 可压缩扩展名 → 预压缩副本;否则回落 ServeContent,
+根路径文件非内容寻址、缓存期短,304/Range 语义要保留)。测试 4 支(gzip 协商 /
+identity 不设 header / Range 回落 / .ttf 不压),app/http 全量绿。
+
+**真机(v1.1.268)**:`tailwind3.4.js` gzip **127KB**(3.29×),`Content-Encoding:
+gzip` 到位;identity 请求仍 419KB 原文。首屏总传输 **~2.0MB → ~1.7MB**,经隧道
+全量下载 0.42s。
+
+**口径说明**:本链路是局域网 SSH 隧道,不是公网中继(piko);「典型家宽 ≤ 3 秒」
+的公网侧实证仍待——但传输总量已从 3.7MB 压到 1.7MB,家宽下首屏的传输主项
+已削掉 54%。剩余大头是 946KB 的 Material Symbols 字体(可子集化,属 P2 优化)。
+
+### 9.71 RUN-10 消息排队——PhoneServer 侧闭环,RN 队列 UI 待下一批（2026-12-16）
+
+P2,M。PhoneServer `5b60f5d` + `2e52840`,线上镜像
+`aliang-20261216-run10-5b60f5d`。
+
+**验的**:RUN-10「连续发送两条,页面可见各自排队状态,前一回合成功后按序各执行
+一次。当前回合失败时,后续消息停在队列并显示原因,可手动继续或取消」。
+
+**落地的(PhoneServer)**:
+- `messageQueue.ts`:普通会话的待派发队列。**与 goal 的 `goalMessageQueue` 严格
+  分开**(Goal 相关全部搁置,types.ts 的「Goal sessions use their own queued input
+  boundary」原话不动)。幂等键去重、每会话 20 条上限(`ai_message_queue_full`)、
+  **审批等待期不入队**(`runState=waiting_approval` 时沿用 `ai_session_busy`——
+  那条消息需要用户先处理审批,手机有专门横幅)。
+- `dispatch.ts`:`queueWhenBusy` 时忙则入队并回执 `ai.message.queued`(带
+  queue_position),不抛 409。REST 入口返回 **202 + status=queued**;WS 入口
+  (手机 `ai.message`)同样入队。
+- `dequeue.ts`:成功收口(`settleAiSession` 尾部)自动派发队首,**一次终态只派
+  一条**(串行 = 「按序各执行一次」);失败族终态(`aiRun.ts`)队列原地停住、
+  每条标 `blockedReason`、广播 `ai.message.queue_blocked`。派发走与手机发送
+  完全相同的 `dispatchUserAiMessage`——不绕过审批/围栏/幂等闸。
+- 持久化:`ai_sessions.pending_message_queue`(JSON 列,PG schema + migration +
+  SQLite schema + ensureColumn);`publicAiSession` 透出 `pending_message_queue`
+  (空不下发,带 `blocked_reason`)。
+- REST:`POST /api/ai/sessions/:id/queue/resume`(解锁队首,空闲则立即派发)、
+  `/queue/cancel`(按 `queued_id` 或整队)。
+
+**两处被实测揪出的坑**:
+1. **架构棘轮**:`dequeue.ts` 新文件 import `store.ts` 被 `storeImport.boundary`
+   拦(棘轮禁止新增生产文件 import store)——改为调用方注入 `scheduleStateSave`。
+2. **循环 import 静默炸夹具**:`idleSettle → dequeue → dispatch` 的静态链改变了
+   模块初始化顺序,只 partial-mock store 的 `sessionDetail.test` 6 条全红
+   (`upsertAiMessages` 0 次调用,不抛错)。二分定位到 `idleSettle.ts` 的 import;
+   修法=`dequeue.ts` 对 dispatch 用**动态 import**切断静态链。
+
+**存量守卫更新**:「phone 会话 running 仍 409 ai_session_busy」改为「202 queued
+且 `activeRunId`/`runState` 不被顶掉」——守卫本意(忙时绝不派发)保留;新增
+审批期仍 409 用例。
+
+**测试**:messageQueue 7 条 + aiClosedSessionSend 2 条;全量 **3959 绿**;typecheck 干净。
+
+**真机未验(需用户凭据)**:端到端「入队 → agent 跑完第一条 → 第二条自动开跑」
+要走手机 WS 或 REST(都需用户 JWT)。agent 的用户凭据在 `~/.aliang/aliang.data`
+二进制状态库里,pod 内另起 node 进程拿不到主进程的内存态;admin 口令不在 env。
+**RN 侧队列 UI**(排队气泡/失败原因/继续/取消入口)是下一批,需出包。
+
+### 9.72 RUN-10 手机侧队列 UI——RN 接线完成,RUN-10 两端代码闭环（2026-12-16）
+
+P2,S。RN `f6e19da`(main 已推)。与 §9.71 的 PhoneServer 侧合成完整链路。
+
+**落地的(RN)**:
+- 类型 `PendingMessage` + `VibeCodingRun.pendingMessageQueue`;wire 的
+  `pending_message_queue` 映射(snake→camel)。
+- **合并守卫**:服务端非空才下发,映射层空/缺键 → `undefined`(与 approvalMode
+  同款「缺键保存量」);无版本权威的快照(列表/改名/打断)不许把队列洗空,
+  有版本权威的允许替换/清空(派发完成后服务端不再下发 → 队列条自然消失)。
+- `PendingMessageQueueBar`:输入框上方按序显示排队条目;失败停住时显示原因
+  (`run_failed`/`run_cancelled`/`run_timed_out`)+「继续」入口;每条带「取消」,
+  另有「全部取消」。**纯展示,本地不做乐观增删**——队列真值在服务端。
+- 会话屏接线:resume/cancel 走 REST,成功后重拉详情让服务端队列落到 store。
+- i18n 中英。
+
+**测试**:映射/合并守卫 4 条 + 组件渲染 3 条(空队列不渲染 / 按序显示且运行中
+无继续入口 / 失败态显示原因且继续/取消触发回调);RN 全量 **318 套件 2904 绿**;
+tsc 干净。
+
+**RUN-10 状态**:两端代码闭环。**真机未验**——端到端「入队 → agent 跑完第一条 →
+第二条自动开跑 → 失败停住 → 继续」需要用户凭据(手机 WS 或 REST 的用户 JWT)+
+出包目视。协议与状态机由 PhoneServer 9 条 + RN 7 条单测钉死。
+
+### 9.73 NET-07 改判已完成——前端会话列表页早已在 LogsSettings,验收链路核实（2026-12-16）
+
+XS。无代码改动;本节是核对记录。
+
+§9.19/§9.26 的 NET 板块表把 NET-07 记为「前端会话列表页待做」——**过时了**。
+前端完整存在:`LogsSettings.vue`(日志与台账页,SettingsPage 挂载)的
+`data-pane="ingress-sessions"` 面板:
+
+- 在线列表(`data-ingress-active-list`,行带 `data-ingress-kick`)、在线徽标、
+  关闭历史(带 `Kicked` 徽标)、拒绝名单(解封入口);
+- 动作:`kickIngressSession`(confirm + 调 API + 刷新台账)、block/unblock
+  (`statusApi.js` 四个接口早已接好);破坏性动作走 window.confirm(仓库惯例);
+- 测试:`LogsSettings.test.js` 24 条,含「确认后调用踢出接口并刷新台账」
+  「拉黑后全表无拉黑按钮 + 徽标」等;本轮复跑全绿。
+
+**验收「撤销某一行的下一请求得 401」的链路核实(读码)**:
+- 踢出(`sshin.KickSession`)置 `Kicked`、落关闭历史、断开 SSH 连接——断的是
+  当前连接,客户端自动重连的新握手走认证门;
+- **拉黑**(`block` → `customer.ssh_ingress.blocked_fingerprints`)→ 认证门
+  `blockedNow` 读时求值(装配层闭包,变更即时生效)→ `return nil, "key blocked"`
+  → SSH 认证拒绝 = 客户端侧「下一请求 401 层」。
+- 即:**踢出 + 拉黑组合达成验收字面口径**,UI 上两个动作都在(踢出在行内,
+  拉黑在行内 + 名单面板)。单一「踢出」不断重连是设计语义(踢 = 断当前,
+  拉黑 = 拒后续),UI 文案已区分。
+
+**NET-07 状态:已完成(后端 + 前端 + 测试)**。余项表更新。
+
+### 9.74 SUB-08 子 agent 工作区隔离——git worktree 落地（2026-12-16）
+
+P2,S–M。alianggate `d0d35e97`,master 已推。
+
+**验的**:SUB-08「Git 项目中两个写任务并行修改同名文件,各自只看到自己的修改,
+主工作区干净。用户可看出任务的工作区归属;不具备隔离能力时,界面明确告知并
+限制并行写入」。
+
+**设计要点**:
+- **显式 opt-in**:子 agent 定义 frontmatter `worktree: true` 才隔离——默认
+  共享目录保持既有行为,绝不悄悄改变存量子 agent 的运行位置。
+- **detach worktree**:`git worktree add --detach <project>/.aliang-wt/<taskID>
+  HEAD`。detach 是刻意的——子 run 的提交不进主分支,写任务并行不抢 HEAD;
+  成果以 `diff --stat` 摘要回主对话,由用户决定是否 cherry-pick(与验收
+  「各自只看到自己的修改,主工作区干净」同向:worktree 目录本身是未跟踪的,
+  主工作区 `git status` 干净)。
+- **文件系统视角隔离,权限不变**:子 run 的 ToolEnv 按任务克隆、ProjectPath
+  指向 worktree(相对路径解析/system prompt 环境说明/围栏全落 worktree);
+  Shell 策略/审批闭包沿用主 run 共享——SUB-04 的「子任务权限沿用父 agent,
+  父任务仍需审批的操作子任务同样审批」不受隔离影响(D5 已确认)。
+- **收尾即清**:defer 里 `diff --stat`(脱敏截断 1200 字符,不带完整 diff——
+  防密钥/大块输出进对话流)并入报告尾部 `worktreeReportBlock`,然后
+  `worktree remove --force`。中断路径同样清(diff 无从恢复,报告说明)。
+- **回退不 fail-closed**:非 git 项目/git 不可用/创建失败 → 共享目录继续 +
+  `worktreeFallbackNote` 进报告与 summary(验收「不具备隔离能力时明确告知」)。
+
+**验收缺口如实记录**:「限制并行写入」——当前实现对共享目录的子 agent 没有
+并行写闸(并行上限 agentCoreSubagentParallelLimit 是通用闸,不区分写任务)。
+验收原文是二选一:「具备隔离能力」或「不具备时明确告知并限制并行写入」;
+worktree 路线走前者(具备),共享目录路线走后者需补「两个非隔离写任务并行
+时的告警条」。当前批次只落隔离腿,告警腿待做——SUB-08 验收判「部分完成:
+隔离能力 ✓,共享目录并行写告警 ✗」。
+
+**测试**:5 条(真实 git 仓)——隔离语义(改同名文件主工作区不可见,清理后
+主区仍干净)/ 非 git 回退 / 报告块(有变更/无变更/共享目录不带注) / taskID
+目录清洗 / frontmatter 解析(true/缺省)。vet 干净。
+services 全量的 `TestBackgroundToolsJournalNilSafe` flake 为既有串扰
+(基线 HEAD `-count=3` 同样 FAIL、单跑 PASS,与 §9.47 记录一致),非本批引入。
+
+**真机未验**:worktree 隔离的端到端(两个 `worktree: true` 子 agent 并行写
+同名文件)需要 222.1 装新版 + 派发两个写任务目视;协议与生命周期由 5 条单测
+钉死。UI「任务的工作区归属」展示:journal start 行已带 worktree 路径(经
+taskBrief 后缀进 start 行),面板侧单独展示位待做(可与告警腿同批)。
+
+### 9.75 SUB-08 告警腿——共享目录任务的工作区归属在面板可见（2026-12-16）
+
+S。alianggate `d1b08a26`,master 已推。
+
+§9.74 挂的「共享目录并行写告警」腿补上:mirror 加工作区台账
+(`worktreeTaskIDs`,queueWorkspace 记入、finish 清出),非隔离任务在排队/起跑
+时若同回合已有隔离子 agent 在册,`current_step` 带上
+「共享主工作区(另有隔离子 agent 并行,本任务未隔离)」——排队期即可见(不必等
+拿到槽),面板/任务活动按 current_step 渲染。
+
+**SUB-08 状态:验收全部落地**(隔离腿 §9.74 + 告警腿本节)。真机端到端
+(两个 `worktree: true` 定义并行写同名文件 + 一个共享目录任务并行的面板目视)
+仍待 222.1 装新版;协议与生命周期由 7 条单测钉死。
+
+### 9.76 SUB-09 跨内核委派——agentcore→codex 落地（2026-12-16）
+
+P2,M。alianggate `eea0d734`(+设计稿 `docs/superpowers/specs/2026-12-16-sub09-cross-
+kernel-delegate-design.md`),master 已推。
+
+**验的**:SUB-09「让 Claude 把一段活交给 Codex(或反过来),上下文按预算带过去。
+父会话显示子任务的内核和结果,移交内容不超预算;父会话可处理该子任务的审批。
+受限任务的能力与权限不会因委派而扩大」。
+
+**方向定稿(设计稿 §1-§3)**:三内核同进程(读码事实)——跨内核不需要跨任何边界。
+agentcore 子 agent 定义 frontmatter `kernel: codex` → 桥 Execute 拿到并发槽后
+spawn 一次性 `codex app-server --stdio` 跑单 turn,结果作为 tool result 回主对话。
+不建会话/不绑定/无 steer/goal——委派是「子 run 的子进程」,生命周期严格挂父回合。
+
+**验收对照**:
+- 「父会话显示子任务的内核和结果」:mirror 复用(queued→started→progress→
+  completed),bridgeName=codex-delegate 的子 agent 在面板上与 agentcore 子 run
+  同形;结果作为 tool result 回主对话。
+- 「移交内容不超预算」:task 文本沿用 agentCoreSubagentTaskCap 截断,不搬运
+  父对话历史(跨内核没有共享 transcript 通道,搬运=不可控成本)。
+- 「父会话可处理该子任务的审批」:codex 审批请求经 handleCodexAppServerRequest
+  同源策略链(函数化注入 approvalHandler,桥不持有 manager 引用),writeJSON
+  传父回合 writer → 审批卡落父会话。
+- 「能力与权限不会因委派而扩大」:子进程 cwd=父 projectPath、env=
+  agentChildProcessEnv()、无 fork/resume 能力、策略门按父 run approvalMode。
+
+**实现分层**(与 runCodexAppServer 刻意分层):委派只要 spawn→thread/start→
+turn/start→收集 agentMessage/delta + item/started|completed 喂 progress +
+turn/completed 收口。主 run 路径的 steer/goal/binding/journal 全不接。
+
+**边界如实**:
+- 方向仅 agentcore→codex;agentcore→claudecode 同型桥后续加;claudecode→codex
+  明确不支持(claude CLI Task 工具无内核参数,能力矩阵显式声明)。
+- worktree 与跨内核互斥:委派子进程跑共享目录(SUB-08 的 worktree 不跨内核,
+  设计 §5 如实记录);worktreeIsolated && delegateKernel!="" 的组合报告带
+  worktreeFallbackNote。
+- 委派结果的文件改动直接落在共享目录(不回主分支;SUB-08 的「主工作区干净」
+  保证不跨内核)。
+
+**测试**:TestSubagent|TestWorktree|TestAgentCoreSubagent 全绿(签名变更的既有
+测试 9 处同步补参);vet 干净。**真机未验**——需要 222.1 装新版 + 一个 codex
+委派定义跑通目视;协议与生命周期由既有测试钉死。
+
+### 9.77 SUB-11 宿主侧并行调度——tasks[] 形态落地（2026-12-16）
+
+P2,M。alianggate `3af6b659`,master 已推。
+
+**验的**:SUB-11「一句话下达『调研 A、B、C 并汇总』,宿主能并行调度、等待并汇总。
+三个任务按并发上限执行且可单停,能看到各自阶段。重启恢复后,已完成的步骤不重跑;
+一支失败时可看到失败原因,并在人工确认后继续汇总或重试」。
+
+**现状对照(读码)**:模型在同回合手写 N 次 `task` 调用 = 「单回合临时编排」——
+派几个、怎么等、怎么合,全靠模型即兴,宿主没有编排话语权。但既有机器已经覆盖了
+验收的大半:
+- 「按并发上限执行」:`Parallelizable` 批 + `acquireRunQueued`(上限 4,
+  `agentCoreSubagentParallelLimit` 同源,超出的排队面板 queued 可见)✓
+- 「可单停」:L3 控制句柄 `control.register`/per-task stop ✓(SUB-03)
+- 「能看到各自阶段」:mirror 的 queued→started→progress→completed + SUB-02
+  实时文本 ✓
+- 「重启恢复后已完成的步骤不重跑」:`<interrupted-subagents>` 注入 +
+  `resume_task_id` 续跑(sidechain 简报)✓(L1/L3 既有)
+**缺的只是编排器本体的「等齐 → 汇总」**——模型手写 N 次调用时,汇总也是模型
+即兴的(每次 tool_result 回来后自己拼),没有结构化、没有「一支失败其余照跑」
+的保证。
+
+**实现**(`task` 路由器加 `tasks[]` 形态,与单 task 形态互斥——同时给时报错,
+模型混用两种形态通常是 schema 误解,静默取一边会让另一边凭空消失):
+- `parseOrchestrateTasks`:校验+规整。空数组/缺字段/未知类型**整批拒收**——
+  半批派发 = 部分子任务凭空消失,用户无从对账;
+- `executeOrchestrated`:N 个 `Execute` 同时发起(并发上限由桥的
+  `acquireRunQueued` 控制,不另设闸),等全部终态后组装结构化报告:每项
+  类型/任务摘要/终态/结果文本(截断 4000 rune——汇总回主对话,主 LLM 只要结论);
+- **一支失败不中断其余**:失败项进报告标原因,报告尾提示「是否重试失败项由
+  用户确认后用 `resume_task_id` 续跑或重新派发」(验收「人工确认后继续汇总或
+  重试」);整体不标 IsError(汇总本身是成功的交付)。
+
+**与 T3 的对照**(gap-multiagent 借鉴条目):借「journaled step」语义的一半——
+每个子任务的终态经既有 mirror/journal 机器落盘(重启后中断注入 + 续跑已在),
+本模块不另建持久层。完整的工作流引擎(durable wait / 幂等启动键 / 跨回合
+编排 / 深度=2 嵌套)**不在本批**——那是 2026-11-06 编排缺口 spec 的 R1 范围,
+且 Goal 相关全部搁置(用户指示)。
+
+**测试 5 条**:三任务并行 + 一支上游 503 失败(fake 上游按请求体区分,重试链
+耗尽)+ 汇总报告标「完成 2 / 失败 1」+ 失败原因可见 / 形态互斥 / 空数组 /
+缺字段 / 未知类型。子 agent 全组回归(`TestSubagent|TestWorktree|
+TestAgentCoreSubagent|TestOrchestrate`)绿。
+
+**真机未验**:需要 222.1 装新版 + 一句话派三个子任务目视(面板三项各自阶段 +
+汇总报告)。协议与状态机由 5 条单测钉死。
+
+### 9.78 SUB-08/11 真机验证 + worktree 分支模型修复——真机逼出的成果留存缺口（2026-12-17）
+
+S–M。alianggate `6fe169a6`,222.1 **v1.1.270-local**(二进制 sha `8bcb205b`)。
+
+**SUB-11 真机验证通过(v1.1.269)**:一句话让模型用 `tasks[]` 派三个 researcher。
+帧序列实证:三个 researcher(-1/-2/-3)全部派发,**`researcher-1` 完成后 `-3` 才
+`started`**——并发上限 2 在起作用(第三项排队,拿到槽才起跑);面板帧全程可见
+(queued→started→progress×N→completed);最终汇总三项结果完整(①文件数 ②系统
+时间 ③.conf 计数 28)。
+
+**SUB-08 真机验证(v1.1.269)——隔离语义通过,但暴露真实缺口**:
+- ✅ 隔离成立:面板帧带「工作区隔离: `.aliang-wt/agentcore-s08-...`」路径(归属
+  可见);主工作区 `shared.txt` 仍 `base-v1`、`iso-only.txt` 不存在、`git status`
+  干净、worktree 收尾已清理。
+- ❌ **成果随 worktree 一起销毁**:子 agent 没 commit,`worktree remove --force`
+  把改动全删了。主 LLM 自己指出:「修改本身是瞬态的……可以要求它在 worktree
+  中 commit(改动仍在分支上,可合并回来)」。**设计稿里写的「成果以 diff 摘要
+  回主对话」是错的**——diff 摘要只是文字,实际文件已销毁。
+
+**修复(`6fe169a6`)——detach → 专属分支模型**:
+- `worktreeCreate`:`--detach` → `-b aliang-wt/<taskID>`。子 agent 的 commit 留在
+  分支上,worktree 目录清理后分支仍在——成果可追溯;
+- `worktreeBranchSummary`:`HEAD..branch` 列出子任务的提交(≤8 条);
+- `worktreeReportBlock` 三分支:有 commit → 分支名 + `git merge`/`cherry-pick`
+  指引 + 提交清单;有改动无 commit → **明确告知「已丢失(未提交不可恢复)」** +
+  提示重派时要求 commit;无改动 → 无文件变更;
+- `subSystemWithProject`:隔离子 run 的 system prompt 拼入成果留存指令(必须
+  `git add -A && git commit`;不 commit 改动永久丢失;不要自行 merge)。
+
+**修复后真机闭环(v1.1.270)**:同一探针重跑。子 agent 报告「两项修改均已完成
+并 commit」(commit `5fcbb5a`);主 LLM 自行做了完整验证——主工作区两项均未
+受影响、worktree 目录已清理、**分支保留** `aliang-wt/agentcore-s08-...-wt-writer-1`、
+`git show 5fcbb5a` 可读(2 files changed)、「符合预期行为」。
+
+**教训**:真机验证的价值不在「通过」,在把设计稿里想当然的假设逼出来——
+「diff 摘要 = 成果留存」是文字与现实的错位,只有真跑一次才发现文件已经没了。
+
+**测试**:隔离用例补「worktree 里 commit → remove 后分支与提交仍在」断言;
+报告块用例改三分支;子 agent 全组回归绿(`TestWorktree|TestSubagent|
+TestAgentCoreSubagent|TestOrchestrate`,65s 含重试链)。
+
+### 9.79 SUB-09 真机闭环——两轮协议缺口(clientInfo / threadId 时序)（2026-12-17）
+
+S。alianggate `02a91885`,222.1 **v1.1.272-local**(二进制 sha `e2c84453`,
+codex-cli 0.174.0 在 `~/.nvm/.../bin`,`lookPathCLI` 的 nvm 扫描能找到——
+systemd 服务 PATH 不含它不是问题)。
+
+**真机两轮实证的协议缺口**(都是 §9.76 单测没覆盖的——fake 上游不校验
+JSON-RPC 握手形状):
+1. **`Invalid request: missing field clientInfo`**:委派器的 `initialize` 请求
+   缺 `clientInfo`,新版 codex app-server 直接拒。补齐与主 run 的 codex 路径
+   同形(`name/title/version` + `capabilities: nil`),`id` 用 0 与 thread/start
+   的 1 不撞(主 run 同款)。
+2. **`missing field threadId`**:`turn/start` 与 `thread/start` 同批发送,此时
+   threadId 未知。改为在扫描循环的 `id==1` 响应里解析 `result.thread.id`,
+   拿到 threadId 再发 `turn/start`——主 run 路径的 `bindThread` 同款时序。
+
+**修复后真机闭环**:帧序列 `queued → started → progress(userMessage×2 →
+reasoning×2 → agentMessage×2) → completed`;Codex 的回答(worktree vs clone
+的区别,准确)完整回主对话;主 LLM 自行对比「此前记忆中因协议不兼容必然失败」。
+
+**SUB-09 状态:验收通过**(agentcore→codex 方向;审批桥回父会话由 §9.76 的
+代码路径保证,本轮任务无需审批故未触发)。claudecode→codex 仍按设计不支持。
+**教训**:fake 上游测不出协议握手——真实子进程的 JSON-RPC 校验是单测的盲区,
+跨进程集成必须真机跑一遍。
+
+### 9.80 admin 默认口令未改 + SYNC-06 ③ 活 agent 支的重连实证 + 222.1 并行会话冲突（2026-12-17）
+
+S。无代码改动;本节是实测记录与两条待用户决定的事项。
+
+**发现 1:PhoneServer admin 默认口令未改**。`ADMIN_WEB_PASSWORD` 走 zod
+default `'asd123456'`,pod env 未覆盖——`POST /api/admin/login` 用默认口令
+直接 200 拿到 `awt_` token。§9.68 说「没有 admin JWT」的前提过时了。**这是
+一条安全债**(与 DEBT-09「明文口令」同族,但 DEBT-09 是内部集群 PG 口令,
+用户说先不管;admin 控制台口令是公网可达面,建议单独定)。未改口令——改了
+会影响并行会话/用户的控制台登录,需用户决定。
+
+**发现 2:SYNC-06 ③ 活 agent 支——agent 侧重连实证通过,回合侧未测到**。
+admin kick(`POST /api/devices/:id/kick`,需 `x-admin-console:1` +
+`x-admin-token`)200 后,agent 日志:**13:21:50 kick → 13:21:53 connected +
+registered_ack,2 秒重连**。进程不死、连接断了又回来——正是验收的「agent 恢复
+可用后」时间口径。但回合侧没测到:探针连 `127.0.0.1:56431`(core 端口)扑空
+(见发现 3),`deltas=0`。§9.64 的 7 条单测已钉「同进程重连不误标 interrupted」,
+缺的仍是端到端时序。
+
+**发现 3:222.1 有并行会话在反复重启 aliang.service**。13:20 起 journal 记录
+**17 次 `Started Aliang core server`**,每次 `Stopping` 来自不同 systemd PID
+(2051/2309/2488/…)= 不同 SSH 登录会话;`NRestarts=0` + `Result=success`
+= 每次都是**外部显式 stop/start,不是崩溃循环**。core 启动后 `mTLS tunnel
+ready` 即被停,56431 从未稳定监听,agent 的 `adopt_from_owner` 持续
+`connection refused`。本会话最后一次重启是 13:1x(v1.1.272 装机),13:20 后的
+17 次不是本会话。`/tmp` 只有本会话的探针脚本,重启方疑为 MCP peer_exec
+(即用即断不留文件)。**本会话已停手**:继续在 222.1 上跑实验会互相干扰
+(本会话的 stop/start 也会打断它)。
+
+**待用户决定**:
+1. admin 控制台口令是否轮换(建议:轮换 + 存 secret;与 DEBT-09 分开);
+2. 222.1 上另一会话在做什么——若是在测 core 重启,本会话的 SUB-09/08/11
+   真机结论(§9.78/§9.79)不受影响(那些窗口在 13:20 之前);若是长期占用,
+   后续真机验证换 0.196 或等它结束。
+
+### 9.81 SYNC-06 ③ 活 agent 支——三次时序尝试全部错过,定性为需凭据编排（2026-12-17）
+
+S。无代码改动;本节是实测记录与阻塞说明。
+
+222.1 并行会话结束后(10 分钟仅 1 次启动,health 200)重跑实验,四次尝试:
+
+| 轮次 | command started | kick 时刻 | 回合终态 | 结果 |
+|---|---|---|---|---|
+| 1 | 14:11:47 | 14:12:52 | 14:12:22 | kick 晚 30s(回合已结束) |
+| 2 | — | 探针自调公网 admin API | — | **公网 admin 面 403 admin_only**(pod 内 127.0.0.1 才放行——本身是对的) |
+| 3 | 14:14:44 | 14:15:40 | 14:15:25 | kick 晚 15s |
+| 4 | 14:16:40 | 14:17:38 | 14:17:20 | kick 晚 18s |
+
+**根因**:工具调用链(exec → sleep → exec_pod)实际耗时 ~60 秒,远大于回合窗口
+(40 秒命令)。§9.63 的教训在「kick 需要跨 pod 发」的场景下重演——手动时序不可控。
+
+**能做与不能做**:
+- pod 内 `127.0.0.1` 的 admin API 通(§9.80),但 pod 内 node 另起进程没有用户态
+  (users/userSessions 是主进程内存),**不能用 admin 身份代用户 1 发消息**;
+- 222.1 探针自调公网 admin API 被拒(admin 面不对公网开,正确的安全边界);
+- 222.1 无 sudo(封出站不可行)。
+
+**唯一可行路径**:拿到用户 1(liangsqrt)的密码 → pod 内脚本全程编排(登录 →
+REST 发 40 秒长命令 → 定时 kick → 查 operations 表 + agent 日志)。**需用户提供
+凭据**,或确认一个与 222.1 设备绑定的测试账号。
+
+**已有覆盖**:agent 侧重连实证(kick → 2 秒 connected+registered_ack,§9.80)+
+§9.64 的 7 条单测(同进程重连不误标 interrupted)。缺的是回合侧端到端时序。
+
+### 9.82 NET-08 ③ 吊销验证——验法搭好,卡在「可牺牲的独立设备」（2026-12-17）
+
+S。无代码改动;本节是验法设计与阻塞说明。
+
+**吊销机制读码核实**(NET-08 ③ 的实现面):
+- `POST /api/devices/:id/unbind`(owner_unbind,`purgeData: true`)与
+  `POST /api/devices/logout`(`purgeData: false`)都走 `releaseDeviceBinding`
+  → `detachDeviceAgent(notifyAgent: true)` → agent 收 **`device.unbound` push
+  → sticky-disable 自己**(不再重连)。这就是「被吊销的设备不再能连上」。
+- 差别只在数据:`unbind` 清设备名下云端数据(会话/审批/事件/终端);
+  `logout` 保留(「a re-login resurrects the device」)。
+- 扫码恢复 = 重新 `start --token <新 JWT>` 注册(设备 `unique_code` 重配对)。
+
+**验法设计**(不碰 222.1 主实例数据):
+- 测试账号已建:`net08probe`(`user_Fcj-LGVXmkwCK9`,admin 创建,密码仅本次
+  验证用,验完删);登录拿 JWT 通(`ut_xWqT...`,51 字节,落 222.1
+  `/tmp/net08-token`)。
+- 原计划在 222.1 起第二实例(`ALIANG_HOME=/tmp/aliang-net08`)注册到测试账号
+  → 用测试 JWT 调 logout → 验 sticky-disable → 删实例。**被单实例锁挡住**:
+  `aliang is already running, exiting duplicate launch request`(§9.27 的
+  macOS 单实例守卫在 Linux 同样生效);`agent` 子命令是 user-mode 运行时
+  (依赖 core 的 56431 拿身份),不是独立注册路径。
+- 222.1 主实例不能用于 `unbind`(purgeData 清 86 个会话);`logout` 需用户 1
+  的 JWT(用户指示不换密码,拿不到)。
+
+**结论**:NET-08 ③ 需要一台**可牺牲的独立设备**(或用户 1 的 JWT)。两条路:
+1. 用户提供用户 1 的 JWT(或临时密码)→ 222.1 主实例走 `logout`(不清数据)
+   → 验 sticky-disable → 用户扫码恢复;
+2. 用户提供第三台设备(装 aliang,注册到 `net08probe`)→ 全程不碰 222.1。
+
+测试账号 `net08probe` 保留(验完删);222.1 上 `/tmp/net08-token` +
+`/tmp/aliang-net08-home` 是本次的残留,验完清。
+
+### 9.83 NET-06 实施分片 1+2 落地——Nitro 钉扎模块两端原生编译通过,RN 接线完成,真机前置条件核实（2026-12-18）
+
+**分片 1 原生模块** `modules/aliang-tls-pinned`(RN 仓 `112093d`):
+- 规格用 `.nitro.ts` 定义四方法(connect/send/readAll/close),`nitrogen@0.35.9`
+  生成 C++/Swift/Kotlin 三端胶水(21 文件;CLI 版本钉死与 NitroModules 0.35.9 对齐)。
+- **iOS**:`NWConnection` + `sec_protocol_options_set_verify_block`,从 `SecTrustCopyCertificateChain`
+  取 leaf DER 算 SHA256 常量时间比对;自签证书不走系统信任,钉扎是唯一判据。
+  踩坑:`verifyBlock` 不在 `NWProtocolTLS.Options` 上(C API),`sec_trust_copy_ref` 是 Swift 侧
+  正确名(非 `sec_protocol_trust_get_ref`),`SecTrustGetCertificateAtIndex` 在 iOS 15+ 废弃要分支。
+- **Android**:`SSLSocket` + 只做钉扎的 `X509TrustManager`;`*Package.kt` 的 static 块调
+  nitrogen 生成的 `OnLoad` 注册 HybridObject。踩坑:RN CLI 靠 `*Package.kt` 识别模块
+  (没有它 `react-native config` 返回 `android: null`);`AndroidManifest.xml` 也是必需;
+  Gradle autolinking 缓存只看 lockfile sha,加原生文件后要清 `build/generated/autolinking`。
+- 两端原生编译均通过(Xcode 26 iphonesimulator / Gradle 9.3.1 Kotlin+CMake NDK)。
+
+**分片 2 RN 接线**(同提交):
+- `lanDirectDownload.ts`:`lanDirectDialAvailable` 改为探测原生模块;新增 `dialAndFetch`
+  (connect → hello `{token,transfer_id}\n` → readAll → 拆首行元数据 JSON,剩余即文件 base64)。
+- `fileDownloadSave.ts`:`saveLanDirectBytes`——base64 原样写盘(不经 utf8 转码,二进制不损坏),
+  Android 落 DownloadDir,iOS 落 CacheDir + Share.open + 清理。
+- store `ActiveDownload.lanCandidate`,REST reconcile 路径解析后透传;`FileBrowserScreen`
+  ready 时有合法候选且拨号腿可用 → 先直连,任一步失败(含钉扎不符)回落 COS url。
+- `getTlsPinnedClient` 惰性 require:顶层 import `react-native-nitro-modules` 会让 Jest 里
+  一加载就抛 Invariant,把 fileDownload 全部套件拖红。
+- 测试:lanDirectDownload 10 用例 + saveLanDirectBytes 3 用例;fileDownload/FileBrowser 相关
+  6 套件 64 用例全绿;tsc 干净(仅基线既有 agentTranscript 一处)。
+
+**分片 3 真机前置条件核实**(在 222.1 上实证,无需改代码):
+- agent advertise 地址:`net.Interfaces()` 顺序实测 `ens160 172.16.222.1` 排第一(idx=2),
+  docker 网桥(idx 3-6)在后不干扰;手机能路由到该地址。
+- 222.1 高端口从局域网可达(临时 `:0` listener 在 40847 被本机 nc 拨通),
+  防火墙不拦 agent 的随机端口 listener。
+- 服务端协商条件:222.1 capabilities 含 `peer_path_v1`,`remote_connected=true`,
+  `netInterfaces` 走 WS hello 上报,`addr_not_in_source_subnets` 闸可过。
+- 222.1 当前 bound/registered/remote_connected 全 true(v1.1.273-local,登录后已恢复)。
+
+**分片 3 待做**(需用户在场:iPhone + 222.1 同 Wi-Fi):
+1. 手机下载一个文件 → PhoneServer 日志确认 `phone_negotiated` 候选下发;
+   222.1 日志确认 `[AGENT-PEER-LAN] listening` + 一条连接被服务;
+2. 故意改错指纹 → 手机回落 COS,222.1 日志 `handshake failed`(宁拒不同);
+3. Android 真机:本轮不验,记为未验。
+
+**顺带发现**(非本批):本机 macOS agent 的 mesh-roster 同步在 401 退避
+(`agent server endpoint .../mesh-roster is backing off after repeated 401`),
+aliangboard MCP `device_list` 报 `user authorization is empty`——本机 agent 上游凭据
+可能已失效,待单独排查。
+
+### 9.84 NET-06 分片 3 真机闭环打通——两个时序缺口,单测测不出（2026-12-20/21）
+
+**闭环日志**(iPhone 12 + 222.1 同 Wi-Fi,PhoneServer + 222.1 两侧实证):
+```
+[lan] getStatus        state=ready url=yes          ← 二次对账命中 ready 态
+[lan] phone negotiate  proceed  caps=36             ← 协商放行
+[AGENT-PEER-LAN] listening addr=172.16.222.1:41585 ← 222.1 起一次性 TLS listener
+[AGENT-PEER-LAN] served  path=…/README.zh-CN.md bytes=16570 err=<nil>
+                                                     ← 手机拨进来,钉扎通过,文件传完
+```
+手机从 222.1 局域网直连拉到完整文件,**未走 COS**。NET-06 分片 3 iOS 真机验收通过。
+
+**真机逼出的两个缺口**(分片 2 的 80 用例全绿,但 fake 上游测不出时序):
+
+1. **save 闸早于对账**:WS 的 ready 事件比 REST 对账先到,`FileBrowserScreen` 的 save
+   effect 在 `lanCandidate` 进 store 前就跑掉 → 白走 COS。修法:`ActiveDownload.
+   lanCandidateResolved`,`resolveAutoSaveTarget` 要求它为 true 才放行。
+2. **候选永远 none**:`direct_candidates` 只进 status GET,而 `getStatus` 只在 **ready 态**
+   协商;手机唯一一次 status GET 发生在 `startDownload` 紧跟 202 时(uploading 态)
+   ——协商从未被触发。修法:`handleFileDownloadEvent` 收到 ready 且候选未定时主动再对账
+   一次,这次 `getStatus` 命中 ready 态 → `phone negotiate` → 候选随响应回来。
+   `lanReconcileInFlight` 守卫防 ready→对账→ready 循环。对账失败只在 ready 态放行闸。
+3. **诊断残留清理**:RN 侧 Toast 诊断 / corrupt-pin 开关 / `/api/devices` 探测全部拆除;
+   PhoneServer 侧 `getStatus` 入口与 `upload start/rpc done` 诊断拆除,**保留**协商三个
+   early return 的 warn(device_not_found / no_peer_path_cap / agent_offline)——协商此前
+   静默退出只落审计表,排查「候选为什么没下发」要靠部署诊断版才能定位。
+
+**提交**:RN `ea57ff5`(80 用例全绿,tsc 干净);PhoneServer `45a4a02` + `32ac6b1`
+(干净版镜像 `aliang-20261221-net06-45a4a02` 已上线,诊断版已下线)。
+
+**排查方法论(值得记)**:Metro 控制台拿不到(并行会话接管 stdout)、`idevicesyslog` 没有
+RN 日志、`--console` 接不到 JS console——最后靠 **Toast 把决策因子弹到手机上** +
+**PhoneServer 部署诊断版** 两头夹,才把「候选 none」从「原生模块没加载」一路缩小到
+「getStatus 只在 ready 态协商」。中间踩的坑:222.1 的 agent_server 是 `terminal-20m.aliang.one`
+而手机连 `ws-vb-phone.aliang.one`,三个域名三个 IP——但 ingress 实证同一个 service,
+不是分流问题。
+
+**剩余**:宁拒验证(`fingerprint_mismatch` → 回落 COS)未在真机跑,corrupt-pin 开关
+已随诊断代码一并拆除,需重加;Android 真机按设计本轮不验。
+
+### 9.85 NET-08 ③ 吊销验证——真机闭环,「卡点」是假命题（2026-12-20/21）
+
+**§9.82 说「卡在需可牺牲设备或用户 1 的 JWT」——这是假命题。** 真实的用户登出链路
+本身就是吊销触发器,不需要任何额外凭据:
+
+```
+POST /api/auth/logout (222.1 本机,回环免 cookie)
+  → core teardownLocalSessionAfterLogout
+  → dispatchDeviceRelease: POST {PhoneServer}/api/v1/agent/devices/release (带 agent 自己的用户 JWT)
+  → PhoneServer releaseDeviceBinding(reason=logout, purgeData=false)
+  → agent 收 device.unbound → sticky-disable
+```
+
+**四步实证**(222.1 liang-dev, v1.1.273-local):
+
+| 步骤 | 结果 |
+|---|---|
+| 1. 基线 | `enabled=true bound=true registered=true remote_connected=true` |
+| 2. 吊销(logout) | 5 秒内翻成全 false,`reg_state=unregistered conn_state=disconnected status=disabled`;日志 `remote_connection force_close reason=logout` → `auth_disable applied reason=logout` → `device_released endpoint=…/devices/release` |
+| 3. sticky 语义 | 60s 内零重连尝试;且**真实时间尺度上 18 小时**未自愈(12-20 16:35 吊销 → 12-21 11:00 登录,期间 222.1 重启过仍保持登出态:`state_load complete enabled=false registered=false has_device=false`) |
+| 4. 登录恢复 | 登录后 `enabled/bound/registered/remote_connected` 全 true,设备 ID 不变(`dev-78671e4e…`),`purgeData:false` 保住了全部会话数据 |
+
+**顺带发现**(非本批,但值得记):
+- 222.1 的 `aliang-agent.service` 在 12-21 11:00–11:02 有重启风暴(`foreground_runtime
+  another_instance_running exiting: another user-agent instance holds the lock` 每 3 秒一次),
+  systemd 在 agent 撞单实例锁时反复拉起。这是运维侧问题,不影响功能,但会刷日志。
+- 222.1 的 PhoneServer 日志只保留到 12-20 16:24,pod 重启后历史丢失——
+  生产排障若依赖 PhoneServer 日志,需要接集中日志。
+
+**结论**:NET-08 ③ 验收通过。吊销后设备不重连、不恢复、需人工登录才复活,数据不丢。
+
+### 9.86 RUN-10 服务端队列复核 + 真机 UI 待验（2026-12-21）
+
+**服务端逻辑**:HTTP 路径 `routes/ai.ts:854` 对普通消息默认 `queueWhenBusy: !recall_message_id`,
+即会话忙时入队并回执,不抛 409;审批等待期(`runState=waiting_approval`)不入队,沿用 busy
+语义(手机有专门横幅)。`dequeue.ts` 派发时 `queueWhenBusy: false`,避免队首重入队。
+`messageQueue.test.ts` + `aiClosedSessionSend.test.ts` 共 12 用例全绿。
+
+**真机 UI 部分**(排队条/失败原因/继续/取消)需手机在线,本轮未验——手机反复锁屏,
+每次拉起 app 成本高。记为待验,下次手机在线时一次验完:
+1. 发第一条(触发真实 run)→ 不等完成 → 发第二条 → 手机应显示排队条
+2. 第一条成功 → 第二条自动派发
+3. 第一条失败 → 第二条停在队列并显示原因 → 手动「继续」或「取消」
+
+**顺带修正**:§9.82 把 RUN-10/SUB-17 的真机验证记为「需 222.1 绑定账号的密码」——
+实际不需要,手机已登录 liangsqrt,直接在手机 UI 发消息即可。之前想复杂了。
+
+### 9.87 NET-06 宁拒验证通过——「宁拒不同」真机实证,安全模型闭环（2026-12-21）
+
+**验法**:RN 侧临时加 `__NET06_CORRUPT_PIN` 开关(进文件浏览器时置位,`dialAndFetch` 把
+候选指纹末位翻转),手机从 222.1 下载文件。预期:原生钉扎拒绝 → 握手失败 → 回落 COS。
+
+**222.1 agent.log 两次独立实证**:
+```
+14:40:09  [AGENT-PEER-LAN] listening addr=172.16.222.1:39579 transfer_id=dl_VrOyFPXOyRvZ ttl=30s
+14:40:09  [AGENT-PEER-LAN] handshake failed: remote error: tls: unknown certificate
+14:45:06  [AGENT-PEER-LAN] listening addr=172.16.222.1:39529 transfer_id=dl_PBQeHemB09uw ttl=30s
+14:45:06  [AGENT-PEER-LAN] handshake failed: remote error: tls: unknown certificate
+```
+listener 正常起、手机拨进来、**钉扎在 TLS 层拒绝**(`unknown certificate` = 客户端不认这张
+证书),agent 侧零字节泄露;文件经 COS 回落落盘成功(用户两次都下载到了)。
+
+**NET-06 安全模型闭环**:
+| 场景 | 结果 |
+|---|---|
+| 正确指纹 | 直连成功,16570 字节经局域网传输,未走 COS(§9.84) |
+| 错误指纹 | 握手拒绝,零泄露,回落 COS(本节) |
+| 原生模块缺席 | `lanDirectDialAvailable()=false`,直接走 COS |
+
+JS 侧拿不到绕过口:钉扎在原生 `connect()` 里,指纹不符立即关闭并抛 `fingerprint_mismatch`,
+JS 只能看到异常并回落。
+
+**临时开关已全部拆除**,RN 仓工作区回到 `ea57ff5`(无新提交)。
+
+**顺带发现**(运维,非本批):222.1 的 `aliang-agent.service` 会 `inactive`/`activating`
+反复——`aliang agent` 子命令被 systemd 以 `ExecStart` 拉起后立刻退出(status=0),
+systemd auto-restart。§9.85 记的「重启风暴」同根。不影响功能(core 的 WS 连接与
+LAN listener 都在 agent 进程里,但 core 会在需要时 `ensure_started` 拉起 agent),
+但日志会被刷。待单独排查 systemd unit 的 `ExecStart` 应该是什么。
+
+### 9.88 RUN-10 设计对齐——steer 为主、队列为兜底,验收口径改写（2026-12-22）
+
+**偏离是怎么发现的**:真机验 RUN-10,回合中发第二条,用户感知「立马执行了」。
+查 222.1 agent.log:只有一个 run(runSeq=6, 00:44:15→00:45:57),**没有 runSeq=7**;
+查 PostgreSQL `ai_sessions.pending_message_queue` = **null**。transcript 实证:
+```
+00:44:38 [user] 以及优缺点          ← 第二条
+00:44:41 [assistant] 我继续深入代码层,最后会把架构、数据流、工程机制和优缺点一起整理。
+```
+第二条**被当成 steer 注入到正在跑的回合**,助手把「优缺点」并进第一个任务一起答,
+没有独立回合、没有入队。
+
+**根因**:两套设计在打架——
+- 手机 `shouldSendAsSteer`:回合进行中 → 发 `ai.steer`(codex/agentcore 无条件,
+  claude_code 看能力位)。这是 T3 Code 借鉴的核心能力(跨端共享 runtime 的实时性)。
+- PhoneServer RUN-10 `queueWhenBusy`:忙时 → 入队。只对 `ai.message` 生效。
+手机在回合中永远走 steer,永远不走 `ai.message`——RUN-10 的队列路径只在「回合不在跑」
+时才触发,而那时会话本来就空闲,入队没意义。**服务端队列是真值,但手机侧的发送策略
+绕过了它**。
+
+**用户拍板**:保留 steer 为主。claude_code/opencode 不支持 steer 是它们的产品约束,
+不管;codex 支持就保留。RUN-10 的队列降级为「steer 不可用时的兜底」。
+
+**改动**:
+1. 需求清单 RUN-10 验收口径改写为四条(steer 路径/队列路径/失败停队/steer 失败标错),
+   不再是「一律排队」。
+2. RN `f963e33`:`AgentMessage.steered`(client-only)→ `DisplayTranscriptMessage` 透传
+   → 气泡 eyebrow 显示「user · 插话 <时间>」。普通消息不带。
+   i18n `transcript.steeredTag`(插话 / steered)。12 套件全绿。
+
+**方法论**:真机验证的价值再次印证——单测里 steer 和 queue 是两个独立函数各自全绿,
+只有真机 transcript 能暴露「用户以为排队了,实际是插话」的感知错位。

@@ -368,3 +368,43 @@ func TestHandleAgentAuthRejectedNotificationRules(t *testing.T) {
 		}
 	})
 }
+
+// TestHandleLogoutAcceptsEmptyBody：登出不依赖请求体——空 body(无
+// Content-Length 的 POST)与空串都等价 {},不得 400。真实故障(2026-12-17
+// liang-dev):cookie 过期后前端 POST /api/auth/logout 空体被 DecodeRequest
+// 判「Invalid request format」,用户既看不到状态也登不出。
+func TestHandleLogoutAcceptsEmptyBody(t *testing.T) {
+	auth.ResetSessionAuthorityForTest()
+	auth.SetCurrentUserInfo(nil)
+	t.Cleanup(func() {
+		auth.SetCurrentUserInfo(nil)
+		auth.ResetSessionAuthorityForTest()
+	})
+
+	for name, body := range map[string]*strings.Reader{
+		"empty body": strings.NewReader(""),
+		"empty json": strings.NewReader("{}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", body)
+			req.RemoteAddr = "127.0.0.1:40000"
+			rec := httptest.NewRecorder()
+			NewAuthHandler().HandleLogout(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), `"status":"success"`) {
+				t.Fatalf("logout body = %s", rec.Body.String())
+			}
+		})
+	}
+
+	// 非空但不是 JSON 仍然拒。
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", strings.NewReader("not json"))
+	req.RemoteAddr = "127.0.0.1:40000"
+	rec := httptest.NewRecorder()
+	NewAuthHandler().HandleLogout(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("garbage body status = %d, want 400", rec.Code)
+	}
+}

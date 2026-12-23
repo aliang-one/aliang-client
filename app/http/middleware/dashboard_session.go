@@ -25,6 +25,9 @@ const (
 	DashboardSessionCookieName = "aliang_dashboard_session"
 	dashboardSessionTTL        = 24 * time.Hour
 	dashboardSessionMaxActive  = 64
+	// dashboardSessionRenewAfter 是滑动续期的触发点：剩余寿命低于 TTL 的一半
+	// 时把到期时间往后推一个完整 TTL。只在「用过半」时续,避免每个请求都落盘。
+	dashboardSessionRenewAfter = dashboardSessionTTL / 2
 )
 
 var dashboardSessionState struct {
@@ -126,6 +129,12 @@ func ValidateDashboardSession(r *http.Request) bool {
 		delete(dashboardSessionState.sessions, key)
 		persistDashboardSessionsLocked()
 		ok = false
+	}
+	if ok && now.Add(dashboardSessionRenewAfter).After(expiresAt) {
+		// 滑动续期:活跃会话不过期。浏览器仍持有原 cookie(服务端只记哈希,
+		// 续期不改 token),只有连续 dashboardSessionTTL 不访问才真正失效。
+		dashboardSessionState.sessions[key] = now.Add(dashboardSessionTTL)
+		persistDashboardSessionsLocked()
 	}
 	dashboardSessionState.Unlock()
 	if !ok {

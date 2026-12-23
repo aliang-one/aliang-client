@@ -222,6 +222,13 @@ const (
 	// output and NO terminal frame; the caller asks the user whether to fork
 	// the conversation (default: no fork → codex_thread_busy terminal error).
 	agentAIRunThreadBusy
+	// agentAIRunQueuedRemote：codex 线程被外部进程持有（thread/resume 撞单写者
+	// 锁），但消息已经 thread/queue/add 投进 codex 共享队列，回合将在持有方的
+	// app-server 进程里原地跑（spec 2026-12-20 §4.2）。pass 内不发终态帧；
+	// run 的 remoteQueuedID/remoteBehindTurn/remoteRolloutPath/remoteRolloutOffset
+	// 携带回执，驱动层须进入远程观察（observeRemoteTurn），**不进**
+	// handleAgentAICodexThreadBusy——那是兜底询问卡。
+	agentAIRunQueuedRemote
 )
 
 type agentAIRunOutcome int
@@ -265,16 +272,26 @@ func (m *agentAIManager) runCLI(ctx context.Context, run agentAIRun, writeJSON a
 	persistAgentAIAttachmentFiles(run.sessionID, persistBase, run.attachments)
 
 	if agentAIUseCodexAppServer(run.provider) {
-		outcome := m.runCodexAppServer(ctx, run, writeJSON)
+		outcome := m.runCodexAppServer(ctx, &run, writeJSON)
 		if outcome == agentAIRunResumeMissing && ctx.Err() == nil {
 			emitAgentAIResumeMissingNotice(writeJSON, run, run.resumeSessionID)
 			m.clearAgentAIResumeSessionID(run.sessionID, run.runSeq, run.resumeSessionID)
 			run.resumeSessionID = ""
 			run.prompt = firstNonEmpty(run.freshPrompt, run.prompt)
-			_ = m.runCodexAppServer(ctx, run, writeJSON)
+			_ = m.runCodexAppServer(ctx, &run, writeJSON)
 		}
 		if outcome == agentAIRunThreadBusy && ctx.Err() == nil {
 			m.handleAgentAICodexThreadBusy(ctx, &run, writeJSON)
+		}
+		// 远程遥控（spec 2026-12-20 §4.2）：消息已投进 codex 共享队列，回合将在
+		// 持有线程的外部客户端里跑。不进 handleAgentAICodexThreadBusy（那是兜底
+		// 询问卡），改为远程观察：10s 心跳 + rollout tail 回传，直到我们的回合
+		// 终结。**刻意不以 ctx.Err()==nil 为门**（与上面 ThreadBusy 分支不同）：
+		// 消息已经在 codex 的共享队列里，停止窗口期若跳过观察就无人撤回它——
+		// observeRemoteTurn 看到已取消的 ctx 会立即走 sqlite 检查 + queue/delete
+		// 按 §4.6 收口。
+		if outcome == agentAIRunQueuedRemote {
+			m.observeRemoteTurn(ctx, &run, writeJSON)
 		}
 		return
 	}

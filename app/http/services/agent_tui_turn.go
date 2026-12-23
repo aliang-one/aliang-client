@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"aliang.one/nursorgate/app/http/models"
@@ -180,6 +181,7 @@ func classifyTranscriptLine(line []byte) transcriptLineKind {
 		UUID        string `json:"uuid"`
 		IsSidechain bool   `json:"isSidechain"`
 		IsMeta      bool   `json:"isMeta"`
+		TurnOrigin  string `json:"turnOrigin"`
 		Message     struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
@@ -190,7 +192,15 @@ func classifyTranscriptLine(line []byte) transcriptLineKind {
 	}
 	switch row.Type {
 	case "user":
-		if row.IsMeta || row.IsSidechain {
+		if row.IsSidechain {
+			return transcriptIgnore
+		}
+		// peer 注入的消息行：CC 2.1.286 把它标成 isMeta + turnOrigin=peer
+		// （2026-12-14 真机 transcript 实测）——只是不进 TUI 可见转录，不是本地
+		// 命令噪声，它就是本回合的回显。按 isMeta 一律忽略的后果：held 观测的
+		// 提前放行与起跑确认都认不出自己的回合——注入后固定等满 3s 窗口才放行
+		// （SYNC-12 点名的缺陷，真机 3.318s 才见首个输出），回显帧也发不出。
+		if row.IsMeta && !strings.EqualFold(strings.TrimSpace(row.TurnOrigin), "peer") {
 			return transcriptIgnore
 		}
 		// content 为字符串：按前缀过滤本地命令回显，其余算真实用户消息。
@@ -396,6 +406,16 @@ func toolUseTouchedPaths(blocks []transcriptBlock) []string {
 // tuiTurnPollInterval 是 tail 桥的轮询间隔。可经测试覆写。
 var tuiTurnPollInterval = 200 * time.Millisecond
 
+// tuiWaitingCheckInterval 是「TUI 是否在等人」的 pid 记录读取节流：审批可能一
+// 回合出现多次，检测必须贯穿整个回合，读文件的频率单独限住（与 tail 桥 200ms
+// 的转录轮询解耦）。可经测试覆写。
+var tuiWaitingCheckInterval = time.Second
+
+// tuiWaitingInTerminalNoticeCode：TUI 在终端里等人（审批 / 提问 / 确认框）时发给
+// 起始端的 ai.run.notice code。发起端据此提示「到该终端处理」，而不是让用户对着
+// 一个看着像在跑命令的回合干等（SYNC-12）。
+const tuiWaitingInTerminalNoticeCode = "tui_waiting_in_terminal"
+
 // tuiTurnQuietRounds 是判定「回合已安静结束」所需的连续无新 assistant 行的
 // 轮询次数。CC 写完最后一个块到把 pid record 翻成 idle 之间有短暂窗口。
 var tuiTurnQuietRounds = 3
@@ -484,13 +504,35 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	// running 上，直到 10 分钟 stale sweeper 打翻成 timed_out/error——手机上一张
 	// 已经停下的卡片被标成失败（2026-10-20 事故）。状态名与 spawn 路径同源
 	// （agentAIRunStoppedStatus），看门狗 kill 的原因才能如实上报。
+	//
+	// 停止投递只做一次（emitStopStatus 的多个调用点 + 尾部 defer 共用 once）：
+	// 返回 "" = Esc 已送达终端；非空 = 没送达的原因——agent 侧的 run 收口了，但
+	// 终端里的回合仍在跑，必须说出来，否则手机/网页显示「已停止」而终端还在跑
+	// （2026-12-14 真机：TUI 不在 tmux 里时送不进 Esc）。
+	var stopDeliveryOnce sync.Once
+	stopDeliveryReason := ""
+	stopDelivery := func() string {
+		stopDeliveryOnce.Do(func() {
+			if _, ok := interruptExternalClaudeTurn(plan.Home, plan.NativeSessionID); !ok {
+				stopDeliveryReason = agentTUIStopUnsupportedError{}.Error()
+			}
+		})
+		return stopDeliveryReason
+	}
 	emitStopStatus := func() {
 		status, errMsg := agentAIRunStoppedStatus(activity, nil)
 		finalizeSubs()
 		payload := map[string]any{
 			"type": models.AgentEventAIStatus, "session_id": session.id, "status": status,
 		}
-		if errMsg != "" {
+		if reason := stopDelivery(); reason != "" {
+			msg := reason
+			if errMsg != "" {
+				msg = errMsg + "；" + reason
+			}
+			payload["error"] = msg
+			payload["error_code"] = tuiStopUnsupportedErrCode
+		} else if errMsg != "" {
 			payload["error"] = errMsg
 		}
 		_ = write(payload)
@@ -514,10 +556,12 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	// 订阅名单——不订回来，started 帧蒸发，云端 run_state 永卡上一轮终态。
 	m.ensureRemoteAISessionSubscribed(session.id)
 	defer m.clearTUITurnSessionState(session)
-	// 停止语义：ctx 取消时对 TUI pid 发一次 SIGINT（=一次 Esc，TUI 保持打开）。
+	// 停止语义：ctx 取消时给 TUI 送一次 Esc，TUI 保持打开。尾部兜底：个别收口
+	// 路径不经 emitStopStatus；与它共用 stopDelivery（once），不会送第二次
+	// （double-Esc 会退出整个 TUI）。
 	defer func() {
 		if runCtx.Err() != nil {
-			interruptExternalClaudeTurn(plan.Home, plan.NativeSessionID)
+			stopDelivery()
 		}
 	}()
 
@@ -637,6 +681,13 @@ func (m *agentAIManager) runTUITurn(ctx context.Context, session *agentAISession
 	sawTurnEnd := false        // CC 亲写的 turn_duration/stop_hook_summary 行
 	sawBusyTransition := false // pid 记录出现过 busy——回显分类失配时证明回合真实跑过
 	turnDurationMs := int64(0)
+	// SYNC-12「等终端审批时，发起端显示应到终端处理」：TUI 弹审批 / 提问 / 确认框
+	// 时 CC 把 pid 记录翻成 waiting。transcript 在此之前只落了 tool_use 行（发起端
+	// 看着像命令已在跑），没有任何「卡在终端等你」的信号。边沿触发：进入 waiting
+	// 发一次 notice；离开（已处理）复位，同一回合的第二次等待再发一次。
+	waitingAnnounced := false
+	waitingSeq := 0
+	waitingCheckAt := time.Time{} // 零值：首轮立即读一次
 	offset := echoEnd
 	ceiling := time.After(tuiTurnCeiling)
 tail:
@@ -736,6 +787,30 @@ tail:
 		}
 		// sidechain 目录 watch：新子 agent→started、增长→progress、静默→completed
 		subWatch.poll(run.subagents, activity, session.id, assistantMsgID, write)
+		if time.Since(waitingCheckAt) >= tuiWaitingCheckInterval {
+			waitingCheckAt = time.Now()
+			rec, live := liveClaudeTUIRecord(plan.Home, plan.NativeSessionID)
+			// 读不出来（记录正被 CC 重写 / 进程已不在）= 这一轮没有新事实，保持
+			// 上一轮的等待状态：当作「没在等」会在下一次读到 waiting 时重复发
+			// notice（用户看到两条一样的提示）。
+			if live {
+				waiting := strings.EqualFold(strings.TrimSpace(rec.Status), "waiting")
+				if waiting && !waitingAnnounced {
+					waitingAnnounced = true
+					// 幂等键用「回合 id + 等待序号」而不是回合 message_id：发起端按
+					// (会话, code, message_id) 去重——带回合 id 的话同一回合的第二次
+					// 等待会被第一条吞掉。同一次等待的重放（断线补投）仍同键去重。
+					waitingSeq++
+					_ = write(map[string]any{
+						"type": models.AgentEventAIRunNotice, "session_id": session.id,
+						"message_id": fmt.Sprintf("%s#waiting-%d", assistantMsgID, waitingSeq),
+						"code":       tuiWaitingInTerminalNoticeCode,
+					})
+				} else if !waiting {
+					waitingAnnounced = false
+				}
+			}
+		}
 		// 回合进行中轮询 pid 记录，捕捉 busy→idle 转变（②的信号源）。busy 一旦
 		// 见到就不再轮询，长回合不会为此持续读文件。
 		if !sawTurnEnd && !sawBusyTransition {
@@ -758,7 +833,13 @@ tail:
 		if quiet >= tuiTurnQuietRounds {
 			rec, live := liveClaudeTUIRecord(plan.Home, plan.NativeSessionID)
 			if !live {
-				if sawUserEcho {
+				// 「记录读不到」≠「TUI 没了」。pid 记录是 CC 反复重写的 JSON，
+				// 读侧对半截 / 解析失败的行按「不存在」处理——恰好打在写入中间态
+				// 时 live=false，旧逻辑直接当 TUI 消失、凭「见过回显」判回合结束并
+				// 发 ai.done，而终端里的回合还在跑（2026-12-14 压测 7.5% 复现）。
+				// 进程还活着 = 只是这一轮没读出来，保持现状下一轮重读；进程确实
+				// 没了才算 TUI 消失。
+				if sawUserEcho && !isPidAlive(plan.PID) {
 					break tail
 				}
 			} else if strings.EqualFold(strings.TrimSpace(rec.Status), "idle") {

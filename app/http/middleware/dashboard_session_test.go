@@ -1,12 +1,15 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	auth "aliang.one/nursorgate/processor/auth"
 )
@@ -253,5 +256,86 @@ func TestDashboardSessionFilePermissions(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("dashboard session file perm = %o, want 600", perm)
+	}
+}
+
+// TestDashboardSessionSlidingRenewal：活跃会话滑动续期——剩余寿命过半时
+// 每次验证把到期推回完整 TTL；未过半不动(避免每请求落盘)；长期不访问仍过期。
+func TestDashboardSessionSlidingRenewal(t *testing.T) {
+	ResetDashboardSessionForTest()
+	cookie := issueDashboardSessionCookie(t)
+
+	key := sha256.Sum256([]byte(cookie.Value))
+	readExpiry := func() time.Time {
+		dashboardSessionState.Lock()
+		defer dashboardSessionState.Unlock()
+		ensureDashboardSessionsLoadedLocked()
+		return dashboardSessionState.sessions[key]
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/quick-setup/catalog", nil)
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.AddCookie(cookie)
+
+	issued := readExpiry()
+
+	// 刚签发(剩余 = TTL > TTL/2):验证不改到期。
+	if !ValidateDashboardSession(request) {
+		t.Fatal("fresh session rejected")
+	}
+	if got := readExpiry(); !got.Equal(issued) {
+		t.Fatalf("fresh session was renewed prematurely: got %v want %v", got, issued)
+	}
+
+	// 把到期拨到「只剩 1h」(已过半):下一次验证应推回 ~24h。
+	dashboardSessionState.Lock()
+	ensureDashboardSessionsLoadedLocked()
+	dashboardSessionState.sessions[key] = time.Now().Add(time.Hour)
+	persistDashboardSessionsLocked()
+	dashboardSessionState.Unlock()
+
+	if !ValidateDashboardSession(request) {
+		t.Fatal("aging session rejected")
+	}
+	renewed := readExpiry()
+	if remaining := time.Until(renewed); remaining < dashboardSessionTTL-time.Minute {
+		t.Fatalf("aging session was not renewed: remaining=%v want≈%v", remaining, dashboardSessionTTL)
+	}
+
+	// 持久化文件也应反映续期(重启后不丢)。
+	path, err := dashboardSessionFilePathFn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted map[string]string
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := persisted[hex.EncodeToString(key[:])]; !ok {
+		t.Fatal("renewed session missing from persisted file")
+	}
+}
+
+// TestDashboardSessionStillExpiresWithoutUse：滑动续期不等于永生——连续
+// 一个 TTL 不访问,会话照常失效。
+func TestDashboardSessionStillExpiresWithoutUse(t *testing.T) {
+	ResetDashboardSessionForTest()
+	cookie := issueDashboardSessionCookie(t)
+
+	key := sha256.Sum256([]byte(cookie.Value))
+	dashboardSessionState.Lock()
+	ensureDashboardSessionsLoadedLocked()
+	dashboardSessionState.sessions[key] = time.Now().Add(-time.Second)
+	persistDashboardSessionsLocked()
+	dashboardSessionState.Unlock()
+
+	request := httptest.NewRequest(http.MethodGet, "/api/quick-setup/catalog", nil)
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.AddCookie(cookie)
+	if ValidateDashboardSession(request) {
+		t.Fatal("expired session was revived by sliding renewal")
 	}
 }

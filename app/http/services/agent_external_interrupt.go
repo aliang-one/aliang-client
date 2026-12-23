@@ -19,15 +19,19 @@ import (
 // m.sessions, no cancel func), so an ai.stop cannot cancel a Go context.
 // What it CAN do is find the live TUI process via the per-pid record Claude
 // Code keeps in ~/.claude/sessions/<pid>.json (the same records
-// loadClaudeRenameRecords reads for the busy/idle overlay) and deliver SIGINT —
-// the exact signal the user's Esc keypress produces: the current turn aborts
-// and the TUI stays open at its prompt. SIGKILL is never an option here: it
-// would murder the interactive session the user is sitting in.
+// loadClaudeRenameRecords reads for the busy/idle overlay) and deliver the
+// user's Esc keypress: the current turn aborts and the TUI stays open at its
+// prompt. Delivery is a real Esc key injected through the TUI's terminal
+// multiplexer (tmux send-keys; see agent_external_escape_linux.go). There is
+// deliberately NO signal fallback: on Claude Code 2.1.286 (2026-12-14
+// real-device A/B) SIGINT EXITS the TUI whether a turn is running or not —
+// that would murder the interactive session the user is sitting in. When the
+// key cannot be delivered the stop is reported as not delivered.
 
-// externalInterruptFunc delivers the interrupt signal to a pid. Platform files
-// install the default (unix: SIGINT via kill(2); windows/other: unsupported);
-// tests swap it to capture the pid and control the outcome.
-var externalInterruptFunc = defaultExternalInterrupt
+// externalEscapeFunc injects one Esc keypress into the TUI's tty (the primary
+// and only delivery; platform files install the default, nil = unsupported).
+// Tests swap it to capture the pid / control the outcome.
+var externalEscapeFunc = injectExternalTUIEscape
 
 // externalInterruptTargetMatches is a best-effort identity check against pid
 // reuse: Claude Code prunes dead pid records "not always promptly", so a
@@ -38,8 +42,8 @@ var externalInterruptFunc = defaultExternalInterrupt
 // probe never degrades the feature; tests swap it to simulate a mismatch.
 var externalInterruptTargetMatches = defaultExternalInterruptTargetMatches
 
-// externalInterruptDebounce windows repeated SIGINTs for the same session:
-// Claude Code's double-Esc (two SIGINTs in quick succession) QUITS the whole
+// externalInterruptDebounce windows repeated deliveries for the same session:
+// Claude Code's double-Esc (two interrupts in quick succession) QUITS the whole
 // TUI, and this feature's contract is "interrupt the turn, keep the TUI
 // open". Repeated ai.stop deliveries (server retry after a lost reply, or a
 // second tap before the button greys out) must stay idempotent.
@@ -76,13 +80,13 @@ func (agentExternalTUIBusyError) ErrorCode() string { return externalTUIBusyErrC
 // newAgentExternalTUIBusyError returns the precheck refusal as an error value.
 func newAgentExternalTUIBusyError() error { return agentExternalTUIBusyError{} }
 
-// interruptExternalClaudeTurn delivers one SIGINT (one Esc press) to the live
-// TUI process that owns nativeSessionID. Reports the signaled pid (nonzero
-// only when ok=true) and whether the signal was delivered; every miss (no
-// record, dead pid, signal failure — including EPERM across a user boundary
-// and the windows unsupported case) degrades to ok=false so the caller falls
-// back to the legacy "stopped" reply. Best-effort by design: the ai.stop
-// handler must never fail because the TUI could not be interrupted.
+// interruptExternalClaudeTurn delivers one Esc keypress to the live TUI
+// process that owns nativeSessionID. Reports the pid (nonzero only when
+// ok=true) and whether the key was delivered; every miss (no record, dead pid,
+// not running under tmux, non-Linux) degrades to ok=false so the caller tells
+// the user the terminal turn is still running instead of claiming it stopped.
+// The ai.stop handler itself must never fail because the TUI could not be
+// interrupted.
 // liveClaudeTUIRecord is the SINGLE gate both external-stop and the spawn
 // precheck go through: it returns the pid record for nativeSessionID only
 // when the record names a LIVE process that verifiably (best-effort) is a
@@ -134,29 +138,34 @@ func interruptExternalClaudeTurn(home, nativeSessionID string) (pid int, ok bool
 		return record.PID, true
 	}
 	externalInterruptMu.Unlock()
-	if externalInterruptFunc == nil {
-		return 0, false
-	}
-	if err := externalInterruptFunc(record.PID); err != nil {
-		logger.Info(fmt.Sprintf("ai.stop.external: signal failed home=%q native=%s pid=%d error=%v", home, nativeSessionID, record.PID, err))
-		return 0, false
-	}
-	externalInterruptMu.Lock()
-	if len(externalInterruptRecent) >= externalInterruptRecentCap {
-		oldestKey := ""
-		var oldest time.Time
-		for key, ts := range externalInterruptRecent {
-			if oldestKey == "" || ts.Before(oldest) {
-				oldestKey, oldest = key, ts
+	deliver := func(how string) {
+		externalInterruptMu.Lock()
+		if len(externalInterruptRecent) >= externalInterruptRecentCap {
+			oldestKey := ""
+			var oldest time.Time
+			for key, ts := range externalInterruptRecent {
+				if oldestKey == "" || ts.Before(oldest) {
+					oldestKey, oldest = key, ts
+				}
+			}
+			if oldestKey != "" {
+				delete(externalInterruptRecent, oldestKey)
 			}
 		}
-		if oldestKey != "" {
-			delete(externalInterruptRecent, oldestKey)
-		}
+		externalInterruptRecent[nativeSessionID] = time.Now()
+		externalInterruptMu.Unlock()
+		logger.Info(fmt.Sprintf("ai.stop.external: %s home=%q native=%s pid=%d", how, home, nativeSessionID, record.PID))
 	}
-	externalInterruptRecent[nativeSessionID] = time.Now()
-	externalInterruptMu.Unlock()
-	logger.Info(fmt.Sprintf("ai.stop.external: SIGINT delivered (one Esc) home=%q native=%s pid=%d", home, nativeSessionID, record.PID))
+	// 只走 Esc 键注入（tmux send-keys）。不回落 SIGINT：CC 2.1.286 真机上 SIGINT
+	// 无论回合是否在跑都会让 TUI 直接退出——那不是「停下回合」，是关掉用户的终端。
+	if externalEscapeFunc == nil {
+		return 0, false
+	}
+	if err := externalEscapeFunc(record.PID); err != nil {
+		logger.Info(fmt.Sprintf("ai.stop.external: esc inject failed, turn keeps running in its terminal home=%q native=%s pid=%d error=%v", home, nativeSessionID, record.PID, err))
+		return 0, false
+	}
+	deliver("Esc injected")
 	return record.PID, true
 }
 
@@ -209,16 +218,31 @@ func externalTUIHome() string {
 	return agentHome()
 }
 
-// externalStopReply is the ai.status reply for an externally interrupted
-// stop: "stopping" only when the interrupt signal actually went out.
+// tuiStopUnsupportedErrCode 是「终端回合没能远程中断」的机读码：手机/网页据此
+// 提示到终端里按 Esc，而不是把回合当成已停止。
+const tuiStopUnsupportedErrCode = "tui_stop_unsupported"
+
+// agentTUIStopUnsupportedError：Esc 键送不进该终端（不在 tmux 里 / 平台不支持 /
+// TUI 已不在），终端里的回合仍在跑。带 ErrorCode 让 ai.error 载荷带 error_code。
+type agentTUIStopUnsupportedError struct{}
+
+func (agentTUIStopUnsupportedError) Error() string {
+	return "无法远程中断终端里的回合：请到该终端按 Esc（仅 tmux 里的终端支持远程中断）"
+}
+
+func (agentTUIStopUnsupportedError) ErrorCode() string { return tuiStopUnsupportedErrCode }
+
+// externalStopReply is the reply for an external stop (session this agent
+// never spawned): "stopping" only when the Esc key actually went out. When it
+// did not, the terminal turn is still running — say so instead of the legacy
+// "stopped", which told the user a lie (2026-12-14 real device).
 func externalStopReply(sessionID string, interrupted bool) map[string]interface{} {
-	status := "stopped"
-	if interrupted {
-		status = "stopping"
+	if !interrupted {
+		return agentAIErrorPayload(sessionID, "", agentTUIStopUnsupportedError{})
 	}
 	return map[string]interface{}{
 		"type":       models.AgentEventAIStatus,
 		"session_id": sessionID,
-		"status":     status,
+		"status":     "stopping",
 	}
 }

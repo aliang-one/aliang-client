@@ -199,6 +199,10 @@ func registerAgentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/session-event", agentHandler.HandleSessionEvent)
 	mux.HandleFunc("/api/agent/tools", agentHandler.HandleTools)
 	mux.HandleFunc("/api/agent/protocol", agentHandler.HandleProtocol)
+	// 内核能力矩阵(RUN-08)：与 /api/agent/tools 同族，双侧注册——core routes.go
+	// 与 user-agent 56433 都要挂，否则网页经 56433 直连时 404 透传(route parity
+	// 测试钉死；2026-12-21 v1.1.181 CI 首跑即被它拦下)。
+	mux.HandleFunc("/api/agent/capabilities", agentHandler.HandleAgentCapabilities)
 	mux.HandleFunc("/api/agent/tools/launch", agentHandler.HandleLaunch)
 	// 设备互传本地触发端点(/api/agent/transfers)已于 2026-11-29 Phase 0 双侧
 	// 同步退役(core routes.go 注释有全案),不许单边复活。
