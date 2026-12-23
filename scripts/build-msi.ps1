@@ -315,7 +315,8 @@ $iconDefXml
              sc.exe failure——与真机(0.196)验证过的同款命令(reset=86400s
              即 1 天,restart/30000 即 30s)。Return="ignore":恢复策略
              配置失败不阻断安装,服务本身仍正常安装与自启。条件
-             REMOVE~ 仅在安装时执行,卸载时服务已移除不再调用。 -->
+             NOT REMOVE 仅在安装时执行(REMOVE 未设置),卸载时服务已移除不再调用。
+             不用 REMOVE~:WiX 3.11 light 的 ICE03 校验会报 Bad conditional string。 -->
         <CustomAction Id="ConfigureServiceRecovery"
                       Directory="System64Folder"
                       ExeCommand="sc.exe failure $SERVICE_NAME reset= 86400 actions= restart/30000,restart/30000,restart/30000"
@@ -323,7 +324,7 @@ $iconDefXml
                       Impersonate="no"
                       Return="ignore"/>
         <InstallExecuteSequence>
-            <Custom Action="ConfigureServiceRecovery" After="StartServices">REMOVE~</Custom>
+            <Custom Action="ConfigureServiceRecovery" After="StartServices">NOT REMOVE</Custom>
         </InstallExecuteSequence>
     </Product>
 </Wix>
